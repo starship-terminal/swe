@@ -495,6 +495,15 @@ def _service_sync(name: str) -> list[str]:
     return [f"--only={page.only_pattern(name)}", *FULL_SYNC]
 
 
+def _missing_keys(service: str) -> list[str]:
+    """The ``${NAME}`` keys in the hub's entry for ``service`` that have no
+    saved value (names only, sorted), the ones the sync refuses on."""
+    from swe.mcp import cli as mcp_cli
+    from swe.mcp.secrets import unresolved_names
+
+    return unresolved_names(mcp_cli.get_hub_servers().get(service, {}))
+
+
 def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], list[str], str | None]:
     """``(sync flags, the harnesses it runs on, why none)`` for a change.
     A mode change, an install or an uninstall syncs every harness. A
@@ -505,7 +514,8 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
     copy (warp-gate stops serving it, so the one entry no longer reaches
     it) and turning it on takes out the copies the entry now covers. With
     the gateway off a switch is the hub flag alone: sync writes the same
-    either way. A ``sync`` change is the service's sync again, or the full
+    either way. So is turning a service off while one of its keys is not
+    saved, since the copy could not be written: the note names the keys. A ``sync`` change is the service's sync again, or the full
     one, after a failure."""
     from swe.mcp import gateway_commands as gc
 
@@ -520,6 +530,13 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
     if kind == "service":
         if not settings["enabled"]:
             return [], [], "The gateway is off, so no harness file changes."
+        missing = [] if change["on"] else _missing_keys(change["id"])
+        if missing:
+            # Turning it off would have the sync write the service's own copy
+            # into each harness, which needs its keys: with one unsaved, only
+            # the hub flag changes and no sync is owed. A normal sync once the
+            # key is saved adds the copy.
+            return [], [], f"Off. Not added to your harnesses until you save {', '.join(missing)}."
         return _service_sync(change["id"]), names, None
     if kind == "sync" and change.get("id"):
         return _service_sync(change["id"]), names, None

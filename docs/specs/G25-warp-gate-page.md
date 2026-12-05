@@ -373,7 +373,8 @@ flag and print a hint:
   and the sync writes one; turning a service on takes out the copies the
   one entry now covers.
 - With the gateway off the switch is the hub flag alone, and the sheet
-  says no harness file changes.
+  says no harness file changes. So is turning a service off while one of
+  its keys is not saved (see "As built in G30").
 
 A failed sync leaves the switch showing the hub's real state and names
 the harnesses that did not update. The strip then offers **Finish the
@@ -476,6 +477,15 @@ As built in G30 (2026-12-05). The rules above left these open:
 - **A service's On switch rewrites files with the gateway on, in either
   mode** (see the service sheet above), and is the hub flag alone with it
   off. A sync that stops part way leaves **Finish the sync** on the strip.
+- **Turning a service off with a key not saved is the hub flag alone.**
+  With the gateway on (either mode) and at least one of the service's
+  keys not saved, the view does not preview or sync: it runs `swe mcp
+  gateway unshare <id>` only, owes no sync, and shows "Off. Not added to
+  your harnesses until you save MCP_X_KEY." with the missing key names
+  joined by ", ". The service is reached nowhere until the key is saved,
+  and a normal sync after that adds it. Turning a service on, or off one
+  whose keys are all saved, keeps the preview and the sync. The Mac view
+  does the same.
 - **The page refuses to apply a preview whose dry run failed**
   (409 `plan_failed`), and stops before the sync when the settings after
   the change are not what the preview assumed.

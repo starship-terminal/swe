@@ -460,7 +460,12 @@ above after the write.
   turning a service off gives each connected harness its own copy (the
   one entry no longer reaches it) and turning it on takes out the copies
   the entry now covers. With the gateway off it answers `sync: false` and
-  a note that no harness file changes, and apply changes the hub alone. A `mode` change
+  a note that no harness file changes, and apply changes the hub alone.
+  So does turning a service off with the gateway on while a `${NAME}` key
+  of its hub entry has no saved value (the copy could not be written): the
+  note reads "Off. Not added to your harnesses until you save A, B.", only
+  the hub flag changes and no sync is owed; turning it on keeps the
+  preview, which names the key. A `mode` change
   with the gateway off answers the same (`swe mcp gateway mode` names no sync
   then): the mode is saved alone and the note says files change when
   Warp-Gate is turned on. `kind: sync` is the sync a failed change still

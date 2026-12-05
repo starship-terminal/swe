@@ -555,7 +555,7 @@ function gateChangeCopy(change) {
         ? `Warp-Gate serves ${name}. Each harness drops its own copy that the gateway now covers.`
         : `${name} is shared through Warp-Gate once it is on.` }
       : { title: `Turn ${name} off`, go: "Turn off", lead: (d) => d.settings.enabled
-        ? `Warp-Gate stops serving ${name}. Each harness gets its own copy back.`
+        ? `Warp-Gate stops serving ${name}.`
         : `${name} stops being shared through Warp-Gate.` };
   }
   return GATE_CHANGES[change.kind === "mode" ? `mode:${change.value}` : change.kind];

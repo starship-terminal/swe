@@ -637,6 +637,53 @@ class TestChanges(GateHome, unittest.TestCase):
         with self.assertRaises(PageError):  # a sync of a service the hub lacks
             self.preview(kind="sync", id="ghost")
 
+    def test_turning_a_service_off_with_a_key_not_saved_changes_the_hub_flag_alone(self):
+        """Kai's rule: with the gateway on, either mode, and a key of the
+        service not saved, the copy the sync would write could not be built.
+        Only the hub flag changes, no sync is owed, and the note names the
+        keys. On, or off with every key saved, keeps preview-and-sync."""
+        from swe.mcp.secrets import remove_secret, set_secret as keep_secret
+
+        for mode in ("single", "per_server"):
+            with self.subTest(mode=mode):
+                servers = self.hub_data()["mcpServers"]
+                servers["notion"] = {"command": "npx", "args": ["notion-mcp"], "shared": True, "type": "productivity",
+                                     "env": {"NOTION_TOKEN": "${NOTION_TOKEN}", "NOTION_PAGE": "${NOTION_PAGE}",
+                                             "NOTION_ROOT": "${NOTION_ROOT}"}}
+                self.write_hub(servers, {"enabled": True, "port": self.port, "mode": mode})
+                keep_secret("NOTION_TOKEN", NOTION_TOKEN)
+                keep_secret("NOTION_PAGE", "page-id-value")
+                remove_secret("NOTION_ROOT")
+                remove_secret("NOTION_TOKEN")
+                files = {p: b for p, b in self.snapshot().items() if p != self.hub}
+                plan = self.preview(kind="service", id="notion", on=False)
+                self.assertFalse(plan["sync"])
+                self.assertIsNone(plan["error"])
+                self.assertEqual(plan["note"],
+                                 "Off. Not added to your harnesses until you save NOTION_ROOT, NOTION_TOKEN.")
+                reply = self.apply(plan, kind="service", id="notion", on=False)
+                self.assertEqual((reply["sync"], reply["error"], reply["failed"]), (False, None, []))
+                self.assertEqual(reply["note"], plan["note"])
+                self.assertNotIn("shared", self.hub_data()["mcpServers"]["notion"])  # the hub flag changed
+                self.assertEqual({p: b for p, b in self.snapshot().items() if p != self.hub}, files)
+                self.assertEqual(self.calls(), [])
+                self.assertNotIn("page-id-value", json.dumps([plan, reply]))
+                # Turning it on keeps the preview-and-sync path, which names the missing key itself.
+                on = self.preview(kind="service", id="notion", on=True)
+                self.assertTrue(on["sync"])
+                self.assertTrue(on["error"])
+                keep_secret("NOTION_TOKEN", NOTION_TOKEN)
+                keep_secret("NOTION_ROOT", "root-value")
+                again = self.preview(kind="service", id="notion", on=True)
+                self.assertTrue(again["sync"])
+                self.assertIsNone(again["error"])
+
+    def test_turning_a_service_off_with_every_key_saved_keeps_the_sync(self):
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+        plan = self.preview(kind="service", id="notion", on=False)  # NOTION_TOKEN is saved in GateHome
+        self.assertTrue(plan["sync"])
+        self.assertIsNone(plan["note"])
+
     def test_a_hub_that_is_not_what_the_preview_assumed_stops_before_the_sync(self):
         """The change is made, but the sync would write what the sheet never
         showed: it stops, names every harness it did not reach, and the
@@ -1127,7 +1174,7 @@ class TestGateScript(unittest.TestCase):
           process.stdout.write(JSON.stringify([own.lead({}), on.lead({ settings: { enabled: true } }),
             off.lead({ settings: { enabled: true } }), off.lead({ settings: { enabled: false } })]));""")
         self.assertIn("last change to Notion", sheet[0])
-        self.assertIn("gets its own copy back", sheet[2])
+        self.assertEqual(sheet[2], "Warp-Gate stops serving Notion.")
         self.assertNotIn("copy", sheet[3])
 
     def test_the_view_opens_on_the_last_one_used_and_on_per_harness_the_first_time(self):
