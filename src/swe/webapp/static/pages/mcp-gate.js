@@ -59,6 +59,7 @@ const gate = {
   add: null,        // the Add custom service sheet's draft
   adding: new Map(), // catalogue id -> {working, error}
   retrying: false,
+  view: null,       // the view chosen since this page loaded (gateView)
 };
 
 /* ------------------------------------------------------------- the switch */
@@ -67,6 +68,9 @@ const gate = {
  * harness the first time. Read when the page renders, never before first
  * paint, so it lives in localStorage (swe.mcpView). */
 function gateView() {
+  // The choice made on this page load is kept in memory, so storage that
+  // refuses a write (a blocked or private window) cannot undo the click.
+  if (gate.view) return gate.view;
   try { return localStorage.getItem(GATE_VIEW_KEY) === "gateway" ? "gateway" : "harness"; } catch { return "harness"; }
 }
 
@@ -98,6 +102,7 @@ function gateBindSwitch() {
 function gateSetView(view) {
   const was = gateView();
   if (view === was) return;
+  gate.view = view;
   try { localStorage.setItem(GATE_VIEW_KEY, view); } catch { /* private window */ }
   gate.from = was;
   gate.animate = true;
@@ -1046,7 +1051,8 @@ async function gateRemove(s, st) {
     ? { text: `Removed ${s.id}, but ${data.failed.map((p) => (p === "swe" ? "the hub" : Fmt.mark(p).name)).join(", ")} could not be written.`, error: true }
     : { text: `Removed ${s.id}.` };
   await gateLoad();
-  gatePaint();
+  // The reply may land after the user went to another page or the other view.
+  if (gateOnPage()) gatePaint();
 }
 
 /* ------------------------------------------------------- catalogue Add */

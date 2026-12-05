@@ -1138,6 +1138,33 @@ class TestGateScript(unittest.TestCase):
           process.stdout.write(JSON.stringify([first, again, odd, GATE_VIEW_KEY]));""")
         self.assertEqual(got, ["harness", "gateway", "harness", "swe.mcpView"])
 
+    def test_a_view_chosen_stays_chosen_when_storage_refuses_the_write(self):
+        got = self.run_js("""
+          globalThis.mcpShared = { render() {} };
+          globalThis.localStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+          const before = gateView();
+          gateSetView("gateway");
+          const after = gateView();
+          gateSetView("harness");
+          process.stdout.write(JSON.stringify([before, after, gateView()]));""")
+        self.assertEqual(got, ["harness", "gateway", "harness"])
+
+    def test_a_late_removal_reply_paints_only_while_the_view_is_on_screen(self):
+        got = self.run_js("""
+          globalThis.currentRoute = () => route;
+          let route = "mcp", painted = 0;
+          gate.view = "gateway";
+          gatePaint = () => { painted += 1; };  // the page's own function, replaced for the count
+          const out = [];
+          if (gateOnPage()) gatePaint(); out.push(painted);   // on the view: paints
+          route = "sessions"; if (gateOnPage()) gatePaint(); out.push(painted);  // went elsewhere: does not
+          route = "mcp"; gate.view = "harness"; if (gateOnPage()) gatePaint(); out.push(painted);
+          process.stdout.write(JSON.stringify(out));""")
+        self.assertEqual(got, [1, 1, 1])
+        source = self.PAGE.read_text(encoding="utf-8")
+        body = source[source.index("async function gateRemove"):source.index("catalogue Add")]
+        self.assertIn("if (gateOnPage()) gatePaint();", body)
+
     def test_the_filter_counts_n_of_m_across_every_list(self):
         got = self.run_js("""
           const d = { services: [
