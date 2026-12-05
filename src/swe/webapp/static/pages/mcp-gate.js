@@ -583,7 +583,7 @@ async function gateApplyChange() {
     // A sync that stopped part way is still owed, whatever the gateway's
     // settings say now (a second uninstall of a gateway already off names
     // no sync); the strip offers to finish it.
-    gateOwe(p.change, !!((data.failed && data.failed.length) || data.error));
+    gateOwe(p.change, !!((data.failed && data.failed.length) || data.error), !!data.sync);
     gateAdopt(data.gate);
     gateRepaint();
   }
@@ -593,14 +593,16 @@ async function gateApplyChange() {
 /* What the strip's "Finish the sync" runs: the sync a change left undone.
  * A service's is that service's alone; any other change's is the full one,
  * which also covers a service's. Finishing a service's clears its own debt
- * and leaves a full one standing. */
-function gateOwe(change, failed) {
+ * and leaves a full one standing. A change that ran no sync (a mode change
+ * with the gateway off, say) pays nothing back: only a sync that ran clears. */
+function gateOwe(change, failed, synced) {
   const id = change.id || null;
   const owed = gate.owed || null;
   if (failed) {
     if (id === null || (owed && owed.id !== id)) gate.owed = { kind: "sync" };
     else gate.owed = owed && !owed.id ? owed : { kind: "sync", id };
-  } else if (id === null) gate.owed = null;
+  } else if (!synced) return;
+  else if (id === null) gate.owed = null;
   else if (owed && owed.id === id) gate.owed = null;
 }
 

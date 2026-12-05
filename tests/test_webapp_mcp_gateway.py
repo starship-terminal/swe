@@ -1089,7 +1089,7 @@ class TestGateScript(unittest.TestCase):
     def test_the_sync_a_failed_change_leaves_is_that_services_or_the_full_one(self):
         got = self.run_js("""
           const out = [];
-          const step = (change, failed) => { gateOwe(change, failed); out.push(gate.owed); };
+          const step = (change, failed, synced = true) => { gateOwe(change, failed, synced); out.push(gate.owed); };
           gate.owed = null;
           step({ kind: "service", id: "notion", on: false }, true);   // that service's sync
           step({ kind: "service", id: "notion", on: false }, false);  // a later write of it that works clears it
@@ -1101,10 +1101,14 @@ class TestGateScript(unittest.TestCase):
           step({ kind: "service", id: "notion", on: false }, true);   // the full one already covers it
           step({ kind: "sync", id: "notion" }, false);                // a service's retry leaves the full one
           step({ kind: "mode", value: "single" }, false);
+          step({ kind: "install" }, true);
+          step({ kind: "mode", value: "per_server" }, false, false);  // no sync ran: the debt stays
+          step({ kind: "service", id: "notion", on: false }, false, false);
+          step({ kind: "sync" }, false);
           process.stdout.write(JSON.stringify(out));""")
         self.assertEqual(got, [{"kind": "sync", "id": "notion"}, None, {"kind": "sync", "id": "notion"},
                                {"kind": "sync"}, {"kind": "sync"}, None, {"kind": "sync"}, {"kind": "sync"},
-                               {"kind": "sync"}, None])
+                               {"kind": "sync"}, None, {"kind": "sync"}, {"kind": "sync"}, {"kind": "sync"}, None])
         sheet = self.run_js("""
           gate.data = { services: [{ id: "notion", title: "Notion" }], catalogue: [], not_through: [] };
           const own = gateChangeCopy({ kind: "sync", id: "notion" });
