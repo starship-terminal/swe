@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "data": {
+    "enabled": true,
+    "port": 58478,
+    "mode": "single",
+    "endpoint": "http://127.0.0.1:58478/mcp",
+    "binary": "/usr/local/bin/warp-gate",
+    "installed": false,
+    "agent": null,
+    "pid": null,
+    "reachable": false,
+    "error": null,
+    "servers": [
+      {
+        "name": "dv__linear",
+        "url": "http://127.0.0.1:58478/mcp/dv__linear",
+        "state": "down",
+        "pid": null,
+        "uptime_s": null,
+        "starts": 0,
+        "error": null,
+        "calls": 0,
+        "calls_by_tool": {},
+        "call_errors": 0,
+        "last_call": null
+      },
+      {
+        "name": "pd__notion",
+        "url": "http://127.0.0.1:58478/mcp/pd__notion",
+        "state": "down",
+        "pid": null,
+        "uptime_s": null,
+        "starts": 0,
+        "error": null,
+        "calls": 0,
+        "calls_by_tool": {},
+        "call_errors": 0,
+        "last_call": null
+      }
+    ]
+  }
+}

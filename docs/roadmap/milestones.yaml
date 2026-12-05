@@ -344,7 +344,7 @@
 # G26 also waits for warp-gate G5 (services JSON) and warp-gate G7 (gateway.mode).
 - id: G26
   title: Gateway settings and swe mcp gateway commands
-  status: todo
+  status: done
   depends_on: []
   owns:
     - "src/swe/mcp/gateway.py"

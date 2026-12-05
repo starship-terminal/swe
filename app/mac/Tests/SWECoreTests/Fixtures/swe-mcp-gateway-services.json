@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "data": {
+    "endpoint": "http://127.0.0.1:58478/mcp",
+    "mode": "single",
+    "reachable": true,
+    "services": [
+      {
+        "id": "dv__linear",
+        "title": "Linear",
+        "description": "Issues, projects and comments in a Linear workspace.",
+        "category": "dev",
+        "source": "builtin",
+        "on": true,
+        "gateable": true,
+        "why_not": null,
+        "state": "error",
+        "error": "no value for MCP_LINEAR_API_KEY",
+        "tools": null,
+        "tools_unlisted": 0,
+        "indexed_at": null,
+        "expose": "on_demand",
+        "keys": [
+          {
+            "name": "MCP_LINEAR_API_KEY",
+            "saved": false
+          }
+        ],
+        "calls": 0,
+        "call_errors": 0,
+        "last_call": null
+      },
+      {
+        "id": "dv__playwright",
+        "title": "dv__playwright",
+        "description": "",
+        "category": "other",
+        "source": "custom",
+        "on": false,
+        "gateable": false,
+        "why_not": "stateful",
+        "state": "off",
+        "error": null,
+        "tools": null,
+        "tools_unlisted": 0,
+        "indexed_at": null,
+        "expose": "on_demand",
+        "keys": [],
+        "calls": 0,
+        "call_errors": 0,
+        "last_call": null
+      },
+      {
+        "id": "fixture__notes",
+        "title": "fixture__notes",
+        "description": "",
+        "category": "research",
+        "source": "custom",
+        "on": false,
+        "gateable": true,
+        "why_not": null,
+        "state": "off",
+        "error": null,
+        "tools": null,
+        "tools_unlisted": 0,
+        "indexed_at": null,
+        "expose": "on_demand",
+        "keys": [],
+        "calls": 0,
+        "call_errors": 0,
+        "last_call": null
+      },
+      {
+        "id": "pd__notion",
+        "title": "Notion",
+        "description": "Pages, databases and comments in a Notion workspace.",
+        "category": "productivity",
+        "source": "builtin",
+        "on": true,
+        "gateable": true,
+        "why_not": null,
+        "state": "running",
+        "error": null,
+        "tools": 3,
+        "tools_unlisted": 0,
+        "indexed_at": "2026-12-05T15:54:17",
+        "expose": "listed",
+        "keys": [
+          {
+            "name": "MCP_NOTION_TOKEN",
+            "saved": true
+          }
+        ],
+        "calls": 0,
+        "call_errors": 0,
+        "last_call": null
+      },
+      {
+        "id": "web",
+        "title": "web",
+        "description": "",
+        "category": "other",
+        "source": "custom",
+        "on": false,
+        "gateable": false,
+        "why_not": "url",
+        "state": "off",
+        "error": null,
+        "tools": null,
+        "tools_unlisted": 0,
+        "indexed_at": null,
+        "expose": "on_demand",
+        "keys": [],
+        "calls": 0,
+        "call_errors": 0,
+        "last_call": null
+      }
+    ],
+    "catalogue": [
+      {
+        "id": "dv__supabase",
+        "title": "Supabase",
+        "category": "dev",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "pd__gcalendar",
+        "title": "Google Calendar",
+        "category": "productivity",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "pd__gdocs",
+        "title": "Google Docs",
+        "category": "productivity",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "pd__gdrive",
+        "title": "Google Drive",
+        "category": "productivity",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "pd__gslides",
+        "title": "Google Slides",
+        "category": "productivity",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "rf__phunt",
+        "title": "Product Hunt",
+        "category": "research",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "rf__youtube",
+        "title": "YouTube",
+        "category": "research",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__hn",
+        "title": "Hacker News",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__reddit",
+        "title": "Reddit",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__rss",
+        "title": "RSS",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__telegram",
+        "title": "Telegram",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__whatsapp",
+        "title": "WhatsApp",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      },
+      {
+        "id": "so__x",
+        "title": "X",
+        "category": "social",
+        "addable": false,
+        "why_not": "manual"
+      }
+    ],
+    "connected": [
+      {
+        "harness": "claude",
+        "connected": true,
+        "supported": true,
+        "why_not": null,
+        "off": false
+      },
+      {
+        "harness": "claude-desktop",
+        "connected": false,
+        "supported": false,
+        "why_not": "local servers only",
+        "off": false
+      },
+      {
+        "harness": "cursor",
+        "connected": false,
+        "supported": true,
+        "why_not": null,
+        "off": true
+      },
+      {
+        "harness": "codex",
+        "connected": false,
+        "supported": true,
+        "why_not": null,
+        "off": false
+      }
+    ]
+  }
+}

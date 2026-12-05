@@ -83,6 +83,32 @@ Each new command's `--json` shape goes into
 [docs/json-contracts.md](../json-contracts.md) with a fixture for the
 Mac app's contract tests.
 
+As built in G26 (2026-12-05):
+
+- Each of the six commands names swe's hub file to warp-gate with
+  `--manifest`, so the two never read different files.
+- `services` rows under `connected` carry a fifth field, `off`: the
+  harness is on the per-harness off list under `warp-gate`. `connected`
+  is what the harness's file holds now; `off` is what the user asked
+  for. The connect sheet needs both: in `per_server` mode no file holds
+  the entry, and "would connect" is `supported` and not `off`.
+- `tools` also passes `--schemas` and `--refresh` through. A failed
+  refresh prints its document and exits 1, as warp-gate's does.
+- `set`, `install` and `uninstall` have no `--json` in warp-gate. swe
+  prints its own document for them (`{service, expose}` and
+  `{enabled, port, mode, sync}`) and sends warp-gate's words to stderr.
+- `mode --json` adds `changed` and `sync` to warp-gate's `{mode}`.
+  `sync` is `swe mcp sync swe --all --force` after a write while the
+  gateway is on, else null.
+- `gateway status --json` gained `mode`, `endpoint` and `binary` (the
+  `warp-gate` on PATH, or null). It runs no warp-gate, so it is how the
+  page tells "not installed" from a gateway that is off.
+- `set` runs `warp-gate set`, which is warp-gate's G4 and was not merged
+  when G26 shipped. swe depends only on the argv form
+  `set <id> --expose=<value>` and the exit status. Against a warp-gate
+  without the command it says to update warp-gate and exits 1.
+- `add` and `update` are not built: they wait for warp-gate's G13.
+
 ## Sync with `gateway.mode: single` (G27)
 
 When the gateway is enabled and the mode is `single`, a hub sync changes

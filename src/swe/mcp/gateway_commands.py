@@ -1,23 +1,34 @@
-"""``swe mcp gateway``: the shared-server flags and the daemon's status.
+"""``swe mcp gateway``: the shared-server flags, the daemon's status and
+the commands that drive the ``warp-gate`` binary.
 
 The daemon itself is the standalone ``warp-gate`` package
 (``starship-terminal/warp-gate``): it runs each ``"shared": true`` stdio
-server once and serves it as streamable HTTP on 127.0.0.1 at
-``/mcp/<name>``, installed as a LaunchAgent by ``warp-gate install``.
-swe keeps the manifest side — ``share``/``unshare`` edit ``"shared"`` in
-mcp.json, ``swe mcp sync`` writes the gateway URLs — and ``status`` reads
-the daemon's ``/status`` endpoint, which warp-gate serves identically.
+server once and serves it as streamable HTTP on 127.0.0.1, at
+``/mcp/<name>`` and through one endpoint at ``/mcp``, installed as a
+LaunchAgent by ``warp-gate install``. swe keeps the manifest side:
+``share``/``unshare`` edit ``"shared"`` in mcp.json, ``swe mcp sync``
+writes the gateway URLs, and ``status`` reads the daemon's ``/status``
+endpoint.
+
+``services``, ``tools``, ``set``, ``mode``, ``install`` and ``uninstall``
+run the ``warp-gate`` found on PATH against swe's hub file and pass on
+what it prints. swe ports none of warp-gate's logic and does not bundle
+it: with no binary on PATH each of them says so and exits 1.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 
+from swe.configuration import CorruptConfigurationError
 from swe.console import c, cpad
-from swe.json_output import emit, take_json_flag
+from swe.flags import expand_value_flags
+from swe.json_output import SCHEMA, emit, error_stream, take_json_flag
 from swe.mcp import gateway as gw
 from swe.remote import launchd
 
@@ -50,11 +61,16 @@ def current_settings() -> dict:
 
 
 def _save_settings(**changes) -> dict:
+    """Set ``changes`` under mcp.json's ``gateway`` key and keep every
+    other key there, the ones swe does not read included: warp-gate owns
+    ``idle_minutes``, ``token`` and ``services``, and a save that rebuilt
+    the object from ``enabled`` and ``port`` would drop them and ``mode``.
+    Returns the settings as swe reads them after the save."""
     data = _hub_data()
-    merged = {**gw.settings_of(data), **changes}
-    data[gw.GATEWAY_KEY] = merged
+    stored = data.get(gw.GATEWAY_KEY)
+    data[gw.GATEWAY_KEY] = {**(stored if isinstance(stored, dict) else {}), **changes}
     _save_hub_data(data)
-    return merged
+    return gw.settings_of(data)
 
 
 def _fetch(port: int, path: str, timeout: float = 2.0):
@@ -163,6 +179,8 @@ def gateway_status() -> dict:
                                                 "calls", "calls_by_tool", "call_errors",
                                                 "last_call")}})
     return {"enabled": settings["enabled"], "port": settings["port"],
+            "mode": settings["mode"], "endpoint": gw.single_url(settings["port"]),
+            "binary": warp_gate_path(),
             "installed": installed, "agent": agent, "pid": pid,
             "reachable": live is not None,
             "error": (live or {}).get("error"), "servers": rows}
@@ -208,6 +226,284 @@ def _status(args: list[str]) -> int:
     return 0
 
 
+# -- the warp-gate binary -------------------------------------------------
+
+WARP_GATE_BIN = "warp-gate"
+NOT_ON_PATH = ("warp-gate is not on PATH. It is its own package "
+               "(github.com/starship-terminal/warp-gate): install it, then run this again.")
+# What has to run after the gateway's settings change what sync writes.
+SYNC_COMMAND = "swe mcp sync swe --all --force"
+LOCAL_ONLY = "local servers only"
+# Seconds. ``tools --refresh`` may start the service and list its tools
+# (warp-gate allows 120 s for the listing); ``install`` waits for the
+# daemon to answer.
+_TIMEOUT_S = 60
+_SLOW_TIMEOUT_S = 180
+
+
+class GateError(Exception):
+    """warp-gate is missing, would not run, or did not print what was asked."""
+
+
+def warp_gate_path() -> str | None:
+    """The ``warp-gate`` binary on PATH, or None."""
+    return shutil.which(WARP_GATE_BIN)
+
+
+def _run_gate(argv: list[str], timeout: float = _TIMEOUT_S) -> subprocess.CompletedProcess:
+    """Run ``warp-gate <argv>`` against swe's hub file and capture it.
+
+    The manifest is always named: swe's hub is the file sync reads, so
+    warp-gate must not pick another one from its own environment.
+    """
+    from swe.mcp.cli import MCP_SOURCE_FILE
+
+    binary = warp_gate_path()
+    if binary is None:
+        raise GateError(NOT_ON_PATH)
+    try:
+        return subprocess.run([binary, *argv, f"--manifest={MCP_SOURCE_FILE}"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise GateError(f"warp-gate {argv[0]} did not finish in {timeout:.0f}s") from exc
+    except OSError as exc:
+        raise GateError(f"could not run {binary}: {exc}") from exc
+
+
+def _too_old(proc: subprocess.CompletedProcess) -> bool:
+    """argparse's refusal of a subcommand this copy was built before."""
+    return proc.returncode == 2 and "invalid choice" in (proc.stderr or "")
+
+
+def _failure(sub: str, proc: subprocess.CompletedProcess) -> str:
+    """Why a warp-gate run failed, from what it printed."""
+    if _too_old(proc):
+        return (f"the warp-gate on PATH has no `{sub}` command: update warp-gate, "
+                "then run this again")
+    said = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    return said or f"warp-gate {sub} exited with status {proc.returncode}"
+
+
+def _gate_json(argv: list[str], timeout: float = _TIMEOUT_S) -> tuple[dict, int]:
+    """``(data, exit status)`` of a warp-gate ``--json`` command.
+
+    The status can be non-zero beside a document: ``tools --refresh``
+    prints its JSON and exits 1 when the rebuild fails.
+    """
+    proc = _run_gate(argv, timeout)
+    try:
+        document = json.loads(proc.stdout)
+    except ValueError:
+        document = None
+    data = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(data, dict):
+        raise GateError(_failure(argv[0], proc))
+    if document.get("schema") != SCHEMA:
+        raise GateError(f"warp-gate {argv[0]} printed schema {document.get('schema')!r}; "
+                        f"this swe reads schema {SCHEMA}: update swe")
+    return data, proc.returncode
+
+
+def _pass_on(sub: str, proc: subprocess.CompletedProcess, out=None) -> int:
+    """Print what a warp-gate run said. ``out`` takes its stdout: stderr
+    under ``--json``, where stdout holds one document."""
+    out = out or sys.stdout
+    if _too_old(proc) or (proc.returncode and not (proc.stdout or proc.stderr)):
+        print(c("red", _failure(sub, proc)), file=sys.stderr)
+        return 1
+    if proc.stdout:
+        out.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return 1 if proc.returncode else 0
+
+
+def _refuse(message: str, json_view: bool) -> int:
+    print(c("red", message), file=error_stream(json_view))
+    return 1
+
+
+def _usage(line: str, json_view: bool) -> int:
+    print(f"Usage: {c('cyan', line)}", file=error_stream(json_view))
+    return 1
+
+
+def _stored_mode() -> str | None:
+    """``gateway.mode`` as the hub file holds it, unread by ``settings_of``."""
+    try:
+        raw = _hub_data().get(gw.GATEWAY_KEY)
+    except CorruptConfigurationError:
+        return None
+    value = raw.get(gw.MODE_KEY) if isinstance(raw, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def connection_rows() -> list[dict]:
+    """One row per harness sync writes to: whether its config holds the
+    one ``warp-gate`` entry.
+
+    ``connected`` is what the file says now. ``off`` is what the user
+    asked for: the harness is on the per-harness off list under the name
+    ``warp-gate``, so a sync in ``single`` mode writes it no entry. A
+    harness whose config takes local servers only cannot hold a URL
+    entry: ``supported`` is false and ``why_not`` says why.
+    """
+    from swe.mcp import cli as mcp_cli
+
+    harnesses = mcp_cli._display_tools(mcp_cli.get_mcp_tools(mcp_cli.load_registry()))
+    off = mcp_cli.disabled_map()
+    rows = []
+    for harness in harnesses:
+        if mcp_cli.is_hub(harness):
+            continue
+        supported = mcp_cli.takes_remote(harness)
+        held = mcp_cli.get_tool_servers_canonical(harness).get(gw.GATE_NAME) if supported else None
+        rows.append({"harness": harness,
+                     "connected": gw.is_single_entry(held),
+                     "supported": supported,
+                     "why_not": None if supported else LOCAL_ONLY,
+                     "off": gw.GATE_NAME in off.get(harness, [])})
+    return rows
+
+
+def _services(args: list[str]) -> int:
+    args, json_view = take_json_flag(list(args))
+    if args:
+        return _usage("swe mcp gateway services [--json]", json_view)
+    try:
+        if json_view:
+            data, status = _gate_json(["services", "--json"])
+        else:
+            proc = _run_gate(["services"])
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    rows = connection_rows()
+    if json_view:
+        emit({**data, "connected": rows})
+        return 1 if status else 0
+    code = _pass_on("services", proc)
+    if code:
+        return code
+    print(f"  {c('bold', 'Harnesses')}")
+    width = max((len(row["harness"]) for row in rows), default=0)
+    for row in rows:
+        if not row["supported"]:
+            state = c("dim", f"cannot connect: {row['why_not']}")
+        elif row["connected"]:
+            state = c("green", "connected")
+        else:
+            state = c("dim", "not connected" + (", switched off" if row["off"] else ""))
+        print(f"  {row['harness']:<{width}}  {state}")
+    print()
+    return 0
+
+
+def _tools(args: list[str]) -> int:
+    args, json_view = take_json_flag(list(args))
+    passed = ("--schemas", "--refresh")
+    flags = [a for a in args if a in passed]
+    ids = [a for a in args if not a.startswith("-")]
+    if len(ids) != 1 or len(flags) + len(ids) != len(args):
+        return _usage("swe mcp gateway tools <id> [--schemas] [--refresh] [--json]", json_view)
+    timeout = _SLOW_TIMEOUT_S if "--refresh" in flags else _TIMEOUT_S
+    try:
+        if json_view:
+            data, status = _gate_json(["tools", ids[0], "--json", *flags], timeout)
+            emit(data)
+            return 1 if status else 0
+        return _pass_on("tools", _run_gate(["tools", ids[0], *flags], timeout))
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+
+
+EXPOSE_VALUES = ("on_demand", "listed")
+
+
+def _set(args: list[str]) -> int:
+    args, json_view = take_json_flag(list(args))
+    usage = f"swe mcp gateway set <id> --expose={'|'.join(EXPOSE_VALUES)} [--json]"
+    try:
+        args = expand_value_flags(args, {"--expose"})
+    except ValueError as exc:
+        return _refuse(str(exc), json_view)
+    expose = None
+    ids = []
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--expose":
+            expose = next(rest)
+        elif arg.startswith("-"):
+            return _usage(usage, json_view)
+        else:
+            ids.append(arg)
+    if len(ids) != 1 or expose is None:
+        return _usage(usage, json_view)
+    if expose not in EXPOSE_VALUES:
+        return _refuse(f"--expose takes {' or '.join(EXPOSE_VALUES)}, not {expose!r}", json_view)
+    try:
+        proc = _run_gate(["set", ids[0], f"--expose={expose}"])
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    if proc.returncode:
+        return _refuse(_failure("set", proc), json_view)
+    # warp-gate's own words go to stderr under --json: stdout is one document.
+    _pass_on("set", proc, error_stream(json_view))
+    if json_view:
+        emit({"service": ids[0], "expose": expose})
+    elif not proc.stdout:
+        print(f"{ids[0]}: {expose.replace('_', ' ')}")
+    return 0
+
+
+def _mode(args: list[str]) -> int:
+    args, json_view = take_json_flag(list(args))
+    if len(args) > 1 or (args and args[0] not in gw.MODES):
+        return _usage(f"swe mcp gateway mode [{'|'.join(gw.MODES)}] [--json]", json_view)
+    before = _stored_mode()
+    try:
+        data, status = _gate_json(["mode", *args, "--json"])
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    if status:
+        return _refuse(f"warp-gate mode exited with status {status}", json_view)
+    mode = data.get("mode")
+    # A sync has to follow a write only while the gateway is on: off, the
+    # mode changes nothing sync writes.
+    sync = SYNC_COMMAND if args and current_settings()["enabled"] else None
+    if json_view:
+        emit({**data, "changed": bool(args) and _stored_mode() != before, "sync": sync})
+        return 0
+    if not args:
+        print(mode)
+        return 0
+    note = {"single": "one warp-gate entry per harness",
+            "per_server": "one entry per shared server"}.get(mode, "")
+    print(f"mode: {mode}" + (f"  ({note})" if note else ""))
+    print(c("dim", f"  bring the harness files in line: {sync}" if sync else
+            "  the gateway is off, so sync writes the same as before"))
+    return 0
+
+
+def _install(args: list[str], verb: str) -> int:
+    args, json_view = take_json_flag(list(args))
+    if args:
+        return _usage(f"swe mcp gateway {verb} [--json]", json_view)
+    was_enabled = current_settings()["enabled"]
+    try:
+        proc = _run_gate([verb], _SLOW_TIMEOUT_S)
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    if _pass_on(verb, proc, error_stream(json_view)):
+        return 1
+    if json_view:
+        settings = current_settings()
+        # Harness files hold the other kind of entry until they are synced:
+        # after an uninstall only when the gateway had been on.
+        emit({**settings, "sync": SYNC_COMMAND if settings["enabled"] or was_enabled else None})
+    return 0
+
+
 def cmd_gateway(args: list[str]) -> int:
     from swe.mcp.cli import MCP_HELP
 
@@ -220,6 +516,12 @@ def cmd_gateway(args: list[str]) -> int:
         "status": _status,
         "share": lambda a: _share(a, True),
         "unshare": lambda a: _share(a, False),
+        "services": _services,
+        "tools": _tools,
+        "set": _set,
+        "mode": _mode,
+        "install": lambda a: _install(a, "install"),
+        "uninstall": lambda a: _install(a, "uninstall"),
     }
     if sub not in handlers:
         print(f"Unknown gateway command: {sub}")
