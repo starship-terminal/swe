@@ -640,7 +640,10 @@ function gateOweAdded(id) {
   gateOwe({ kind: "sync", id }, true, false);
   // Its own sync keeps the words of a first sync, not of a retry.
   if (gate.owed && gate.owed.id === id) gate.owed = { ...gate.owed, added: true };
-  gateStartChange({ kind: "sync", id, added: true });
+  // The debt is recorded either way. The preview opens only over this
+  // view, and never over another preview or a sync still running: the
+  // strip's "Finish the sync" offers it then.
+  if (gateOnPage() && !gate.plan) gateStartChange({ kind: "sync", id, added: true });
 }
 
 async function gateStartChangeAgain(p) {
