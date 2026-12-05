@@ -1143,6 +1143,39 @@ class TestGateScript(unittest.TestCase):
           ["running", "idle", "error", "off"].map((s) => [GATE_ARROW[s], GATE_STATE_WORD[s]])));""")
         self.assertEqual(got, [["green", "Running"], ["grey", "Idle"], ["red", "Error"], ["grey", "Off"]])
 
+    def test_an_added_service_owes_its_own_sync_and_opens_its_preview(self):
+        got = self.run_js("""
+          const started = [];
+          gateStartChange = (change) => { started.push(change); };
+          let route = "mcp";
+          globalThis.currentRoute = () => route;
+          gate.view = "gateway";
+          const out = [];
+          gate.owed = null;
+          gateOweAdded("so__hn");
+          out.push(gate.owed);
+          // a second add while the first is owed: the full sync covers both
+          gateOweAdded("notes");
+          out.push(gate.owed);
+          // another preview or a running sync stays: the debt is kept, no preview opens
+          gate.plan = { working: "apply" };
+          gateOweAdded("repl");
+          gate.plan = null;
+          // the user left the view: the debt is kept, no preview opens
+          route = "sessions";
+          gateOweAdded("web");
+          out.push(gate.owed);
+          gate.data = { services: [{ id: "so__hn", title: "Hacker News" }], catalogue: [] };
+          const words = [gateOwedWords({ kind: "sync", id: "so__hn", added: true }),
+                         gateOwedWords({ kind: "sync", id: "so__hn" }), gateOwedWords({ kind: "sync" })];
+          process.stdout.write(JSON.stringify({ out, started, words }));""")
+        self.assertEqual(got["out"], [{"kind": "sync", "id": "so__hn", "added": True}, {"kind": "sync"},
+                                      {"kind": "sync"}])
+        self.assertEqual(got["started"], [{"kind": "sync", "id": "so__hn", "added": True},
+                                          {"kind": "sync", "id": "notes", "added": True}])
+        self.assertEqual(got["words"], ["Hacker News is not in your harnesses yet.",
+                                        "Some harness files did not update.", "Some harness files did not update."])
+
     def test_the_sync_a_failed_change_leaves_is_that_services_or_the_full_one(self):
         got = self.run_js("""
           const out = [];

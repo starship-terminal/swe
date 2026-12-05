@@ -589,6 +589,9 @@ The rules above left these open (2026-12-05):
   and a normal sync after that adds it. Turning a service on, or off one
   whose keys are all saved, keeps the preview and the sync. The Mac view
   does the same.
+- **An add owes its sync, as on the Mac.** A catalogue Add or Add
+  custom service opens the preview of that service's sync, and the
+  strip offers "Finish the sync" until it runs.
 - **The page refuses to apply a preview whose dry run failed**
   (409 `plan_failed`), and stops before the sync when the settings after
   the change are not what the preview assumed.

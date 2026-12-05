@@ -270,7 +270,7 @@ function gateStripHtml(d) {
         <span class="badge mcp-gate-count">${count}</span></button>
     </div>${answering}
     ${d.error ? `<p class="error mcp-gate-error" role="alert">${esc(d.error)}</p>` : ""}
-    ${gate.owed ? `<p class="mcp-gate-owed" role="status"><span>Some harness files did not update.</span>
+    ${gate.owed ? `<p class="mcp-gate-owed" role="status"><span>${esc(gateOwedWords(gate.owed))}</span>
       <button type="button" class="btn secondary mcp-gate-retry" id="gate-finish"${gate.plan ? " disabled" : ""}>Finish the sync</button></p>` : ""}</div>`;
 }
 
@@ -540,6 +540,12 @@ const GATE_CHANGES = {
 };
 
 function gateChangeCopy(change) {
+  if (change.kind === "sync" && change.id && change.added) {
+    const s = gateService(change.id);
+    const name = s ? s.title : change.id;
+    return { title: `Sync ${name} to your harnesses?`, go: "Sync",
+      lead: () => `${name} is in the hub, and no harness has it yet. This gives each its entry.` };
+  }
   if (change.kind === "sync" && change.id) {
     const s = gateService(change.id);
     const name = s ? s.title : change.id;
@@ -615,6 +621,29 @@ function gateOwe(change, failed, synced) {
   } else if (!synced) return;
   else if (id === null) gate.owed = null;
   else if (owed && owed.id === id) gate.owed = null;
+}
+
+/* A service just added to the hub is in no harness yet: its own sync is
+ * owed from now on ("Finish the sync" offers it after a cancel, or after a
+ * preview that stops on a key with no value yet), and its preview opens. */
+/* The strip's words for what is owed: a just-added service is not in
+ * any harness yet; anything else is a sync that stopped part way. */
+function gateOwedWords(owed) {
+  if (owed && owed.added && owed.id) {
+    const s = gateService(owed.id);
+    return `${s ? s.title : owed.id} is not in your harnesses yet.`;
+  }
+  return "Some harness files did not update.";
+}
+
+function gateOweAdded(id) {
+  gateOwe({ kind: "sync", id }, true, false);
+  // Its own sync keeps the words of a first sync, not of a retry.
+  if (gate.owed && gate.owed.id === id) gate.owed = { ...gate.owed, added: true };
+  // The debt is recorded either way. The preview opens only over this
+  // view, and never over another preview or a sync still running: the
+  // strip's "Finish the sync" offers it then.
+  if (gateOnPage() && !gate.plan) gateStartChange({ kind: "sync", id, added: true });
 }
 
 async function gateStartChangeAgain(p) {
@@ -1081,11 +1110,12 @@ async function gateAddBuiltin(id) {
   } else {
     gate.adding.delete(id);
     gateAdopt(data.gate);
-    const added = gate.data.catalogue.every((c) => c.id !== id);
-    gate.notice = { text: added ? `Added ${id}. Turn it on to share it.` : `Ran add for ${id}.` };
+    const s = gateService(id);
+    gate.notice = { text: `Added ${s ? s.title : id}. Sync it to hand it to your harnesses.` };
   }
   gate.animate = false;
   gateRepaint();
+  if (status === 200 && data) gateOweAdded(id);
 }
 
 /* ------------------------------------------------------ Add custom service */
@@ -1196,13 +1226,14 @@ async function gateAddCustom() {
   gate.add = null;
   if (dlg && dlg.open) dlg.close();
   gateAdopt(data.gate);
-  const where = gate.data.settings.mode === "single" ? "every connected harness" : "the harnesses you sync it to";
   gate.notice = data.shared
-    ? { text: `Added ${data.name} and shared it. ${data.name} reaches ${where} once it is on and its keys are set.` }
+    ? { text: `Added ${data.name} and shared it. Sync it to hand it to your harnesses.` }
     : { text: data.share_error ? `Added ${data.name} to the hub, but it is not shared: ${data.share_error}` : `Added ${data.name} to the hub. It stays per harness: it keeps state per session.`,
         error: !!data.share_error };
   gate.animate = false;
   gateRepaint();
+  // Shared or not, no harness has it yet.
+  gateOweAdded(data.name);
 }
 
 globalThis.mcpGate = {

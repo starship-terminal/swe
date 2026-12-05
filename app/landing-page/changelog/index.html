@@ -175,6 +175,8 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
 <ul>
+<li><p><strong>A service added in the web app's Warp-Gate view reaches the harnesses.</strong> A catalogue Add, or Add custom service, now opens the preview of that service's sync and owes it until it runs (&quot;Finish the sync&quot; on the strip), as on the Mac. Before, the service sat in the hub and no harness got it, and the catalogue notice told you to turn on a service that was already on.</p>
+</li>
 <li><p><strong>Codex gets a URL server's headers.</strong> Codex reads them from <code>http_headers</code>; swe wrote <code>headers</code>, which Codex does not read. Sync now writes <code>http_headers</code> for Codex and reads both, so an entry written before is understood.</p>
 </li>
 <li><p><strong>A forced <code>swe mcp sync</code> no longer reports entries it did not change as updated.</strong> With <code>--force</code>, every server a harness already held was listed under <code>updated</code> and counted in &quot;N updated&quot;, whether or not its definition differed, so a dry run could not tell a rewrite from a no-op. Now only an entry whose definition changes is an update. A forced sync that changes nothing says &quot;nothing changed&quot; and leaves the harness file untouched. Without <code>--force</code> nothing changes: an entry the harness holds is still left as it is and listed as skipped.</p>
