@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "data": {
+    "service": "pd__notion",
+    "indexed_at": "2026-12-05T15:54:17",
+    "tools": [
+      {
+        "name": "API-get-self",
+        "description": "The bot user this token belongs to",
+        "read_only": true
+      },
+      {
+        "name": "API-post-search",
+        "description": "Search by title",
+        "read_only": true
+      },
+      {
+        "name": "API-patch-page",
+        "description": "Update a page's properties",
+        "read_only": false
+      }
+    ],
+    "stale": false,
+    "error": null
+  }
+}

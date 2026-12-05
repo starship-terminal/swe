@@ -20,7 +20,7 @@ Commands:
   info <name>                    One server's full detail
   tools <name>                   List a server's tools by handshake
   doctor                         Deep diagnostics
-  gateway                        Shared-server flags + the daemon's status
+  gateway                        Shared servers, services and warp-gate's settings
   secret set NAME                Store a ${NAME} value in the secrets file
 
 Run 'swe mcp <command> help' for detailed help on each command.
@@ -3105,6 +3105,14 @@ MCP_HELP = {
   {c('cyan', 'swe mcp gateway')}                     Show the gateway and its shared servers
   {c('cyan', 'swe mcp gateway share <server...>')}    Run these hub servers once for every session
   {c('cyan', 'swe mcp gateway unshare <server...>')}  Give each session its own copy again
+  {c('cyan', 'swe mcp gateway services')}             Every service behind warp-gate, and which harnesses are connected
+  {c('cyan', 'swe mcp gateway tools <id>')}           One service's tools
+  {c('cyan', 'swe mcp gateway set <id> --expose=on_demand|listed')}
+                                      Reach a service's tools through search, or list them in every session
+  {c('cyan', 'swe mcp gateway mode [per_server|single]')}
+                                      Print or set what sync writes into a harness
+  {c('cyan', 'swe mcp gateway install')}              Run warp-gate under launchd and turn the gateway on
+  {c('cyan', 'swe mcp gateway uninstall')}            Stop it and turn the gateway off
 
   Every harness session starts its own copy of each stdio server it is
   configured with. The gateway daemon starts each shared server once and
@@ -3114,10 +3122,22 @@ MCP_HELP = {
   keeps the command.
 
   The daemon is the standalone warp-gate package
-  (github.com/starship-terminal/warp-gate): `warp-gate install` puts it
-  under launchd and marks mcp.json's "gateway" key enabled. swe keeps the
-  manifest side — share/unshare edit "shared" — and status reads the
-  daemon's /status endpoint, which warp-gate serves identically.
+  (github.com/starship-terminal/warp-gate), found on PATH; swe does not
+  bundle it. swe keeps the manifest side: share/unshare edit "shared",
+  and status reads the daemon's /status endpoint. services, tools, set,
+  mode, install and uninstall run that warp-gate against the hub file
+  and pass on what it prints. With no warp-gate on PATH each of them
+  says so and exits 1.
+
+  services adds one row per harness: connected (its config holds the one
+  warp-gate entry), supported (false for a config that takes local
+  servers only, with the reason in why_not) and off (switched off for
+  that harness).
+
+  mode is what sync writes while the gateway is on: per_server, the
+  default, is one /mcp/<server> entry per shared server; single is one
+  entry named warp-gate at http://127.0.0.1:{gateway_defaults.DEFAULT_PORT}/mcp. Setting it, like
+  install and uninstall, changes no harness file: run the sync it prints.
 
   Share only servers that keep no state per session (API clients such as
   GitHub, Linear, Notion or search). A browser or REPL server would hand
@@ -3125,13 +3145,19 @@ MCP_HELP = {
 
 {c('bold', 'Flags')}
   --force             share: share a server that looks stateful anyway
-  --json              status: print one JSON document
+  --expose=<how>      set: on_demand (found through search) or listed
+  --schemas           tools: include each tool's input schema
+  --refresh           tools: list the service's tools again first
+  --json              every command but share and unshare: print one JSON document
 
 {c('bold', 'Examples')}
   swe mcp gateway share dv__github dv__linear sr__brave
-  warp-gate install
+  swe mcp gateway install
   swe mcp sync swe --all --force
-  swe mcp gateway status --json""",
+  swe mcp gateway status --json
+  swe mcp gateway services --json
+  swe mcp gateway tools pd__notion
+  swe mcp gateway set pd__notion --expose=listed""",
 }
 
 def cmd_help(args=None):
@@ -3159,7 +3185,7 @@ def cmd_help(args=None):
   {c('cyan', 'swe mcp set-type')}     Label a hub server
   {c('cyan', 'swe mcp secret set')}   Store a ${{NAME}} value in the secrets file
   {c('cyan', 'swe mcp doctor')}       Deep diagnostics
-  {c('cyan', 'swe mcp gateway')}      Shared-server flags + daemon status
+  {c('cyan', 'swe mcp gateway')}      Shared servers, services, warp-gate settings
 
 {c('bold', 'Examples')}
   swe mcp list

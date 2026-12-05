@@ -474,6 +474,19 @@ same port default, same `/mcp/<name>` paths, same `/status` and
 labels it has run as (warp-gate's, plus the retired `swe`/`quiver`
 agents a machine may still carry).
 
+warp-gate also serves every shared server through one endpoint,
+`/mcp`, and keeps its own settings beside `enabled` and `port` under
+mcp.json's `gateway` key (`mode`, `idle_minutes`, `token`, `services`).
+swe reads `enabled`, `port` and `mode` (`gateway.settings_of`) and, when
+it saves there, changes only the keys it sets. For everything else it
+runs the `warp-gate` binary it finds on PATH against the hub file and
+passes on what that prints: `swe mcp gateway services`, `tools`, `set`,
+`mode`, `install` and `uninstall`. swe ports none of warp-gate's logic
+and does not bundle it; with no binary on PATH each of those says so and
+exits 1, while `gateway status` still answers and reports `binary:
+null`. The design is in
+[docs/specs/G25-warp-gate-page.md](docs/specs/G25-warp-gate-page.md).
+
 ## Drift
 
 `swe doctor` used to check one thing: Node/PATH mismatches hiding a

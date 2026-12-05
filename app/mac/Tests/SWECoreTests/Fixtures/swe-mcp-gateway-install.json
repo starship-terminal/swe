@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "data": {
+    "enabled": true,
+    "port": 58478,
+    "mode": "single",
+    "sync": "swe mcp sync swe --all --force"
+  }
+}
