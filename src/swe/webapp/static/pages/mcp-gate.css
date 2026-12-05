@@ -132,7 +132,8 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
 .mcp-gate-sheet .mcp-gate-main { gap: 2px; }
 .mcp-gate-sheet .field-row { align-items: center; }
 .mcp-gate-sheet .mcp-gate-fact-error { display: block; color: var(--danger-text); margin-top: 2px; overflow-wrap: anywhere; }
-.mcp-gate-sheet .mcp-gate-endpoint { word-break: break-all; }
+.mcp-gate-sheet .mcp-gate-endpoint { word-break: normal; overflow-wrap: anywhere; }
+@media (max-width: 520px) { .mcp-gate-sheet .field-row { grid-template-columns: 76px minmax(0, 1fr); gap: 8px; } }
 .mcp-gate-sheet .mcp-gate-power .switch { margin-left: 0; }
 
 .mcp-gate-keystate { font-size: 12px; font-weight: 500; }
@@ -170,6 +171,13 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
 }
 .mcp-gate-chip.read { color: var(--accent); }
 .mcp-gate-chip.write { color: var(--warning-text); }
+
+/* The plan rows hold longer labels than the Per harness Sync's. */
+.mcp-gate-sheet.mcp-sheet .mcp-plan-line { grid-template-columns: 150px minmax(0, 1fr); }
+@media (max-width: 720px) {
+  .mcp-gate-sheet.mcp-sheet .mcp-plan-line { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .mcp-gate-sheet.mcp-sheet .mcp-plan-line > :nth-child(n+3) { grid-column: auto; }
+}
 
 /* Connect harnesses */
 .mcp-gate-conn { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; }

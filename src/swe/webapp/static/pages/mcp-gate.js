@@ -585,8 +585,9 @@ function gatePlanLines(row) {
   }[row.entry];
   if (entry) lines.push([entry, row.services.length ? `reaches ${row.services.join(", ")}` : ""]);
   if (row.removed.length) lines.push(["Drops its own entries for", row.removed.join(", ")]);
-  if (row.added.length) lines.push(["Writes", row.added.join(", ")]);
-  if (row.updated.length) lines.push(["Switches", row.updated.join(", ")]);
+  if (row.added.length) lines.push(["Adds", row.added.join(", ")]);
+  // --force writes the hub's definition over the harness's own copy.
+  if (row.updated.length) lines.push(["Writes from the hub", row.updated.join(", ")]);
   if (row.pruned.length) lines.push(["Removes", row.pruned.join(", ")]);
   if (row.skipped.length) lines.push(["Leaves as it is (changed in the harness)", row.skipped.join(", ")]);
   if (row.unsupported.length && row.entry !== "unsupported") lines.push(["Cannot take", row.unsupported.join(", ")]);
