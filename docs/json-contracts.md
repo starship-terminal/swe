@@ -245,9 +245,13 @@ The CLI side of remote also speaks `--json`:
   byte for byte by `tests/test_mcp_gateway.py` (`GatewayEndToEndTest`),
   which runs `swe` against a throwaway `HOME` and a stand-in `warp-gate`
   that prints real warp-gate output captured once from source
-  (`tests/fixtures/warp_gate/`, served on scratch port 58478). No Swift
-  type decodes them yet: the Warp-Gate view (G28) adds
-  `SWECore/Mcp/WarpGate.swift` and its `SweContractTests` cases. In the
+  (`tests/fixtures/warp_gate/`, served on scratch port 58478). The Mac
+  app decodes `status`, `services`, `connect`, `install` and `mode` in
+  `SWECore/Mcp/WarpGate.swift` (`WarpGateStatus`, `WarpGateServices`,
+  `WarpGateConnectResult`, `WarpGateSettingsResult`,
+  `WarpGateModeResult`), and the three gateway fields of a sync target
+  in `McpSyncReport.Target`; `WarpGateTests` reads each fixture. `tools`
+  and `set` get their types with the service sheet (G29). In the
   status fixture `binary` is rewritten to `/usr/local/bin/warp-gate`,
   since the real value is the path of that run's stand-in.
   `swe-mcp-gateway-connect.json` and `swe-mcp-sync-single.json` are held

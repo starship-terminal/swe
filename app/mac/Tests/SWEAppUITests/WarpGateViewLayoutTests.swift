@@ -1,0 +1,261 @@
+import AppKit
+import SwiftUI
+import SWECore
+import Testing
+@testable import SWEApp
+
+/// Values the Warp-Gate layout tests draw: a gateway with services on,
+/// off, in the catalogue and kept per harness, with the labels the real
+/// catalogue uses.
+enum WarpGateSample {
+    static let status = WarpGateStatus(enabled: true, port: 8478, mode: WarpGate.single,
+                                       binary: "/usr/local/bin/warp-gate", reachable: true)
+
+    static func status(enabled: Bool = true, mode: String = WarpGate.single, binary: String? = "/usr/local/bin/warp-gate",
+                       reachable: Bool = true) -> WarpGateStatus {
+        WarpGateStatus(enabled: enabled, port: 8478, mode: mode, binary: binary, reachable: reachable)
+    }
+
+    static let notion = WarpGateService(
+        id: "pd__notion", title: "Notion", description: "Pages, databases and comments in a Notion workspace.",
+        category: "productivity", source: "builtin", state: "running", tools: 24, indexedAt: "2026-12-05T10:00:00",
+        keys: [.init(name: "MCP_NOTION_TOKEN", saved: true)], calls: 312, callErrors: 2,
+        lastCall: "2026-12-05T17:41:09", dir: "/Users/me/.swe/mcp/servers/mcp-notion")
+    static let linear = WarpGateService(
+        id: "dv__linear", title: "Linear", description: "Issues, projects and comments in a Linear workspace.",
+        category: "dev", source: "builtin", state: "error", error: "no value for MCP_LINEAR_API_KEY",
+        keys: [.init(name: "MCP_LINEAR_API_KEY", saved: false)])
+    static let github = WarpGateService(
+        id: "dv__github", title: "GitHub", description: "Repositories, issues and pull requests.",
+        category: "dev", source: "builtin", state: "idle", tools: 8, expose: WarpGate.listed)
+    static let hackerNews = WarpGateService(
+        id: "so__hn", title: "Hacker News", description: "Front page, comments and search.",
+        category: "social", source: "builtin", state: "running", tools: 6)
+    static let notes = WarpGateService(id: "fixture__notes", category: "research", on: false, state: "off")
+    static let playwright = WarpGateService(id: "dv__playwright", on: false, gateable: false,
+                                            whyNot: "stateful", state: "off")
+    static let figma = WarpGateService(id: "ds__figma", on: false, gateable: false, whyNot: "oauth", state: "off")
+
+    static let catalogue = [
+        WarpGateCatalogueEntry(id: "dv__supabase", title: "Supabase", category: "dev"),
+        WarpGateCatalogueEntry(id: "pd__gcalendar", title: "Google Calendar", category: "productivity",
+                               addable: true, whyNot: nil),
+        WarpGateCatalogueEntry(id: "rf__youtube", title: "YouTube", category: "research", addable: true, whyNot: nil),
+        WarpGateCatalogueEntry(id: "so__reddit", title: "Reddit", category: "social"),
+        WarpGateCatalogueEntry(id: "so__x", title: "X", category: "social"),
+    ]
+
+    static func connected(single: Bool = true) -> [WarpGateConnection] {
+        [WarpGateConnection(harness: "claude", connected: single),
+         WarpGateConnection(harness: "claude-desktop", supported: false, whyNot: "local servers only"),
+         WarpGateConnection(harness: "codex", connected: single),
+         WarpGateConnection(harness: "cursor", off: true),
+         WarpGateConnection(harness: "opencode")]
+    }
+
+    static func services(on: [WarpGateService] = [notion, linear, github, hackerNews],
+                         mode: String = WarpGate.single, reachable: Bool = true) -> WarpGateServices {
+        WarpGateServices(endpoint: WarpGate.endpoint(port: 8478), mode: mode, reachable: reachable,
+                         services: on + [notes, playwright, figma], catalogue: catalogue,
+                         connected: connected(single: mode == WarpGate.single))
+    }
+
+    static let preview = McpSyncReport(source: "swe", dryRun: true, selected: [], targets: [
+        .init(name: "claude", gatewayEntry: "added", gatewayServices: ["dv__github", "dv__linear", "pd__notion"],
+              gatewayRemoved: ["dv__github", "dv__linear", "pd__notion"]),
+        .init(name: "claude-desktop", gatewayEntry: "unsupported"),
+        .init(name: "codex", gatewayEntry: "added", gatewayRemoved: ["dv__github", "pd__notion"]),
+        .init(name: "cursor", gatewayEntry: "off"),
+        .init(name: "opencode", skipped: ["dv__linear"], gatewayEntry: "added", gatewayRemoved: ["pd__notion"]),
+    ])
+}
+
+/// A view laid out offscreen the way the window shows it, and, with a
+/// snapshot folder set, written there as a PNG for a person to look at.
+@MainActor
+enum OffscreenRender {
+    struct Result {
+        /// The size the content asks for at the offered width.
+        var fitting: CGSize
+    }
+
+    /// Renders `content` at `size` under `appearance` and returns what it
+    /// measured. `name` is the snapshot's file name, without `.png`.
+    @discardableResult
+    static func run(_ name: String, size: CGSize, dark: Bool = false, snapshots: String?,
+                    @ViewBuilder content: () -> some View) async throws -> Result {
+        _ = NSApplication.shared
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let root = content()
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .background(Theme.panel)
+        let host = NSHostingView(rootView: root)
+        host.appearance = appearance
+        let offscreen = OffscreenWindow(size: size, styleMask: [.borderless])
+        offscreen.appearance = appearance
+        offscreen.contentView = host
+        offscreen.orderBack(nil)
+        defer { offscreen.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        // `Page` adds its content on the next main-queue turn.
+        for _ in 0..<3 {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        host.display()
+        if let snapshots {
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            let folder = URL(fileURLWithPath: snapshots)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: folder.appending(path: "\(name).png"))
+        }
+        return Result(fitting: host.fittingSize)
+    }
+}
+
+/// The Warp-Gate view laid out offscreen in every state the spec lists,
+/// at a large window and at the 900pt minimum. With
+/// `SWE_WARP_GATE_SNAPSHOT_DIR` set, each state is also written there as a
+/// PNG; without it only the states an assertion reads are rendered.
+@Suite @MainActor struct WarpGateViewLayoutTests {
+    static let sizes = [("1328", CGSize(width: 1328, height: 900)), ("900", CGSize(width: 900, height: 900))]
+
+    static var snapshots: String? {
+        ProcessInfo.processInfo.environment["SWE_WARP_GATE_SNAPSHOT_DIR"]
+    }
+
+    struct BoardState {
+        var name: String
+        var phase: WarpGatePhase
+        var status: WarpGateStatus?
+        var services: WarpGateServices?
+        var loading = false
+        var servicesError: String? = nil
+        var query = ""
+        var category: WarpGateCategory? = nil
+    }
+
+    static let states: [BoardState] = [
+        BoardState(name: "services-on", phase: .on, status: WarpGateSample.status, services: WarpGateSample.services()),
+        BoardState(name: "not-installed", phase: .notInstalled,
+                   status: WarpGateSample.status(enabled: false, binary: nil, reachable: false), services: nil),
+        BoardState(name: "installed-off", phase: .off,
+                   status: WarpGateSample.status(enabled: false, reachable: false),
+                   services: WarpGateSample.services(reachable: false)),
+        BoardState(name: "not-answering", phase: .notAnswering(port: 8478),
+                   status: WarpGateSample.status(reachable: false),
+                   services: WarpGateSample.services(reachable: false)),
+        BoardState(name: "loading", phase: .loading, status: nil, services: nil, loading: true),
+        BoardState(name: "no-services-on", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(on: [])),
+        BoardState(name: "no-match", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), query: "zzz"),
+        BoardState(name: "services-unreadable", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(),
+                   servicesError: "the warp-gate on PATH has no `services` command: update warp-gate"),
+    ]
+
+    /// The page the way `McpServersPage` builds it around the view.
+    private func page(_ state: BoardState, window: CGSize) -> some View {
+        let panel = CGSize(width: window.width - CGFloat(SidebarWidth.standard), height: window.height)
+        return Page(title: "MCP servers",
+                    subtitle: "One endpoint for every harness: the services behind it, and which harnesses are connected.") {
+            Tabs(options: McpPageView.allCases.map { ($0, $0.title) },
+                 selection: .constant(McpPageView.warpGate), style: .segmented, onPanel: true)
+            Button("Refresh", systemImage: "arrow.clockwise") {}.iconButton()
+        } content: {
+            WarpGateBoardView(phase: state.phase, status: state.status, services: state.services,
+                              loading: state.loading, servicesError: state.servicesError,
+                              query: .constant(state.query), category: .constant(state.category),
+                              actions: .init())
+        }
+        .frame(width: panel.width, height: panel.height)
+    }
+
+    private func render(_ state: BoardState, _ sizeName: String, _ window: CGSize,
+                        dark: Bool = false) async throws -> OffscreenRender.Result {
+        let panel = CGSize(width: window.width - CGFloat(SidebarWidth.standard), height: window.height)
+        return try await OffscreenRender.run("\(state.name)-\(sizeName)\(dark ? "-dark" : "")", size: panel,
+                                             dark: dark, snapshots: Self.snapshots) {
+            page(state, window: window)
+        }
+    }
+
+    /// Nothing in any state asks for more width than the page has, at the
+    /// widest window and at the narrowest.
+    @Test func everyStateFitsThePageAtBothWidths() async throws {
+        let states = Self.snapshots == nil
+            ? Self.states.filter { ["services-on", "not-installed", "not-answering"].contains($0.name) }
+            : Self.states
+        for state in states {
+            for (name, window) in Self.sizes {
+                let panel = window.width - CGFloat(SidebarWidth.standard)
+                let result = try await render(state, name, window)
+                #expect(result.fitting.width <= panel + 1, "\(state.name) at \(name): \(result.fitting)")
+            }
+        }
+        if Self.snapshots != nil {
+            _ = try await render(Self.states[0], "1328", Self.sizes[0].1, dark: true)
+            _ = try await render(Self.states[3], "1328", Self.sizes[0].1, dark: true)
+        }
+    }
+
+    /// The sheets hold their fixed width whatever the rows say.
+    @Test func theSheetsKeepTheirWidth() async throws {
+        let size = CGSize(width: Theme.sheetWidth, height: 560)
+        let single = WarpGateSample.services()
+        let perServer = WarpGateSample.services(mode: WarpGate.perServer)
+        let sheets: [(String, AnyView)] = [
+            ("connect-sheet-single", AnyView(WarpGateConnectBody(
+                endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("connect-sheet-per-server", AnyView(WarpGateConnectBody(
+                endpoint: perServer.endpoint, rows: perServer.connected, enabled: true, mode: perServer.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("connect-sheet-gateway-off", AnyView(WarpGateConnectBody(
+                endpoint: perServer.endpoint, rows: perServer.connected, enabled: false, mode: perServer.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("connect-sheet-failed", AnyView(WarpGateConnectBody(
+                endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
+                busy: "opencode", failure: "Cursor: its own server sits under the name warp-gate",
+                useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("change-sheet-preview", AnyView(WarpGateChangeBody(
+                change: .useSingleEntry, lines: WarpGateSyncLine.lines(WarpGateSample.preview),
+                previewError: nil, running: false, failure: nil, cancel: {}, confirm: {}))),
+            ("change-sheet-reading", AnyView(WarpGateChangeBody(
+                change: .turnOn, lines: nil, previewError: nil, running: false, failure: nil,
+                cancel: {}, confirm: {}))),
+            ("change-sheet-turn-off", AnyView(WarpGateChangeBody(
+                change: .turnOff, lines: [], previewError: nil, running: false,
+                failure: "Not syncing: no value for MCP_LINEAR_API_KEY (used by dv__linear).",
+                cancel: {}, confirm: {}))),
+        ]
+        for (name, sheet) in Self.snapshots == nil ? Array(sheets.prefix(3)) : sheets {
+            let result = try await OffscreenRender.run(name, size: size, snapshots: Self.snapshots) {
+                sheet.background(Theme.dialog)
+            }
+            #expect(abs(result.fitting.width - Theme.sheetWidth) <= 1, "\(name): \(result.fitting)")
+            #expect(result.fitting.height <= size.height, "\(name): \(result.fitting)")
+        }
+    }
+
+    /// The page opens on the last view used, and on Per harness the
+    /// first time or for a stored value this build does not know.
+    @Test func thePageOpensOnTheLastViewUsed() throws {
+        let suite = "swe.tests.mcp-page-view.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(McpPageView.allCases.map(\.title) == ["Per harness", "Warp-Gate"])
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
+        McpPageView.warpGate.store(in: defaults)
+        #expect(defaults.string(forKey: "mcpServersView") == "warpGate")
+        #expect(McpPageView.stored(in: defaults) == .warpGate)
+        McpPageView.perHarness.store(in: defaults)
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
+        defaults.set("something else", forKey: McpPageView.defaultsKey)
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
+    }
+}
