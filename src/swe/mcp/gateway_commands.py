@@ -339,9 +339,11 @@ def _stored_mode() -> str | None:
     return value if isinstance(value, str) else None
 
 
-def connection_rows() -> list[dict]:
+def connection_rows(registry: dict | None = None) -> list[dict]:
     """One row per harness sync writes to: whether its config holds the
-    one ``warp-gate`` entry.
+    one ``warp-gate`` entry. ``registry`` is for a caller that must not
+    write (the web page reads the registry without its legacy migration);
+    the commands leave it out.
 
     ``connected`` is what the file says now. ``off`` is what the user
     asked for: the harness is on the per-harness off list under the name
@@ -351,7 +353,9 @@ def connection_rows() -> list[dict]:
     """
     from swe.mcp import cli as mcp_cli
 
-    harnesses = mcp_cli._display_tools(mcp_cli.get_mcp_tools(mcp_cli.load_registry()))
+    if registry is None:
+        registry = mcp_cli.load_registry()
+    harnesses = mcp_cli._display_tools(mcp_cli.get_mcp_tools(registry))
     off = mcp_cli.disabled_map()
     rows = []
     for harness in harnesses:
