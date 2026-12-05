@@ -184,12 +184,14 @@ As built in G27 (2026-12-05). The rules above left these open:
   a run that also settles every shared server for that harness. A run
   narrowed away from any of them (`--only`, `--except`, the picker)
   keeps the entry and says so. `tests/test_mcp_gateway_single.py`
-  (`SyncInvariantsTest`) runs all 1,728 combinations of what a harness
-  holds, the gateway settings, the selection and `--force`, and holds
-  each to five rules: no shared server becomes unreachable, swe never
-  leaves a second road to one, nothing the harness changed goes without
-  `--force`, the hub's servers are not changed, and a run that is not
-  narrowed leaves the entry exactly where the settings ask for it.
+  (`SyncInvariantsTest`) runs all 3,456 combinations of what a harness
+  holds, the gateway settings, the selection, `--force` and whether the
+  shared server's key has a value, and holds each to six rules: no
+  shared server becomes unreachable, swe never leaves a second road to
+  one, nothing the harness changed goes without `--force`, the hub's
+  servers are not changed, a run that is not narrowed leaves the entry
+  exactly where the settings ask for it, and no `${NAME}` with no value
+  is ever written into a harness.
 - **The name is selectable.** `--only` and `--except` match `warp-gate`
   like a server name. A run that leaves it out leaves the entry as it
   is, and writes no `/mcp/<name>` URL beside an entry already in place.

@@ -1860,6 +1860,31 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # What the run was asked for, before a missing key leaves a server out.
     asked = set(selected)
 
+    # Each target's plan for the gateway's entry is settled here, before
+    # the checks below ask which servers a harness is handed a definition
+    # of: they must see the entry the run will leave, not the one it found.
+    for target, plan in gate_plans.items():
+        # The entry may be the harness's only road to the shared servers,
+        # so it leaves a file only in a run that also settles every one of
+        # them there. A run narrowed away from any (--only, --except, a
+        # picker) keeps the entry and the servers behind it as they are.
+        uncovered = [n for n in shared_names
+                     if n not in asked and n not in disabled.get(target, [])]
+        plan["uncovered"] = uncovered
+        plan["stays"] = False
+        if plan["action"] == "removed" and uncovered:
+            plan.update(action=None, in_place=True, stays=True)
+        elif hub_gate_conflict and plan["in_place"] and gate_name in asked:
+            if uncovered:
+                plan["stays"] = True
+            else:
+                # The name is the hub's own server's now, and this run was
+                # asked about it, so the entry swe wrote under it goes: the
+                # hub's server takes the name (unless it is switched off
+                # here), and the shared servers fall back to an entry each
+                # in this same run.
+                plan.update(action="removed", in_place=False)
+
     if is_hub(source):
         # A ${NAME} the store can't satisfy would reach the server as a
         # literal "${NAME}" string — refuse rather than write it. Works on
@@ -1938,27 +1963,12 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         gate = gate_plans[target]
         held_off = sorted(set(selected) & set(disabled.get(target, [])))
         target_selected = [n for n in selected if n not in set(held_off)]
-        # The entry may be the harness's only road to the shared servers,
-        # so it leaves a file only in a run that also settles every one of
-        # them there. A run narrowed away from any (--only, --except, a
-        # picker) keeps the entry and the servers behind it as they are.
-        uncovered = [n for n in shared_names
-                     if n not in asked and n not in disabled.get(target, [])]
-        entry_stays = False
-        if gate["action"] == "removed" and uncovered:
-            gate = {**gate, "action": None, "in_place": True}
-            entry_stays = True
-        elif hub_gate_conflict and gate["in_place"] and gate_name in asked:
-            if uncovered:
-                entry_stays = True
-            else:
-                # The name is the hub's own server's now, and this run was
-                # asked about it, so the entry swe wrote under it goes: the
-                # hub's server takes the name (unless it is switched off
-                # here), and the shared servers fall back to an entry each
-                # in this same run.
-                del target_servers[gate_name]
-                gate = {**gate, "action": "removed", "in_place": False}
+        uncovered = gate["uncovered"]
+        entry_stays = gate["stays"]
+        if gate["action"] == "removed":
+            # Out before the conflicts are counted: under a hub name
+            # conflict the hub's own server is about to take the name.
+            target_servers.pop(gate_name, None)
         # What sync itself wrote for a server this harness now reaches
         # through the warp-gate entry: its /mcp/<name> URL, or the hub's
         # own definition unchanged (from before the gateway was on, or

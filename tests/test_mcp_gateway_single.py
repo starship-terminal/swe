@@ -821,6 +821,29 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(got["notes"]["args"], ["/srv/notes-mine.js"])
         self.assertNotIn("warp-gate", got)
 
+    def test_disconnect_under_a_hub_name_conflict_never_writes_a_key_with_no_value(self):
+        # cursor connected first; then the hub gains its own server named
+        # warp-gate, and a shared server's key has no value.
+        self.set_mode("single")
+        self.sync("cursor")
+        self.edit_hub(lambda d: (
+            d["mcpServers"].__setitem__("warp-gate", {"command": "node", "args": ["/g.js"]}),
+            d["mcpServers"]["notes"].__setitem__("env", {"K": "${MCP_NOTES_KEY}"})))
+        data = self.connect("disconnect", "cursor")
+        self.assertEqual(data["targets"][0]["missing"], {"notes": ["MCP_NOTES_KEY"]})
+        got = self.servers("cursor")
+        self.assertNotIn("${", json.dumps(got))
+        self.assertNotIn("notes", got)
+        self.assertEqual(got["api"]["command"], "node")
+        # A plain sync in the same state stops instead, and writes nothing.
+        self.connect("connect", "cursor", ok=False)
+        before = self.path_of("cursor").read_bytes()
+        result = self.sync("cursor", ok=False)
+        if result.returncode:
+            self.assertIn("no value for MCP_NOTES_KEY", result.stdout)
+            self.assertEqual(self.path_of("cursor").read_bytes(), before)
+        self.assertNotIn("${", self.path_of("cursor").read_text())
+
     def test_connect_and_disconnect_with_no_server_in_the_hub(self):
         self.set_mode("single")
         self.edit_hub(lambda d: d.__setitem__("mcpServers", {}))
@@ -1058,8 +1081,12 @@ class SyncInvariantsTest(unittest.TestCase):
     5. A run that is not narrowed settles the entry: it is there
        afterwards exactly when the settings ask for it and the name is
        free.
+    6. No ``${NAME}`` with no value is ever written into a harness. A run
+       that would have to hand out such a definition stops and writes
+       nothing; the matrix runs once with the shared server's key stored
+       and once without.
 
-    In process, one harness, so the 1,728 runs take a few seconds.
+    In process, one harness, so the 3,456 runs take a few seconds.
     """
 
     OWN = {"command": "node", "args": ["/srv/api.js"]}
@@ -1088,11 +1115,14 @@ class SyncInvariantsTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def run_case(self, gate, api, mode, off, hub_conflict, selection, force):
+    def run_case(self, gate, api, mode, off, hub_conflict, selection, force, keyed=True):
         import io
         from contextlib import redirect_stderr, redirect_stdout
 
-        servers = {"api": {**self.OWN, "shared": True},
+        # Without its key the hub's definition cannot be handed to a
+        # harness: the copy a harness holds is then its own business.
+        hub_api = dict(self.OWN) if keyed else {**self.OWN, "env": {"K": "${MCP_API_KEY}"}}
+        servers = {"api": {**hub_api, "shared": True},
                    "other": {"command": "node", "args": ["/srv/other.js"]}}
         if hub_conflict:
             servers["warp-gate"] = dict(self.HUB_GATE)
@@ -1126,17 +1156,24 @@ class SyncInvariantsTest(unittest.TestCase):
                       "except api": ("--except=api",)}
         broken = []
         runs = 0
-        for gate, api, mode, off, hub_conflict, picked, force in itertools.product(
-                ("none", "ours", "foreign"), ("none", "url", "same", "changed"),
+        for keyed, gate, api, mode, off, hub_conflict, picked, force in itertools.product(
+                (True, False), ("none", "ours", "foreign"), ("none", "url", "same", "changed"),
                 ("off", "per_server", "single"), (False, True), (False, True),
                 selections, (False, True)):
             runs += 1
-            case = (f"entry={gate} api={api} gateway={mode} off={off} "
-                    f"hub_conflict={hub_conflict} run={picked} force={force}")
+            case = (f"key={'stored' if keyed else 'missing'} entry={gate} api={api} "
+                    f"gateway={mode} off={off} hub_conflict={hub_conflict} run={picked} "
+                    f"force={force}")
             code, before, after, hub_after, hub_before = self.run_case(
-                gate, api, mode, off, hub_conflict, selections[picked], force)
+                gate, api, mode, off, hub_conflict, selections[picked], force, keyed)
+            # 6. no ${NAME} without a value reaches a harness
+            if "${" in json.dumps(after):
+                broken.append(f"unresolved key written: {case} -> {after.get('api')}")
             if code != 0:
-                broken.append(f"exit {code}: {case}")
+                # A refusal, which only a missing key may cause, and
+                # which writes nothing.
+                if keyed or after != before:
+                    broken.append(f"exit {code}: {case} -> {after}")
                 continue
             entry_before = gateway.is_single_entry(before.get("warp-gate"))
             entry_after = gateway.is_single_entry(after.get("warp-gate"))
@@ -1146,7 +1183,10 @@ class SyncInvariantsTest(unittest.TestCase):
             # 2. no second road by swe's hand
             if mode != "off" and entry_after and "api" in after:
                 untouched = entry_before and after.get("api") == before.get("api")
-                kept_edit = after["api"] == self.CHANGED and not (
+                # With no key, even a copy equal to the hub's is not one
+                # swe could have written.
+                own_edit = api == "changed" or (api == "same" and not keyed)
+                kept_edit = own_edit and after["api"] == before["api"] and not (
                     force and picked in ("all", "only api", "except the entry"))
                 asked_about_both = picked == "all"
                 if not (kept_edit or (untouched and not asked_about_both)):
@@ -1166,7 +1206,7 @@ class SyncInvariantsTest(unittest.TestCase):
                           and gate != "foreign")
                 if entry_after != wanted:
                     broken.append(f"entry {'left' if entry_after else 'missing'}: {case}")
-        self.assertEqual(runs, 1728)
+        self.assertEqual(runs, 3456)
         self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
 
 
