@@ -1815,12 +1815,11 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     gate_plans = {target: _gate_plan(target, held_servers[target], gateway, disabled,
                                      gate_selected) for target in targets}
     if hub_gate_conflict:
-        # The name is the hub server's in this run, and nothing is reached
-        # through it. An entry swe wrote under it earlier goes: the hub's
-        # server takes the name, and left in place it would be a second
-        # road beside the per-server entries this run falls back to.
-        gate_plans = {target: {"action": "removed" if plan["in_place"] else None,
-                               "in_place": False, "wanted": False, "entry": None}
+        # The name is the hub server's in this run: no entry is written or
+        # asked for. One swe wrote earlier is kept for now (``in_place``),
+        # and goes below only for a target the hub's server is written to.
+        gate_plans = {target: {"action": None, "in_place": plan["in_place"],
+                               "wanted": False, "entry": None}
                       for target, plan in gate_plans.items()}
     if hub_empty and not any(plan["action"] in ("added", "updated", "removed")
                              for plan in gate_plans.values()):
@@ -1932,6 +1931,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         gate = gate_plans[target]
         held_off = sorted(set(selected) & set(disabled.get(target, [])))
         target_selected = [n for n in selected if n not in set(held_off)]
+        if hub_gate_conflict and gate["in_place"] and gate_name in target_selected:
+            # The hub's own server of that name is about to be written
+            # here, so the entry swe wrote under it goes first: the hub's
+            # server takes the name, and the shared servers fall back to an
+            # entry each in this same run. A run that leaves the name out
+            # leaves the entry, and the servers behind it, as they are.
+            del target_servers[gate_name]
+            gate = {**gate, "action": "removed", "in_place": False}
         # What sync itself wrote for a server this harness now reaches
         # through the warp-gate entry: its /mcp/<name> URL, or the hub's
         # own definition unchanged (from before the gateway was on, or
@@ -2012,7 +2019,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if gate["action"] in ("added", "updated"):
             target_servers[gate_name] = gate["entry"]
         elif gate["action"] == "removed":
-            del target_servers[gate_name]
+            target_servers.pop(gate_name, None)
 
         for name in target_selected:
             server = source_servers[name]

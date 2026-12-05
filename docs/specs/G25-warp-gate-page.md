@@ -172,10 +172,13 @@ As built in G27 (2026-12-05). The rules above left these open:
   holds its own server named `warp-gate` keeps it, is reported, and has
   its shared servers written as `/mcp/<name>` URLs, so it still reaches
   them. A hub server by that name stops the entry for the whole run and
-  syncs as the server it is; the run says to rename it, and an entry
-  swe wrote under the name earlier is removed, so the hub's server
-  takes the name and no server is reached twice. A hub server by that
-  name with the gateway's own definition is taken as the entry.
+  syncs as the server it is; the run says to rename it. Where that run
+  writes the hub's server into a harness, an entry swe wrote under the
+  name earlier is removed first, so the hub's server takes the name and
+  no server is reached twice. A run that leaves the name out (`--only`,
+  `--except`, or the harness switched off) leaves that entry, and the
+  servers behind it, as they are. A hub server by that name with the
+  gateway's own definition is taken as the entry.
 - **The name is selectable.** `--only` and `--except` match `warp-gate`
   like a server name. A run that leaves it out leaves the entry as it
   is, and writes no `/mcp/<name>` URL beside an entry already in place.

@@ -518,6 +518,26 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertEqual(got["warp-gate"], own)
         self.assert_an_entry_each("cursor")
 
+    def test_a_narrowed_run_under_a_hub_conflict_leaves_the_entry_and_its_servers(self):
+        self.set_mode("single")
+        self.sync("cursor")
+        own = {"command": "node", "args": ["/srv/my-gate.js"]}
+        self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", own))
+        # Not asked about the name: the entry stays, so the servers behind
+        # it stay reachable, and no second road is written beside it.
+        for flags in (("--only=dv__playwright",), ("--only=dv__playwright", "--force"),
+                      ("--only=api", "--force"), ("--except=warp-gate", "--force")):
+            report = self.sync_json("cursor", *flags)
+            self.assertIsNone(report["cursor"]["gateway_entry"], flags)
+            self.assertEqual(report["cursor"]["via_gateway"], [], flags)
+            self.assert_single("cursor")
+        # Switched off for this harness, the hub's server is not written
+        # here either, so the entry stays too.
+        self.switch_off("cursor", "warp-gate")
+        report = self.sync_json("cursor")
+        self.assertIsNone(report["cursor"]["gateway_entry"])
+        self.assert_single("cursor")
+
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
         self.set_mode("single")
