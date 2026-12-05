@@ -41,7 +41,12 @@ struct WarpGateServiceSheet: View {
 
     /// nil while the gateway's state is not known (its status could not
     /// be read): the switch then waits rather than guess.
-    private var step: WarpGateShareStep? { model.status.map { .of(enabled: $0.enabled) } }
+    private var step: WarpGateShareStep? {
+        model.status.map {
+            .of(enabled: $0.enabled, turningOn: !service.on,
+                missingKeys: service.keys.filter { !$0.saved }.map(\.name))
+        }
+    }
 
     var body: some View {
         WarpGateServiceBody(
@@ -86,9 +91,12 @@ struct WarpGateServiceSheet: View {
     /// preview comes first and nothing changes until it is confirmed;
     /// elsewhere only the hub flag changes.
     private func setOn(_ on: Bool) async {
-        switch step {
-        case nil:
+        guard let enabled = model.status?.enabled else {
             failure = "Warp-Gate's state could not be read. Close the sheet and try again."
+            return
+        }
+        let missing = service.keys.filter { !$0.saved }.map(\.name)
+        switch WarpGateShareStep.of(enabled: enabled, turningOn: on, missingKeys: missing) {
         case .preview:
             preview(on ? .share(service: service.id, title: service.title)
                        : .unshare(service: service.id, title: service.title))
@@ -96,6 +104,10 @@ struct WarpGateServiceSheet: View {
             await run(.onSwitch) {
                 try await model.setShared(service.id, on: on, swe: app.swe)
                 await app.mcp.load(swe: app.swe, for: app.swePath)
+                // Turned off with a key missing: say where it is now.
+                if enabled && !on && !missing.isEmpty {
+                    message = WarpGateShareStep.offNote(missingKeys: missing)
+                }
             }
         }
     }

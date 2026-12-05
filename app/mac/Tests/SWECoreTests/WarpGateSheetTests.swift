@@ -223,6 +223,35 @@ import Testing
                                         "--no-interactive", "--json"]))
     }
 
+    /// Kai's call, "Turn off, with a note": turning off a service whose key
+    /// is not saved changes the hub flag alone, in either mode, since no
+    /// harness could run its own copy. Turning one on, or off with every
+    /// key saved, still previews the sync.
+    @Test func turningOffAServiceWithAKeyMissingChangesTheHubAlone() async throws {
+        let missing = WarpGateShareStep.of(enabled: true, turningOn: false, missingKeys: ["MCP_X_KEY", "MCP_Y_KEY"])
+        guard case .direct = missing else { Issue.record("a keyless turn-off previewed a sync"); return }
+        #expect(WarpGateShareStep.offNote(missingKeys: ["MCP_X_KEY"])
+                == "Off. Not added to your harnesses until you save MCP_X_KEY.")
+        #expect(WarpGateShareStep.offNote(missingKeys: ["MCP_X_KEY", "MCP_Y_KEY"])
+                == "Off. Not added to your harnesses until you save MCP_X_KEY, MCP_Y_KEY.")
+        #expect(WarpGateShareStep.of(enabled: true, turningOn: true, missingKeys: ["MCP_X_KEY"]) == .preview)
+        #expect(WarpGateShareStep.of(enabled: true, turningOn: false, missingKeys: []) == .preview)
+        #expect(WarpGateShareStep.of(enabled: false, turningOn: false, missingKeys: ["MCP_X_KEY"])
+                == .of(enabled: false))
+
+        // The hub flag goes and nothing is synced or owed.
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "unshare"], envelope(#"{"action": "unshare", "changed": ["dv__linear"], "sync": "swe mcp sync swe --all --only=dv__linear --force"}"#)),
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+        ])
+        let model = WarpGateModel()
+        try await model.setShared("dv__linear", on: false, swe: SweClient(runner: runner))
+        #expect(runner.calls.first == ["mcp", "gateway", "unshare", "dv__linear", "--json"])
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "sync"]) })
+        #expect(!model.syncOwed)
+    }
+
     /// With the gateway off, the switch changes the hub flag alone.
     @Test func withTheGatewayOffTheSwitchSetsTheFlagAlone() async throws {
         let runner = ScriptedRunner([

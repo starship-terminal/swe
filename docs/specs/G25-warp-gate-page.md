@@ -469,6 +469,16 @@ shares it.
   so the `warp-gate` entry stays. With the gateway off only the hub flag
   changes. This replaces "In `single` mode no harness file changes"
   above, which was untrue for turning a service off.
+- **Turning off a service with a key not saved changes the hub alone**
+  (Kai's call, "Turn off, with a note"). While the gateway is on, in
+  either mode, unsharing would give each harness its own copy, which
+  cannot start without the key, so no preview and no sync: `gateway
+  unshare` clears the flag, the gate stops serving it, nothing is owed,
+  and the sheet says "Off. Not added to your harnesses until you save
+  MCP_X_KEY." with the real key names. The service is reachable nowhere
+  until the key is saved; a normal sync then adds it. Turning a service
+  on, or off with every key saved, still previews. The web view (G30)
+  does the same.
 - **A sync that stopped is owed by its own change.** Until it runs, the
   model takes only that change again or "Finish the sync", which
   previews and reruns that change's sync (no `--assume-*`, since the

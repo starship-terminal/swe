@@ -937,6 +937,25 @@ public enum WarpGateShareStep: Equatable, Sendable {
         enabled ? .preview : .direct(note: "Warp-Gate is off, so no harness file changes.")
     }
 
+    /// The step for turning a service on or off. Turning off a service
+    /// with a key not saved yet would give each harness its own copy,
+    /// which cannot start without that key: only the hub flag changes
+    /// then, so the gate stops serving it and no harness gets it until
+    /// the key is saved and a sync runs (Kai's call, "Turn off, with a
+    /// note").
+    public static func of(enabled: Bool, turningOn: Bool, missingKeys: [String]) -> WarpGateShareStep {
+        if enabled, !turningOn, !missingKeys.isEmpty {
+            return .direct(note: "Turning it off changes only the hub: without \(missingKeys.joined(separator: ", ")) "
+                           + "no harness can run its own copy.")
+        }
+        return of(enabled: enabled)
+    }
+
+    /// "Off. Not added to your harnesses until you save MCP_X_KEY."
+    public static func offNote(missingKeys: [String]) -> String {
+        "Off. Not added to your harnesses until you save \(missingKeys.joined(separator: ", "))."
+    }
+
     public var note: String {
         switch self {
         case .direct(let note): note
