@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A forced `swe mcp sync` no longer reports entries it did not change as updated.** With `--force`, every server a harness already held was listed under `updated` and counted in "N updated", whether or not its definition differed, so a dry run could not tell a rewrite from a no-op. Now only an entry whose definition changes is an update. A forced sync that changes nothing says "nothing changed" and leaves the harness file untouched. Without `--force` nothing changes: an entry the harness holds is still left as it is and listed as skipped.
+
 - **A gateway settings save keeps the keys it does not set.** swe rebuilt mcp.json's `gateway` object from `enabled` and `port`, which would have dropped warp-gate's `mode`, `idle_minutes`, `token` and `services`. It now changes only the keys it sets and keeps every other one, unknown keys included.
 
 - **Droid limits on a Mac with no Homebrew.** `bundle-swe.sh` copied `libcrypto.3.dylib` from Homebrew's OpenSSL and only warned when it was missing, so the app installed with Droid auth decryption off. It now builds OpenSSL 3.5.9 LTS from source checked against a pinned checksum, for the host architecture and macOS 26, and fails the build if that dylib cannot be produced or loaded. `SWE_LIBCRYPTO` still points the build at another library, with its licence found beside it as before.

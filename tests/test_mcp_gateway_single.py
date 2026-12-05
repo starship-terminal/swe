@@ -1490,6 +1490,80 @@ class SyncAssumeTest(unittest.TestCase):
             self.assertIn(flag.rstrip("="), self.cli.MCP_HELP["sync"])
 
 
+class ForcedNoOpTest(unittest.TestCase):
+    """``--force`` overwrites a definition the harness changed. Writing the
+    definition it already holds changes nothing, so the report must not
+    call it an update: a client's preview reads ``updated`` to say which
+    entries a sync rewrites."""
+
+    HUB = {"gateway": {"enabled": False, "port": PORT, "mode": "per_server"},
+           "mcpServers": {"same": {"command": "node", "args": ["/srv/same.js"]},
+                          "mine": {"command": "node", "args": ["/srv/hub.js"]},
+                          "new": {"command": "node", "args": ["/srv/new.js"]}}}
+    HELD = {"same": {"command": "node", "args": ["/srv/same.js"]},
+            "mine": {"command": "node", "args": ["/srv/mine.js"]}}
+
+    def setUp(self):
+        _one_harness(self)
+        self.hub.write_text(json.dumps(self.HUB))
+        self.cursor.write_text(json.dumps({"mcpServers": self.HELD}))
+
+    def sync(self, *flags):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        report = {"source": None, "dry_run": "--dry-run" in flags, "selected": [], "targets": []}
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(["swe", "cursor", "--no-interactive", "--no-adopt", *flags], report)
+        self.assertEqual(code, 0, out.getvalue())
+        return report["targets"][0], out.getvalue()
+
+    def test_a_forced_write_of_the_same_definition_is_not_an_update(self):
+        for flags in (("--force", "--dry-run"), ("--force",)):
+            row, said = self.sync(*flags)
+            self.assertEqual((row["added"], row["updated"], row["skipped"]),
+                             (["new"], ["mine"], []), flags)
+            self.assertIn("1 would update" if "--dry-run" in flags else "1 updated", said)
+        held = json.loads(self.cursor.read_text())["mcpServers"]
+        self.assertEqual(held, self.HUB["mcpServers"])
+
+    def test_a_forced_sync_with_nothing_to_change_says_so_and_writes_nothing(self):
+        self.sync("--force")
+        before = self.cursor.read_bytes()
+        stamp = self.cursor.stat().st_mtime_ns
+        for flags in (("--force", "--dry-run"), ("--force",)):
+            row, said = self.sync(*flags)
+            self.assertEqual((row["added"], row["updated"], row["skipped"]), ([], [], []), flags)
+            self.assertIn("cursor: nothing changed", said)
+        self.assertEqual(self.cursor.read_bytes(), before)
+        self.assertEqual(self.cursor.stat().st_mtime_ns, stamp)
+
+    def test_without_force_nothing_the_harness_holds_is_written(self):
+        row, _ = self.sync()
+        # As before: an entry the harness holds is left as it is, changed
+        # or not, and listed as skipped.
+        self.assertEqual((row["added"], row["updated"], row["skipped"]),
+                         (["new"], [], ["mine", "same"]))
+        self.assertEqual(json.loads(self.cursor.read_text())["mcpServers"]["mine"],
+                         self.HELD["mine"])
+
+    def test_a_shared_server_swapped_for_its_gateway_url_is_an_update(self):
+        hub = json.loads(json.dumps(self.HUB))
+        hub["gateway"]["enabled"] = True
+        hub["mcpServers"]["same"]["shared"] = True
+        self.hub.write_text(json.dumps(hub))
+        row, _ = self.sync("--force", "--dry-run")
+        # The command becomes the gateway's address: a real rewrite.
+        self.assertEqual(row["updated"], ["mine", "same"])
+        self.assertEqual(row["via_gateway"], ["same"])
+        self.sync("--force")
+        row, _ = self.sync("--force", "--dry-run")
+        self.assertEqual(row["updated"], [])
+        # Still what the harness reaches through the gateway, written or not.
+        self.assertEqual(row["via_gateway"], ["same"])
+
+
 class GatewayCompletionTest(unittest.TestCase):
     def names(self, *words):
         from swe.completion import get_completions
