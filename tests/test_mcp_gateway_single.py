@@ -1129,6 +1129,29 @@ class GatePlanTest(unittest.TestCase):
         self.assertTrue(gateway.is_single_entry(self.plan(None)["entry"]))
 
 
+def _one_harness(case: unittest.TestCase) -> None:
+    """A hub and one harness (Cursor) under a temp home, with the sync
+    code pointed at them, so a run stays in process."""
+    from swe.mcp import cli
+
+    case.cli = cli
+    case.tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(case.tmp.cleanup)
+    case.home = pathlib.Path(case.tmp.name)
+    case.hub = case.home / ".swe" / "mcp.json"
+    case.hub.parent.mkdir(parents=True)
+    case.cursor = case.home / ".cursor" / "mcp.json"
+    case.cursor.parent.mkdir()
+    config_map = {"cursor": {"path": case.cursor, "key": "mcpServers", "label": "Cursor"}}
+    for p in (patch.dict(os.environ, {"HOME": str(case.home), "PATH": SYSTEM_PATH}),
+              patch.object(cli, "MCP_SOURCE_FILE", case.hub),
+              patch.object(cli, "MCP_CONFIG_MAP", config_map),
+              patch.object(cli, "_EXTRA_ALIASES", {}),
+              patch.object(cli, "load_registry", return_value={"cursor": {}})):
+        p.start()
+        case.addCleanup(p.stop)
+
+
 class SyncInvariantsTest(unittest.TestCase):
     """Every combination of what one harness holds, what the gateway
     settings say, what the run selects and whether it is forced, against
@@ -1162,24 +1185,7 @@ class SyncInvariantsTest(unittest.TestCase):
     API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
 
     def setUp(self):
-        from swe.mcp import cli
-
-        self.cli = cli
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.home = pathlib.Path(self.tmp.name)
-        self.hub = self.home / ".swe" / "mcp.json"
-        self.hub.parent.mkdir(parents=True)
-        self.cursor = self.home / ".cursor" / "mcp.json"
-        self.cursor.parent.mkdir()
-        config_map = {"cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"}}
-        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
-                  patch.object(cli, "MCP_SOURCE_FILE", self.hub),
-                  patch.object(cli, "MCP_CONFIG_MAP", config_map),
-                  patch.object(cli, "_EXTRA_ALIASES", {}),
-                  patch.object(cli, "load_registry", return_value={"cursor": {}})):
-            p.start()
-            self.addCleanup(p.stop)
+        _one_harness(self)
 
     def run_case(self, gate, api, mode, off, hub_conflict, selection, force, keyed=True):
         import io
@@ -1274,6 +1280,201 @@ class SyncInvariantsTest(unittest.TestCase):
                     broken.append(f"entry {'left' if entry_after else 'missing'}: {case}")
         self.assertEqual(runs, 3456)
         self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
+
+
+class SyncAssumeTest(unittest.TestCase):
+    """``--assume-*`` on a dry run: the preview of a gateway change that
+    has not been made. One rule, over every combination of what the
+    harness holds, what the hub stores, the change, the selection,
+    ``--force`` and whether the shared server's key has a value:
+
+        a dry run with the flags says exactly what a plain dry run says
+        once the change is really in the hub, and writes nothing.
+
+    "Says" is the exit status, the JSON report and every printed line.
+    """
+
+    OWN = SyncInvariantsTest.OWN
+    CHANGED = SyncInvariantsTest.CHANGED
+    FOREIGN = SyncInvariantsTest.FOREIGN
+    HUB_GATE = SyncInvariantsTest.HUB_GATE
+    API_URL = SyncInvariantsTest.API_URL
+
+    # change -> (the flag, what it does to the hub document)
+    CHANGES = {
+        "gateway on": ("--assume-gateway=on",
+                       lambda hub: hub["gateway"].update(enabled=True)),
+        "gateway off": ("--assume-gateway=off",
+                        lambda hub: hub["gateway"].update(enabled=False)),
+        "mode single": ("--assume-mode=single",
+                        lambda hub: hub["gateway"].update(mode="single")),
+        "mode per_server": ("--assume-mode=per_server",
+                            lambda hub: hub["gateway"].update(mode="per_server")),
+        "share api": ("--assume-shared=api",
+                      lambda hub: hub["mcpServers"]["api"].update(shared=True)),
+        "unshare api": ("--assume-unshared=api",
+                        lambda hub: hub["mcpServers"]["api"].pop("shared", None)),
+    }
+
+    def setUp(self):
+        _one_harness(self)
+
+    def write(self, hub: dict, held: dict) -> None:
+        self.hub.write_text(json.dumps(hub))
+        self.cursor.write_text(json.dumps({"mcpServers": held}))
+
+    def dry_run(self, *flags):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        report = {"source": None, "dry_run": True, "selected": [], "targets": []}
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(["swe", "cursor", "--no-interactive", "--dry-run", *flags],
+                                  report)
+        return code, report, out.getvalue()
+
+    def test_a_preview_matches_the_dry_run_after_the_change(self):
+        import copy
+        import itertools
+
+        selections = {"all": (), "only api": ("--only=api",),
+                      "except the entry": ("--except=warp-gate",)}
+        broken = []
+        runs = 0
+        for keyed, gate, api, enabled, mode, off, hub_conflict, change, picked, force in (
+                itertools.product(
+                    (True, False), ("none", "ours", "foreign"),
+                    ("none", "url", "same", "changed"), (False, True),
+                    ("per_server", "single"), (False, True), (False, True),
+                    self.CHANGES, selections, (False, True))):
+            runs += 1
+            case = (f"key={'stored' if keyed else 'missing'} entry={gate} api={api} "
+                    f"enabled={enabled} mode={mode} off={off} hub_conflict={hub_conflict} "
+                    f"change={change} run={picked} force={force}")
+            hub_api = dict(self.OWN) if keyed else {**self.OWN, "env": {"K": "${MCP_API_KEY}"}}
+            if change != "share api":
+                hub_api["shared"] = True
+            servers = {"api": hub_api, "other": {"command": "node", "args": ["/srv/other.js"]}}
+            if hub_conflict:
+                servers["warp-gate"] = dict(self.HUB_GATE)
+            hub = {"gateway": {"enabled": enabled, "port": PORT, "mode": mode},
+                   "mcpServers": servers}
+            if off:
+                hub["swe"] = {"disabled": {"cursor": ["warp-gate"]}}
+            held = {}
+            if gate != "none":
+                held["warp-gate"] = dict(GATE if gate == "ours" else self.FOREIGN)
+            if api != "none":
+                held["api"] = dict({"url": self.API_URL, "same": self.OWN,
+                                    "changed": self.CHANGED}[api])
+            flag, apply = self.CHANGES[change]
+            flags = [*selections[picked], *(["--force"] if force else [])]
+
+            self.write(hub, held)
+            before = (self.hub.read_bytes(), self.cursor.read_bytes())
+            previewed = self.dry_run(flag, *flags)
+            if (self.hub.read_bytes(), self.cursor.read_bytes()) != before:
+                broken.append(f"the preview wrote a file: {case}")
+
+            changed = copy.deepcopy(hub)
+            apply(changed)
+            self.write(changed, held)
+            real = self.dry_run(*flags)
+            if previewed != real:
+                broken.append(f"preview differs: {case}\n  preview {previewed[:2]}"
+                              f"\n  real    {real[:2]}")
+        self.assertEqual(runs, 13824)
+        self.assertEqual(broken[:5], [], f"{len(broken)} of {runs} combinations differ")
+
+    def test_several_changes_in_one_preview(self):
+        servers = {"api": dict(self.OWN), "other": {"command": "node", "args": ["/srv/other.js"]}}
+        hub = {"gateway": {"enabled": False, "port": PORT, "mode": "per_server"},
+               "mcpServers": servers}
+        self.write(hub, {"api": dict(self.OWN)})
+        code, report, _ = self.dry_run("--assume-gateway=on", "--assume-mode=single",
+                                       "--assume-shared=api,other")
+        self.assertEqual(code, 0)
+        row = report["targets"][0]
+        self.assertEqual(row["gateway_entry"], "added")
+        self.assertEqual(row["gateway_services"], ["api", "other"])
+        self.assertEqual(row["gateway_removed"], ["api"])
+        # the stored hub still says off, per_server, nothing shared
+        self.assertEqual(json.loads(self.hub.read_text()), hub)
+
+    def refused(self, *args):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        servers = {"api": {**self.OWN, "shared": True}}
+        hub = {"gateway": {"enabled": True, "port": PORT, "mode": "per_server"},
+               "mcpServers": servers}
+        self.write(hub, {"api": dict(self.OWN)})
+        before = (self.hub.read_bytes(), self.cursor.read_bytes())
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(list(args), None)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertEqual((self.hub.read_bytes(), self.cursor.read_bytes()), before)
+        return out.getvalue()
+
+    def test_refused_without_a_dry_run(self):
+        said = self.refused("swe", "cursor", "--no-interactive", "--assume-mode=single")
+        self.assertIn("--dry-run", said)
+        self.assertIn("swe mcp gateway", said)
+
+    def test_refused_from_another_source_than_the_hub(self):
+        other = self.home / ".windsurf" / "mcp.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"mcpServers": {}}))
+        config_map = {**self.cli.MCP_CONFIG_MAP,
+                      "windsurf": {"path": other, "key": "mcpServers", "label": "Windsurf"}}
+        with patch.object(self.cli, "MCP_CONFIG_MAP", config_map), \
+                patch.object(self.cli, "load_registry",
+                             return_value={"cursor": {}, "windsurf": {}}):
+            said = self.refused("cursor", "windsurf", "--no-interactive", "--dry-run",
+                                "--assume-gateway=on")
+        self.assertIn("previews a change to the hub", said)
+        self.assertEqual(json.loads(other.read_text()), {"mcpServers": {}})
+
+    def test_refused_for_a_value_or_a_name_it_does_not_know(self):
+        base = ("swe", "cursor", "--no-interactive", "--dry-run")
+        self.assertIn("on or off", self.refused(*base, "--assume-gateway=yes"))
+        self.assertIn("per_server or single", self.refused(*base, "--assume-mode=one"))
+        self.assertIn("Not in the hub: nope", self.refused(*base, "--assume-shared=nope"))
+        self.assertIn("needs a server name", self.refused(*base, "--assume-unshared="))
+        self.assertIn("Both shared and unshared: api",
+                      self.refused(*base, "--assume-shared=api", "--assume-unshared=api"))
+        self.assertIn("Unknown flag", self.refused(*base, "--assume-port=1"))
+
+    def test_the_json_report_keeps_its_shape(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        servers = {"api": {**self.OWN, "shared": True}}
+        self.write({"gateway": {"enabled": False, "port": PORT, "mode": "single"},
+                    "mcpServers": servers}, {})
+        plain, assumed = io.StringIO(), io.StringIO()
+        with redirect_stdout(plain), redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cli.cmd_sync(["swe", "cursor", "--dry-run", "--json"]), 0)
+        with redirect_stdout(assumed), redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cli.cmd_sync(["swe", "cursor", "--dry-run", "--json",
+                                                "--assume-gateway=on"]), 0)
+        plain, assumed = json.loads(plain.getvalue()), json.loads(assumed.getvalue())
+        self.assertEqual(sorted(plain["data"]), sorted(assumed["data"]))
+        self.assertEqual(sorted(plain["data"]["targets"][0]),
+                         sorted(assumed["data"]["targets"][0]))
+        self.assertEqual(assumed["data"]["targets"][0]["gateway_entry"], "added")
+        self.assertIsNone(plain["data"]["targets"][0]["gateway_entry"])
+
+    def test_help_and_completion_name_the_flags(self):
+        from swe.completion import get_completions
+
+        offered = [name for name, _ in get_completions(["mcp", "sync", "swe", "--assume"])]
+        self.assertEqual(offered, ["--assume-gateway=", "--assume-mode=",
+                                   "--assume-shared=", "--assume-unshared="])
+        for flag in offered:
+            self.assertIn(flag.rstrip("="), self.cli.MCP_HELP["sync"])
 
 
 class GatewayCompletionTest(unittest.TestCase):

@@ -1530,6 +1530,51 @@ def cmd_status(args):
     return 0
 
 
+_ASSUME_PREFIXES = ("--assume-gateway=", "--assume-mode=",
+                    "--assume-shared=", "--assume-unshared=")
+
+
+def _assumptions(args) -> tuple[dict | None, str | None]:
+    """The ``--assume-*`` flags of a dry run, as ``(assumed, problem)``.
+
+    They let a client show what a sync would do after a change to the
+    gateway that has not been made yet: turning it on or off (what
+    ``swe mcp gateway install`` and ``uninstall`` leave), another mode, or
+    a server shared or unshared. Nothing is written, so they are refused
+    without ``--dry-run``. ``assumed`` is None when no flag was given,
+    else ``{"gateway": bool | None, "mode": str | None, "shared": [NAME],
+    "unshared": [NAME]}``.
+    """
+    given = [a for a in args if a.startswith(_ASSUME_PREFIXES)]
+    if not given:
+        return None, None
+    if "--dry-run" not in args:
+        return None, ("--assume-* only previews a change: add --dry-run. To make the "
+                      "change, use swe mcp gateway install, uninstall, mode, share "
+                      "or unshare, then sync.")
+    assumed: dict = {"gateway": None, "mode": None, "shared": [], "unshared": []}
+    for flag in given:
+        key, value = flag[len("--assume-"):].split("=", 1)
+        if key == "gateway":
+            if value not in ("on", "off"):
+                return None, f"--assume-gateway takes on or off, not {value!r}."
+            assumed["gateway"] = value == "on"
+        elif key == "mode":
+            if value not in gateway_defaults.MODES:
+                return None, (f"--assume-mode takes {' or '.join(gateway_defaults.MODES)}, "
+                              f"not {value!r}.")
+            assumed["mode"] = value
+        else:
+            names = [n for n in value.split(",") if n]
+            if not names:
+                return None, f"--assume-{key} needs a server name."
+            assumed[key].extend(n for n in names if n not in assumed[key])
+    both = sorted(set(assumed["shared"]) & set(assumed["unshared"]))
+    if both:
+        return None, f"Both shared and unshared: {', '.join(both)}"
+    return assumed, None
+
+
 def _gate_plan(target: str, target_servers: dict, gateway: dict,
                disabled: dict[str, list[str]], selected: bool) -> dict:
     """What a hub sync does with the one ``warp-gate`` entry in ``target``.
@@ -1629,10 +1674,15 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if a.startswith("--")
         and not a.startswith("--only=")
         and not a.startswith("--except=")
+        and not a.startswith(_ASSUME_PREFIXES)
         and a not in allowed_flags
     ]
     if unknown_flags:
         print(f"Unknown flag(s): {', '.join(unknown_flags)}")
+        return 1
+    assumed, problem = _assumptions(args)
+    if problem:
+        print(problem)
         return 1
 
     registry = load_registry()
@@ -1757,6 +1807,28 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     gate_name = gateway_defaults.GATE_NAME
     gateway = (gateway_defaults.settings_of(load_json(MCP_SOURCE_FILE))
                if hub_source else {"enabled": False, "port": 0, "mode": "per_server"})
+    if assumed:
+        # A preview of a change not made yet (--assume-*, dry runs only):
+        # the settings and shared flags are changed here, in memory, and
+        # everything below plans from them as if the hub file held them.
+        if not hub_source:
+            print(f"--assume-* previews a change to the hub: sync from {HUB_LABEL}.")
+            return 1
+        unknown = sorted(n for n in (*assumed["shared"], *assumed["unshared"])
+                         if n not in source_servers)
+        if unknown:
+            print(f"Not in the hub: {', '.join(unknown)}")
+            return 1
+        if assumed["gateway"] is not None:
+            gateway["enabled"] = assumed["gateway"]
+        if assumed["mode"] is not None:
+            gateway["mode"] = assumed["mode"]
+        for name in assumed["shared"]:
+            source_servers[name] = {**source_servers[name],
+                                    gateway_defaults.SHARED_KEY: True}
+        for name in assumed["unshared"]:
+            source_servers[name] = {k: v for k, v in source_servers[name].items()
+                                    if k != gateway_defaults.SHARED_KEY}
     single_mode = gateway["enabled"] and gateway["mode"] == "single"
     # The warp-gate entry is not a hub server, but a hub sync can be asked
     # for it or told to skip it like one: ``--only`` and ``--except`` match
@@ -3092,6 +3164,13 @@ MCP_HELP = {
   --no-interactive    Disable interactive picker (select all)
   --no-adopt          Skip the harness-only-server adoption pass
   --dry-run           Preview changes without writing files
+  --assume-gateway=on|off, --assume-mode=single|per_server,
+  --assume-shared=a,b, --assume-unshared=a,b
+                      With --dry-run, from the hub: preview the sync as if
+                      the gateway were on or off, in that mode, or with
+                      those servers shared or not. Nothing is written,
+                      the hub included. For the change itself:
+                      swe mcp gateway install, uninstall, mode, share, unshare
   --strict            Fail if conversion would be lossy
   --prune             Also delete target servers outside the selection.
                       With --only/--except or a picker deselection the

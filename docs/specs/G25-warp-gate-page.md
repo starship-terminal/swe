@@ -262,6 +262,39 @@ As built in G27 (2026-12-05). The rules above left these open:
   `gateway_services` and `gateway_removed`; `via_gateway` keeps its
   meaning. See [docs/json-contracts.md](../json-contracts.md).
 
+## Previewing a change (G32)
+
+The page shows the sync preview before the strip's switch, the mode
+control or a service's On switch changes anything. A plain dry run plans
+from the hub as stored, so it could only show that preview after the
+change. A dry run from the hub therefore takes four more flags:
+
+| Flag | Previews |
+|---|---|
+| `--assume-gateway=on\|off` | what `swe mcp gateway install` or `uninstall` would leave |
+| `--assume-mode=per_server\|single` | `swe mcp gateway mode` |
+| `--assume-shared=a,b` | `swe mcp gateway share` |
+| `--assume-unshared=a,b` | `swe mcp gateway unshare` |
+
+They change the gateway settings and the `shared` flags in memory for
+that run. Nothing is written, the hub included, and the report keeps
+its shape. They are refused without `--dry-run`, from another source
+than the hub, and for a name the hub does not hold.
+
+The rule, which `tests/test_mcp_gateway_single.py` (`SyncAssumeTest`)
+holds on 13,824 combinations of what a harness holds, what the hub
+stores, the change, the selection, `--force` and a missing key: a dry
+run with the flags says exactly what a plain dry run says once the
+change is really in the hub (exit status, report and printed lines).
+
+What each control runs:
+
+| Control | Preview | On confirm |
+|---|---|---|
+| Strip switch on / off | `swe mcp sync swe --all --force --dry-run --assume-gateway=on\|off` | `gateway install\|uninstall`, then the sync its `sync` field names |
+| Use one entry per harness | the same with `--assume-mode=single` | `gateway mode single`, then that sync |
+| A service's On switch, `per_server` mode | `swe mcp sync swe <harnesses that hold it> --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
+
 ## The page
 
 The Mac app builds it first (G28, G29). The web app follows (G30) with
@@ -394,6 +427,7 @@ shares it.
 | G28 | Mac app: Warp-Gate view and connect sheet | G26, G27 | standard |
 | G29 | Mac app: service sheet and add sheet | G28 | standard |
 | G30 | Web app: Warp-Gate view | G26, G27 | standard |
+| G32 | Sync preview of a gateway change (`--assume-*`) | G27 | hard: it is in the sync path |
 
 Both views wait for G27 as well as G26: their Connect controls and the
 mode switch do nothing until the single-entry sync exists.
