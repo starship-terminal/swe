@@ -39,11 +39,7 @@ struct WarpGateServiceSheet: View {
         app.mcp.server(named: service.id)?.harnesses ?? []
     }
 
-    private var step: WarpGateShareStep {
-        .of(enabled: model.status?.enabled ?? false,
-            mode: model.services?.mode ?? model.status?.mode ?? WarpGate.perServer,
-            holders: holders)
-    }
+    private var step: WarpGateShareStep { .of(enabled: model.status?.enabled ?? false) }
 
     var body: some View {
         WarpGateServiceBody(
@@ -87,9 +83,9 @@ struct WarpGateServiceSheet: View {
     /// elsewhere only the hub flag changes.
     private func setOn(_ on: Bool) async {
         switch step {
-        case .preview(let harnesses):
-            preview(on ? .share(service: service.id, title: service.title, harnesses: harnesses)
-                       : .unshare(service: service.id, title: service.title, harnesses: harnesses))
+        case .preview:
+            preview(on ? .share(service: service.id, title: service.title)
+                       : .unshare(service: service.id, title: service.title))
         case .direct:
             await run(.onSwitch) {
                 try await model.setShared(service.id, on: on, swe: app.swe)

@@ -19,7 +19,7 @@ struct McpServersPage: View {
     @State private var selected: McpServer?
     @State private var adding = false
     /// Per harness or Warp-Gate, remembered on this Mac.
-    @State private var view = McpPageView.stored
+    @State private var view = McpPageView.stored()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Harnesses left out of the comparison, remembered on this Mac.
     @State private var hidden = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? [])
@@ -123,7 +123,7 @@ struct McpServersPage: View {
                 : "Every server your harnesses configure, where each is missing, and where two disagree.") {
             Tabs(options: McpPageView.allCases.map { ($0, $0.title) },
                  selection: $view, style: .segmented, onPanel: true)
-                .onChange(of: view) { UserDefaults.standard.set(view.rawValue, forKey: McpPageView.defaultsKey) }
+                .onChange(of: view) { view.store() }
             if view == .perHarness {
                 Button(model.checkingHealth ? "Checking…" : "Check health", systemImage: "waveform.path.ecg") {
                     Task { await model.load(swe: app.swe, for: app.swePath, health: true) }
@@ -158,8 +158,9 @@ struct McpServersPage: View {
             .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: view)
         }
         .task(id: app.swePath) { await model.loadIfStale(swe: app.swe, for: app.swePath) }
-        // The grid needs to know whether one entry per harness is in use.
-        .task(id: app.swePath) { await app.warpGate.load(swe: app.swe) }
+        // For both views: the grid needs to know whether one entry per
+        // harness is in use. A read under a minute old is kept.
+        .task(id: app.swePath) { await app.warpGate.loadIfStale(swe: app.swe) }
         .task(id: repoRoot) {
             app.mcpRepo.root = repoRoot
             await app.mcpRepo.load()
@@ -169,6 +170,9 @@ struct McpServersPage: View {
                 ServerSheet(initial: server, harnesses: inventory.harnesses,
                             model: model) {
                     await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    // A rename, a removal or a saved key shows on the
+                    // Warp-Gate view's cards too.
+                    await app.warpGate.load(swe: app.swe)
                 }
             }
         }
@@ -201,9 +205,11 @@ struct McpServersPage: View {
                 let inventory = everything.withoutGatewayEntry
                 // With no server in any harness there is no active column,
                 // and a hub-only row would have nowhere to be switched
-                // on: compare every known harness then.
-                let listed = inventory.activeHarnesses.isEmpty
-                    ? inventory.harnesses : inventory.activeHarnesses
+                // on: compare every known harness then. Columns come from
+                // the whole list: a harness that holds only the gateway's
+                // entry is using MCP and keeps its column.
+                let listed = everything.activeHarnesses.isEmpty
+                    ? everything.harnesses : everything.activeHarnesses
                 let compared = listed.filter { !hidden.contains($0) }
                 let filtered = inventory.servers(filter, across: compared)
                     .filter { host == .all || $0.isRemote == (host == .remote) }
@@ -259,8 +265,8 @@ struct McpServersPage: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    if !inventory.idleHarnesses.isEmpty, !inventory.activeHarnesses.isEmpty {
-                        Text("No servers in \(harnessNames(inventory.idleHarnesses)), so they have no column. A sync can still copy servers there.")
+                    if !everything.idleHarnesses.isEmpty, !everything.activeHarnesses.isEmpty {
+                        Text("No servers in \(harnessNames(everything.idleHarnesses)), so they have no column. A sync can still copy servers there.")
                     }
                     Text("Letters mark different definitions of one server. Env and header values never leave swe; only their names show here.")
                     if app.warpGate.isSingle {

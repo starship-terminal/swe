@@ -416,14 +416,41 @@ shares it.
   the preview is read, and a preview that cannot be read changes
   nothing. On confirm the app runs the gateway command and then the
   full sync that command names.
+- **With the gateway off, the mode is only a setting.** "Use one entry
+  per harness" then sets it at once, with no preview: no sync follows,
+  so none is shown or promised. The sheet says harness files change
+  when Warp-Gate is turned on, after that switch's own preview.
+- **The preview and the sync after it skip adoption** (`--no-adopt`).
+  The preview shows harness files only, so confirm changes nothing
+  else: a harness's own servers are pulled into the hub by the next
+  ordinary sync, as before.
+- **One write at a time.** `WarpGateModel` refuses a second change or
+  connect while one runs, whichever sheet asks, and the change sheet
+  stays up until its change and sync are over.
+- **Confirm reads the preview again.** The model refuses a change that
+  syncs without the preview the user confirmed, and dry-runs it again
+  first: if any harness file's plan changed since, nothing is changed
+  and the sheet shows the new preview to confirm instead. While a sync
+  is owed, every change needs its preview, the mode switch with the
+  gateway off included.
+- **A disconnect names what it left out.** A shared server whose key
+  has no value gets no copy in the disconnected harness; the Connect
+  sheet says which and which key (`targets[].missing`).
+- **A sync that did not finish is owed.** When a change went through
+  and the sync after it failed, the strip says so and offers "Finish
+  the sync", and the next change runs the full sync even if swe names
+  none (a second "Turn off" finds the gateway already off).
 - **The strip's count** reads "2 connected" in `single` mode with the
   gateway on, and "2 would connect" before that.
 - **The install command** shown when warp-gate is missing is
   `pipx install git+https://github.com/starship-terminal/warp-gate`
   (`WarpGate.installCommand`), the same string the web app shows.
 - **The Per harness view** hides the gateway's own `warp-gate` row
-  (`in_hub: false`) and, in `single` mode, says under the grid that a
-  shared server's switch does nothing for a connected harness.
+  (`in_hub: false`, at a loopback `/mcp` address) and, in `single`
+  mode, says under the grid that a shared server's switch does nothing
+  for a connected harness. A harness's own server by that name stays
+  in the grid, and a harness that holds only the entry keeps its
+  column.
 - **"Add custom service" opens the page's Add server sheet** until the
   sheet of its own lands with G29. Cards do not open and every
   catalogue entry reads "Set up by hand" until then.
