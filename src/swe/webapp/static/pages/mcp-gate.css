@@ -46,6 +46,7 @@
 .state-arrow { width: 9px; height: 9px; flex: none; }
 .mcp-gate-retry { height: 26px; padding: 0 10px; }
 .mcp-gate-error { margin: 0; }
+.mcp-gate-owed { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--warning-text); }
 .mcp-gate-missing { display: flex; flex-direction: column; gap: 10px; }
 .mcp-gate-missing p { margin: 0; }
 .mcp-gate-missing-title { font-size: 14px; font-weight: 500; }

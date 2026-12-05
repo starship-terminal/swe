@@ -258,7 +258,9 @@ function gateStripHtml(d) {
       <button type="button" class="btn secondary" id="gate-connect-open">${gateSvg("plug")}<span>Connect harnesses</span>
         <span class="badge mcp-gate-count">${count}</span></button>
     </div>${answering}
-    ${d.error ? `<p class="error mcp-gate-error" role="alert">${esc(d.error)}</p>` : ""}</div>`;
+    ${d.error ? `<p class="error mcp-gate-error" role="alert">${esc(d.error)}</p>` : ""}
+    ${gate.owed ? `<p class="mcp-gate-owed" role="status"><span>Some harness files did not update.</span>
+      <button type="button" class="btn secondary mcp-gate-retry" id="gate-finish"${gate.plan ? " disabled" : ""}>Finish the sync</button></p>` : ""}</div>`;
 }
 
 function gateSwitchControl(d, on, disabled) {
@@ -408,6 +410,8 @@ function gateBindPage() {
   if (copy) Fmt.copyTick(copy, d.install.command);
   const reread = document.getElementById("gate-reread");
   if (reread) reread.onclick = () => gateLoad();
+  const finish = document.getElementById("gate-finish");
+  if (finish) finish.onclick = () => gateStartChange({ kind: "sync" });
   const retry = document.getElementById("gate-retry");
   if (retry) retry.onclick = () => { gate.retrying = true; gatePaint(); gateLoad(); };
   const open = document.getElementById("gate-connect-open");
@@ -519,6 +523,9 @@ const GATE_CHANGES = {
     lead: () => "Each connected harness gets one warp-gate entry in place of one entry per shared service." },
   "mode:per_server": { title: "Use one entry per service", go: "Use one entry per service",
     lead: () => "Each harness gets its own gateway entry per shared service again, and loses the warp-gate entry." },
+  // What a failed change still owes: the same sync, from the hub as it is.
+  sync: { title: "Finish the sync", go: "Run the sync",
+    lead: () => "Some harness files did not take the last change. This runs its sync again." },
 };
 
 function gateChangeCopy(change) {
@@ -562,6 +569,10 @@ async function gateApplyChange() {
     if (data && data.error && data.error.code === "plan_changed") return gateStartChangeAgain(p);
   } else {
     p.result = data;
+    // A sync that stopped part way is still owed, whatever the gateway's
+    // settings say now (a second uninstall of a gateway already off names
+    // no sync); the strip offers to finish it.
+    if (p.change.kind !== "service") gate.owed = !!((data.failed && data.failed.length) || data.error);
     gateAdopt(data.gate);
     gateRepaint();
   }
@@ -702,12 +713,13 @@ function gatePaintConnect() {
   gateKeepFocus(dlg, () => {
     const mode = d.settings.mode, single = mode === "single";
     const on = d.offers.switch_on;
+    const can = d.offers.switch; // warp-gate is there to ask; with the gateway off the mode is saved alone
     const control = single
       ? `<p class="caption">Each connected harness holds one <code class="mono">warp-gate</code> entry.</p>
-         <button type="button" class="btn secondary" id="gate-mode-back"${on ? "" : " disabled"}>Use one entry per service</button>`
+         <button type="button" class="btn secondary" id="gate-mode-back"${can ? "" : " disabled"}>Use one entry per service</button>`
       : `<p class="caption">${on ? "Each harness holds one entry per shared service today. With one entry per harness, a connected harness holds a single warp-gate entry."
-        : "Turn Warp-Gate on first. Then one entry per harness can replace one entry per shared service."}</p>
-         <button type="button" class="btn secondary primary" id="gate-mode-single"${on ? "" : " disabled"}>Use one entry per harness</button>`;
+        : "Warp-Gate is off. The mode is saved now; harness files change when Warp-Gate is turned on, and that switch shows the sync first."}</p>
+         <button type="button" class="btn secondary primary" id="gate-mode-single"${can ? "" : " disabled"}>Use one entry per harness</button>`;
     const rows = d.connected.map((r) => gateConnectRow(r, d.offers.connect_rows[r.harness], st)).join("");
     dlg.innerHTML = `<div class="sheet-body"><div class="sheet-title" id="mcp-gate-connect-title">Connect harnesses</div>
       <div class="mcp-gate-scroll">

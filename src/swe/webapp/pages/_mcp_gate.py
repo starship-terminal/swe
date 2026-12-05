@@ -44,7 +44,7 @@ INSTALL_COMMAND = "pipx install git+https://github.com/starship-terminal/warp-ga
 
 ACTIONS = ("gateway_preview", "gateway_apply", "gateway_connect", "gateway_set",
            "gateway_tools", "gateway_add_custom", "gateway_add")
-CHANGES = ("install", "uninstall", "mode", "service")
+CHANGES = ("install", "uninstall", "mode", "service", "sync")
 NAME_MAX = 200
 COMMAND_WORDS_MAX = 200
 KEYS_MAX = 50
@@ -251,8 +251,9 @@ def offers(state: str, mode: str, supported: bool, off: bool, connected: bool) -
         "switch_on": state in ("on", "not_answering"),
         # The catalogue and cards: greyed out while the gateway is off.
         "catalogue_enabled": state in ("on", "not_answering"),
-        # One entry per harness needs the mode, which needs the gateway on.
-        "mode_control": state in ("on", "not_answering") and mode == "per_server",
+        # The mode is set through warp-gate, with the gateway on or off: off,
+        # it is saved alone and takes effect when the gateway is turned on.
+        "mode_control": state != "not_installed",
     }
 
 
@@ -423,6 +424,8 @@ def _assume_flags(change: dict) -> list[str]:
     nothing, so a preview shows the sync that follows without the change
     being made."""
     kind = change["kind"]
+    if kind == "sync":
+        return []  # the sync a failed change still owes: the hub as it is
     if kind in ("install", "uninstall"):
         return [f"--assume-gateway={'on' if kind == 'install' else 'off'}"]
     if kind == "mode":
@@ -444,6 +447,11 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
     from swe.webapp.pages import mcp as page
 
     settings = settings or gc.current_settings()
+    if change["kind"] == "mode" and not settings["enabled"]:
+        # `swe mcp gateway mode` names no sync while the gateway is off: the
+        # mode changes nothing sync writes until Warp-Gate is turned on.
+        return [], [], ("No harness file changes: the gateway is off, so the mode takes effect when "
+                        "Warp-Gate is turned on, and that switch shows the sync first.")
     if change["kind"] != "service":
         names = [row["harness"] for row in gc.connection_rows(_readonly_registry())]
         return list(FULL_SYNC), names, None
@@ -616,6 +624,8 @@ def _apply(ctx, body: dict) -> dict:
             code, data, err = _gateway_cli(["mode", change["value"]])
             if code or data is None:
                 raise _refuse("mode_refused", err)
+        elif kind == "sync":
+            pass  # the change was made by an earlier apply; only its sync is owed
         else:
             code, data, err = _gateway_cli([kind])
             if code or data is None:

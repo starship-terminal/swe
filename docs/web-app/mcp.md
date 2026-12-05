@@ -403,7 +403,7 @@ only: no file is written and no gateway started.
   "categories": [{"id": "all", "label": "All"}, {"id": "dev", "label": "Dev"}],
   "can_add": false,
   "offers": {"connect_rows": {"claude": "connected"}, "switch": true,
-             "switch_on": true, "catalogue_enabled": true, "mode_control": false}
+             "switch_on": true, "catalogue_enabled": true, "mode_control": true}
 }
 ```
 
@@ -439,7 +439,7 @@ Origin check as every write here. Each answers with `gate`, the payload
 above after the write.
 
 - `gateway_preview` and `gateway_apply` take `{"change": {"kind":
-  "install" | "uninstall" | "mode" | "service", "value", "id", "on"}}`;
+  "install" | "uninstall" | "mode" | "service" | "sync", "value", "id", "on"}}`;
   apply also takes the preview's `fingerprint`, an HMAC over the
   per-harness plan and over hashes of the hub file, the secrets store and
   each harness's config, so an edit to any of them after the preview is a
@@ -457,7 +457,14 @@ above after the write.
   tools twice beside the warp-gate entry (no `--force`, so a copy the
   harness changed stays). With the gateway off, or in `single` mode with no
   copy to take out or when turning off, it answers `sync: false` and a note
-  that no harness file changes, and apply changes the hub alone. Apply recomputes the preview, refuses with 409
+  that no harness file changes, and apply changes the hub alone. A `mode` change
+  with the gateway off answers the same (`swe mcp gateway mode` names no sync
+  then): the mode is saved alone and the note says files change when
+  Warp-Gate is turned on. `kind: sync` is the sync a failed change still
+  owes, from the hub as it is and with no warp-gate command; the strip
+  offers it as **Finish the sync** after a sync that stopped part way (a
+  second uninstall of a gateway already off names no sync, so repeating the
+  change would not run it). Apply recomputes the preview, refuses with 409
   `plan_changed` when it differs from the fingerprint, then runs
   `swe mcp gateway install`, `uninstall`, `mode <value>` or `share` /
   `unshare`, then the sync (`swe mcp sync swe --all --force` for the first

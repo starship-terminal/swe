@@ -288,9 +288,8 @@ class TestOffers(unittest.TestCase):
             self.assertEqual(got["switch"], state != "not_installed")
             self.assertEqual(got["switch_on"], state in ("not_answering", "on"))
             self.assertEqual(got["catalogue_enabled"], got["switch_on"])
-            # One entry per harness is offered only while the gateway runs
-            # and still writes one entry per service.
-            self.assertEqual(got["mode_control"], got["switch_on"] and mode == "per_server")
+            # The mode can be set whenever warp-gate is there to ask.
+            self.assertEqual(got["mode_control"], state != "not_installed")
             count += 1
         self.assertEqual(count, 64)
 
@@ -443,6 +442,34 @@ class TestChanges(GateHome, unittest.TestCase):
         self.apply(back, kind="mode", value="per_server")
         self.assertNotIn("warp-gate", self.entry_of(self.claude))
         self.assertEqual(self.entry_of(self.claude)["notion"], {"url": f"http://127.0.0.1:{self.port}/mcp/notion"})
+
+    def test_a_mode_change_with_the_gateway_off_names_no_sync(self):
+        """`swe mcp gateway mode` names no sync while the gateway is off, so
+        no preview is promised: the mode is set and the note says files
+        change when Warp-Gate is turned on."""
+        before = {p: b for p, b in self.snapshot().items() if p != self.hub}
+        plan = self.preview(kind="mode", value="single")
+        self.assertFalse(plan["sync"])
+        self.assertIn("turned on", plan["note"])
+        reply = self.apply(plan, kind="mode", value="single")
+        self.assertFalse(reply["sync"])
+        self.assertEqual(self.hub_data()["gateway"]["mode"], "single")
+        self.assertEqual({p: b for p, b in self.snapshot().items() if p != self.hub}, before)
+
+    def test_the_sync_a_failed_change_still_owes_can_be_run_again_by_itself(self):
+        """A second uninstall of a gateway that is already off names no
+        sync, so the page runs the owed one as a change of its own: the same
+        sync from the hub as it is, with no warp-gate command."""
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": False, "port": self.port, "mode": "per_server"})
+        self.claude.write_text(json.dumps({"mcpServers": {
+            "notion": {"url": f"http://127.0.0.1:{self.port}/mcp/notion"}}}))
+        plan = self.preview(kind="sync")
+        claude = next(r for r in plan["harnesses"] if r["harness"] == "claude")
+        self.assertIn("notion", claude["updated"])
+        reply = self.apply(plan, kind="sync")
+        self.assertEqual(reply["failed"], [])
+        self.assertEqual(self.calls(), [])  # no install or uninstall ran
+        self.assertEqual(self.entry_of(self.claude)["notion"]["command"], "npx")
 
     def test_uninstall_puts_each_shared_server_back(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
