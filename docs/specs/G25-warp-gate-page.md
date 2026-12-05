@@ -427,6 +427,15 @@ shares it.
 - **One write at a time.** `WarpGateModel` refuses a second change or
   connect while one runs, whichever sheet asks, and the change sheet
   stays up until its change and sync are over.
+- **Confirm reads the preview again.** The model refuses a change that
+  syncs without the preview the user confirmed, and dry-runs it again
+  first: if any harness file's plan changed since, nothing is changed
+  and the sheet shows the new preview to confirm instead. While a sync
+  is owed, every change needs its preview, the mode switch with the
+  gateway off included.
+- **A disconnect names what it left out.** A shared server whose key
+  has no value gets no copy in the disconnected harness; the Connect
+  sheet says which and which key (`targets[].missing`).
 - **A sync that did not finish is owed.** When a change went through
   and the sync after it failed, the strip says so and offers "Finish
   the sync", and the next change runs the full sync even if swe names

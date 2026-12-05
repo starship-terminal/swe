@@ -170,6 +170,9 @@ struct McpServersPage: View {
                 ServerSheet(initial: server, harnesses: inventory.harnesses,
                             model: model) {
                     await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    // A rename, a removal or a saved key shows on the
+                    // Warp-Gate view's cards too.
+                    await app.warpGate.load(swe: app.swe)
                 }
             }
         }

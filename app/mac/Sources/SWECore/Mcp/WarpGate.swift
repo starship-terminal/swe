@@ -286,6 +286,19 @@ public struct WarpGateConnectResult: Decodable, Sendable, Equatable {
         guard !failed.isEmpty else { return nil }
         return failed.map { "\(HarnessMark($0.harness).name): \($0.error)" }.joined(separator: " ")
     }
+
+    /// The copies a disconnect left out because a key has no value, one
+    /// sentence per harness, or nil when none was.
+    public var leftOut: String? {
+        let lines = targets.filter { !$0.missing.isEmpty }.map { target in
+            let servers = target.missing.keys.sorted().map { server in
+                "\(server) (no value for \(target.missing[server, default: []].joined(separator: ", ")))"
+            }
+            return "\(HarnessMark(target.name).name) has no copy of \(servers.joined(separator: ", ")) yet. "
+                + "Set the key in the service's sheet, then sync."
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
 }
 
 /// `swe mcp gateway install|uninstall --json`: the settings afterwards.
@@ -597,10 +610,13 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// Whether a sync follows the change, and so whether there is a
     /// preview to show. With the gateway off the mode is only a setting:
     /// sync writes the same as before until the gateway is turned on.
-    public func needsPreview(gatewayEnabled: Bool) -> Bool {
+    /// With a sync still owed from an earlier change, any change runs it,
+    /// so any change needs its preview.
+    public func needsPreview(gatewayEnabled: Bool, syncOwed: Bool = false) -> Bool {
+        if syncOwed { return true }
         switch self {
-        case .turnOn, .turnOff, .finishSync: true
-        case .useSingleEntry: gatewayEnabled
+        case .turnOn, .turnOff, .finishSync: return true
+        case .useSingleEntry: return gatewayEnabled
         }
     }
 
@@ -773,10 +789,15 @@ public final class WarpGateModel {
         await load(swe: swe)
     }
 
+    /// `per_server` or `single`: from the service list while it is the
+    /// newer read, else from the status.
+    public var mode: String {
+        (servicesError == nil ? services?.mode : nil) ?? status?.mode ?? WarpGate.perServer
+    }
+
     /// The gateway is on in `single` mode: harness files hold one entry.
     public var isSingle: Bool {
-        guard let status else { return false }
-        return status.enabled && (services?.mode ?? status.mode) == WarpGate.single
+        (status?.enabled ?? false) && mode == WarpGate.single
     }
 
     /// Reads the status, then the services unless warp-gate is missing.
@@ -828,11 +849,25 @@ public final class WarpGateModel {
 
     /// Makes `change`, runs the sync that has to follow, and reads the
     /// state again. Returns that sync's report, or nil when none was due.
+    ///
+    /// - Parameter approved: the preview the user confirmed. Every change
+    ///   that syncs needs one, and it is read again first: when the files
+    ///   changed since, nothing is changed and `WarpGatePlanChanged`
+    ///   carries the new preview to confirm instead.
     @discardableResult
-    public func apply(_ change: WarpGateChange, swe: SweClient) async throws -> McpSyncReport? {
+    public func apply(_ change: WarpGateChange, approved: McpSyncReport?,
+                      swe: SweClient) async throws -> McpSyncReport? {
         try beginWrite()
         applying = true
         defer { applying = false }
+        let enabled = status?.enabled ?? false
+        if change.needsPreview(gatewayEnabled: enabled, syncOwed: syncOwed) {
+            guard let approved else {
+                throw WarpGateFailure(message: "This change rewrites harness files: read its preview first.")
+            }
+            let now = try await preview(change, swe: swe)
+            guard now.targets == approved.targets else { throw WarpGatePlanChanged(report: now) }
+        }
         do {
             let named: String?
             switch change {
@@ -865,21 +900,36 @@ public final class WarpGateModel {
     }
 
     /// Connects or disconnects one harness, which syncs it, and reads the
-    /// state again. Throws what failed, in the page's words.
-    public func connect(_ harness: String, on: Bool, swe: SweClient) async throws {
+    /// state again. Throws what failed, in the page's words; returns what a
+    /// disconnect left out for a key with no value, or nil.
+    @discardableResult
+    public func connect(_ harness: String, on: Bool, swe: SweClient) async throws -> String? {
         try beginWrite()
         connecting = harness
         defer { connecting = nil }
         do {
             let result = try await swe.gatewayConnect(on, harnesses: [harness])
             await load(swe: swe)
-            if let failure = result.failure { throw WarpGateFailure(message: failure) }
+            if let failure = result.failure {
+                throw WarpGateFailure(message: [failure, result.leftOut].compactMap { $0 }.joined(separator: " "))
+            }
+            return result.leftOut
         } catch let failure as WarpGateFailure {
             throw failure
         } catch {
             await load(swe: swe)
             throw error
         }
+    }
+}
+
+/// The files changed between the preview the user confirmed and the
+/// moment the change was to be made. Nothing was changed; `report` is the
+/// preview as it reads now.
+public struct WarpGatePlanChanged: LocalizedError, Equatable, Sendable {
+    public let report: McpSyncReport
+    public var errorDescription: String? {
+        "The harness files changed since this preview, so nothing was changed. Read the new preview, then confirm again."
     }
 }
 

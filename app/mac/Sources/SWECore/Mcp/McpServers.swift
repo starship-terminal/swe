@@ -527,14 +527,18 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
         public let gatewayServices: [String]
         /// Entries taken out because the entry now serves them.
         public let gatewayRemoved: [String]
+        /// Servers left out because a key they need has no value, with
+        /// the key names (`swe mcp gateway disconnect` and `swe setup`).
+        public let missing: [String: [String]]
 
         private enum CodingKeys: String, CodingKey {
-            case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved
+            case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved, missing
         }
 
         public init(name: String, added: [String] = [], updated: [String] = [],
                     skipped: [String] = [], pruned: [String] = [], gatewayEntry: String? = nil,
-                    gatewayServices: [String] = [], gatewayRemoved: [String] = []) {
+                    gatewayServices: [String] = [], gatewayRemoved: [String] = [],
+                    missing: [String: [String]] = [:]) {
             self.name = name
             self.added = added
             self.updated = updated
@@ -543,6 +547,7 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
             self.gatewayEntry = gatewayEntry
             self.gatewayServices = gatewayServices
             self.gatewayRemoved = gatewayRemoved
+            self.missing = missing
         }
 
         /// The three gateway fields came with the single-entry sync; a
@@ -556,7 +561,8 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
                       pruned: try c.decode([String].self, forKey: .pruned),
                       gatewayEntry: try c.decodeIfPresent(String.self, forKey: .gatewayEntry),
                       gatewayServices: try c.decodeIfPresent([String].self, forKey: .gatewayServices) ?? [],
-                      gatewayRemoved: try c.decodeIfPresent([String].self, forKey: .gatewayRemoved) ?? [])
+                      gatewayRemoved: try c.decodeIfPresent([String].self, forKey: .gatewayRemoved) ?? [],
+                      missing: try c.decodeIfPresent([String: [String]].self, forKey: .missing) ?? [:])
         }
     }
 

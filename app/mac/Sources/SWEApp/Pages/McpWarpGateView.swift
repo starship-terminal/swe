@@ -601,12 +601,17 @@ struct WarpGateChangeSheet: View {
         failure = nil
         defer { running = false }
         do {
-            try await model.apply(change, swe: app.swe)
+            try await model.apply(change, approved: report, swe: app.swe)
             // The Per harness grid reads the same files.
             await app.mcp.load(swe: app.swe, for: app.swePath)
             dismiss()
+        } catch let changed as WarpGatePlanChanged {
+            // Show what would happen now; confirm takes this one next.
+            report = changed.report
+            failure = changed.localizedDescription
         } catch {
             failure = error.localizedDescription
+            await app.mcp.load(swe: app.swe, for: app.swePath)
         }
     }
 }
@@ -679,6 +684,8 @@ struct WarpGateConnectSheet: View {
     var useSingleEntry: () -> Void
 
     @State private var failure: String?
+    /// What a disconnect left out for a key with no value.
+    @State private var notice: String?
 
     private var enabled: Bool { model.status?.enabled ?? false }
 
@@ -686,14 +693,15 @@ struct WarpGateConnectSheet: View {
     /// its preview comes first. With it off only the setting changes: no
     /// sync follows, so there is nothing to preview and none is promised.
     private func chooseSingleEntry() {
-        guard !WarpGateChange.useSingleEntry.needsPreview(gatewayEnabled: enabled) else {
+        guard !WarpGateChange.useSingleEntry.needsPreview(gatewayEnabled: enabled,
+                                                          syncOwed: model.syncOwed) else {
             useSingleEntry()
             return
         }
         Task {
             failure = nil
             do {
-                try await model.apply(.useSingleEntry, swe: app.swe)
+                try await model.apply(.useSingleEntry, approved: nil, swe: app.swe)
             } catch {
                 failure = error.localizedDescription
             }
@@ -707,8 +715,8 @@ struct WarpGateConnectSheet: View {
             endpoint: model.services?.endpoint ?? model.status?.endpoint ?? WarpGate.endpoint(port: WarpGate.defaultPort),
             rows: model.services?.connected ?? [],
             enabled: enabled,
-            mode: model.services?.mode ?? model.status?.mode ?? WarpGate.perServer,
-            busy: model.connecting, switching: model.applying, failure: failure,
+            mode: model.mode,
+            busy: model.connecting, switching: model.applying, failure: failure, notice: notice,
             useSingleEntry: chooseSingleEntry,
             setConnected: { harness, on in Task { await set(harness, on) } },
             done: { dismiss() })
@@ -716,8 +724,9 @@ struct WarpGateConnectSheet: View {
 
     private func set(_ harness: String, _ on: Bool) async {
         failure = nil
+        notice = nil
         do {
-            try await model.connect(harness, on: on, swe: app.swe)
+            notice = try await model.connect(harness, on: on, swe: app.swe)
         } catch {
             failure = error.localizedDescription
         }
@@ -736,6 +745,7 @@ struct WarpGateConnectBody: View {
     /// The mode is being set.
     var switching = false
     var failure: String?
+    var notice: String? = nil
     var useSingleEntry: () -> Void
     var setConnected: (String, Bool) -> Void
     var done: () -> Void
@@ -763,6 +773,10 @@ struct WarpGateConnectBody: View {
                     harnessRow(row)
                 }
             }
+            if let notice {
+                Text(notice).font(Theme.caption).foregroundStyle(Theme.warningText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let failure {
                 Text(failure).font(Theme.caption).foregroundStyle(Theme.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -778,6 +792,7 @@ struct WarpGateConnectBody: View {
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: rows)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: busy)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: failure)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: notice)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: mode)
     }
 
