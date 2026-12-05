@@ -168,8 +168,12 @@ function refusedFrom(response: JsonResponse): ActionResult {
 }
 
 const SNAPSHOT_TRIES = 5;
-/** The delays before each retry of a failed option lookup (G34). */
-const LOOKUP_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+/** A failed option lookup is asked again after 2 s, doubling to at most 30 s (G34). */
+const LOOKUP_RETRY_FIRST_MS = 2_000;
+const LOOKUP_RETRY_MAX_MS = 30_000;
+/** How long an option change the hub took may go without a result before it ends unconfirmed (G34). */
+export const OPTION_RESULT_LIMIT_MS = 120_000;
+export const OPTION_UNCONFIRMED = "The hub took this change but its result was not seen.";
 
 /** What the outbox needs from a `command.result`. */
 function sendResult(data: { ok: boolean; note?: string; cancelled?: boolean }): SendResultData {
@@ -213,10 +217,14 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
   let optionInputs: unknown[] = [];
   // Counts catch-ups and snapshots: a post answered after one may have had its result skipped by it.
   let catchUps = 0;
-  // A lookup that failed (no answer, or the hub's error) is retried after these delays while its change is still in
-  // flight: a quiet stream that stays up brings no catch-up to retry it. Past the last, the next catch-up asks again.
+  // A lookup that could not settle its change is asked again after a delay while the change is in flight: a quiet
+  // stream that stays up brings no catch-up to prompt it. One pass runs at a time; one asked for meanwhile follows.
   let lookupTimer: unknown = null;
   let lookupAttempt = 0;
+  let lookupRunning = false;
+  let lookupAgain = false;
+  // Each posted change's limit (OPTION_RESULT_LIMIT_MS).
+  const resultLimits = new Set<unknown>();
 
   const store = createStore<SessionStoreState>()((set, get) => {
     const setSession = (session: SessionState) => set({ session });
@@ -304,49 +312,67 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       }
     };
 
-    /** After a catch-up, a change the hub took whose result this page has not seen is asked about (G31's lookup). */
+    /** After a catch-up, a change the hub took whose result this page has not seen is asked about (G31's lookup).
+     * One pass at a time: a pass asked for while one runs is run once it ends, so no command is asked about twice at
+     * once. A pass that could not settle a change (no answer, an error other than 404, or the hub's receipt with no
+     * result yet) asks again after a growing delay, until the change settles or its limit ends it. */
     const lookUpOptions = async (): Promise<void> => {
+      if (lookupRunning) {
+        lookupAgain = true;
+        return;
+      }
+      lookupRunning = true;
       const mine = generation;
       let failed = false;
-      for (const name of OPTION_NAMES) {
-        const sending = optionWork[name]?.sending;
-        if (!sending?.posted || get().session.commands[sending.commandId]?.result !== undefined) continue;
-        let response: JsonResponse;
-        try {
-          response = await transport.json(sessionPath(key, `commands/${encodeURIComponent(sending.commandId)}`));
-        } catch {
-          failed = true; // asked again shortly (retryLookup)
-          continue;
+      try {
+        for (const name of OPTION_NAMES) {
+          const sending = optionWork[name]?.sending;
+          if (!sending?.posted || get().session.commands[sending.commandId]?.result !== undefined) continue;
+          let response: JsonResponse;
+          try {
+            response = await transport.json(sessionPath(key, `commands/${encodeURIComponent(sending.commandId)}`));
+          } catch {
+            failed = true;
+            continue;
+          }
+          if (mine !== generation) return;
+          // 404: the hub does not know the command, and asking again will not change that (the limit ends it).
+          if (response.status !== 200) {
+            if (response.status !== 404) failed = true;
+            continue;
+          }
+          const body = (response.body ?? {}) as { command_id?: unknown; receipt?: unknown; reason?: unknown; result?: unknown };
+          if (body.command_id !== sending.commandId) continue;
+          const result = body.result as { ok?: unknown; note?: unknown } | null | undefined;
+          if (result !== undefined && result !== null && typeof result === "object") {
+            const note = typeof result.note === "string" && result.note !== "" ? result.note : "The change did not take.";
+            settleOption(name, sending.commandId, result.ok === true ? null : note);
+          } else if (body.receipt === "rejected") {
+            settleOption(name, sending.commandId, typeof body.reason === "string" && body.reason !== "" ? body.reason : "The hub refused the change.");
+          } else {
+            failed = true; // taken, no result yet
+          }
         }
-        if (mine !== generation) return;
-        // 404: the hub does not know the command, and asking again will not change that.
-        if (response.status !== 200) {
-          if (response.status !== 404) failed = true;
-          continue;
-        }
-        const body = (response.body ?? {}) as { command_id?: unknown; receipt?: unknown; reason?: unknown; result?: unknown };
-        if (body.command_id !== sending.commandId) continue;
-        const result = body.result as { ok?: unknown; note?: unknown } | null | undefined;
-        if (result !== undefined && result !== null && typeof result === "object") {
-          const note = typeof result.note === "string" && result.note !== "" ? result.note : "The change did not take.";
-          settleOption(name, sending.commandId, result.ok === true ? null : note);
-        } else if (body.receipt === "rejected") {
-          settleOption(name, sending.commandId, typeof body.reason === "string" && body.reason !== "" ? body.reason : "The hub refused the change.");
-        }
+      } finally {
+        lookupRunning = false;
       }
       if (mine !== generation) return;
-      if (failed) retryLookup();
+      if (lookupAgain) {
+        lookupAgain = false;
+        void lookUpOptions();
+      } else if (failed) retryLookup();
       else lookupAttempt = 0;
     };
 
-    /** One more lookup after a bounded, growing delay; at most one is waiting. */
+    /** One more lookup after a growing delay (2 s doubling to 30 s); at most one is waiting. */
     const retryLookup = (): void => {
-      if (lookupTimer !== null || lookupAttempt >= LOOKUP_RETRY_MS.length) return;
-      const delay = LOOKUP_RETRY_MS[lookupAttempt] ?? 0;
+      if (lookupTimer !== null) return;
+      const delay = Math.min(LOOKUP_RETRY_FIRST_MS * 2 ** lookupAttempt, LOOKUP_RETRY_MAX_MS);
       lookupAttempt++;
+      const mine = generation;
       lookupTimer = timers.setTimeout(() => {
         lookupTimer = null;
-        void lookUpOptions();
+        if (mine === generation) void lookUpOptions();
       }, delay);
     };
 
@@ -356,6 +382,20 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       lookupTimer = null;
       lookupAttempt = 0;
       void lookUpOptions();
+    };
+
+    /** A change the hub took can never hold its option for ever: with no result after the limit, it ends unconfirmed
+     * and the latest value asked for goes. `set_option` sets a value, so sending a newer one after it is safe, and
+     * the hub's `session.options` says what holds. */
+    const startResultLimit = (name: OptionName, commandId: string): void => {
+      const mine = generation;
+      const handle = timers.setTimeout(() => {
+        resultLimits.delete(handle);
+        if (mine !== generation || optionWork[name]?.sending?.commandId !== commandId) return;
+        if (get().session.commands[commandId]?.result !== undefined) return;
+        settleOption(name, commandId, OPTION_UNCONFIRMED);
+      }, OPTION_RESULT_LIMIT_MS);
+      resultLimits.add(handle);
     };
 
     /** Why `name` cannot be changed now, before any network call; null when it can. */
@@ -395,8 +435,9 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         // or snapshot skipped while the post was out is looked up, as the catch-up could not (it was not posted yet).
         if (receipt === "rejected") {
           settleOption(name, commandId, typeof body.reason === "string" && body.reason !== "" ? body.reason : "The hub refused the change.");
-        } else if (catchUps !== seen && get().session.caughtUp) {
-          void lookUpOptions();
+        } else {
+          if (optionWork[name]?.sending?.commandId === commandId) startResultLimit(name, commandId);
+          if (catchUps !== seen && get().session.caughtUp) void lookUpOptions();
         }
         return { ok: true, commandId, receipt };
       }
@@ -713,6 +754,9 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         if (lookupTimer !== null) timers.clearTimeout(lookupTimer);
         lookupTimer = null;
         lookupAttempt = 0;
+        lookupAgain = false;
+        for (const handle of resultLimits) timers.clearTimeout(handle);
+        resultLimits.clear();
         refreshOptions();
         set({ started: false });
       },

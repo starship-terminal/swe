@@ -220,10 +220,20 @@ Rules:
   non-2xx answer, or a network error. A result the stream missed (a
   hub-made one with `seq` 0, or one a snapshot catch-up skipped) is
   looked up with `GET .../commands/{id}` after the next catch-up (G31).
-  A lookup that fails (no answer, or an error other than 404) is asked
-  again after 1, 2, 4, 8, 15 and 30 seconds while the change is still
-  in flight, since a quiet stream that stays up brings no catch-up;
-  past that, the next catch-up asks again. A 404 is not retried.
+  A lookup that cannot settle the change (no answer, an error other
+  than 404, or the hub's receipt with no result yet) is asked again
+  after 2 s, doubling to at most 30 s, while that change is still in
+  flight, since a quiet stream that stays up brings no catch-up. One
+  lookup pass runs at a time, so no command is asked about twice at
+  once; a pass asked for meanwhile runs after it. A 404 is not asked
+  again. Retries end when the change settles, on `stop()`, and with the
+  store's generation.
+- **The limit.** A change the hub took never holds its option for
+  ever: with no result two minutes after its post was answered, it ends
+  unconfirmed (`error`, "The hub took this change but its result was
+  not seen.") and the latest value asked for is sent. That is safe:
+  `set_option` sets a value, so a newer one after it changes nothing
+  wrongly, and the hub's `session.options` stays what shows the value.
 - **The gates**, in order, each with a sentence for the view
   (`reason`): `display_only` for `permission_mode` (shown, never sent
   from a page), G11's `gate()` (`not_live`, `catching_up`, `read_only`,

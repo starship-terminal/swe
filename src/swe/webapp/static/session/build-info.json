@@ -1,6 +1,6 @@
 {
   "hash_rule": "app/web-session/scripts/source-hash.mjs",
-  "source_hash": "af20f843a9dd82d94bd4b86ee1ba8304c9ff6cf5d290081a9748413ca68e303b",
+  "source_hash": "9fd562e496756ef680998b9ed92a9745b16d5d8ca9e1c0386f4c606a1669b59c",
   "sources": {
     "index.html": "449e8aefdd45eeb0b3a5f6212788814e40368ad6ec87f907a2e9faecbf806ded",
     "package.json": "cb9b7879ea6c06714a7ca2fe19e1d3de1eef288fab335122c39db4037073781d",
@@ -53,7 +53,7 @@
     "src/core/generated/session-v2.ts": "8d51ffb5681508064f924ffd9b412e3da598f018c952a61c33f02bed749301e3",
     "src/core/hook.test.ts": "f2666c37f40e6046f8a292b9d57433222776c28834d2a4a98317bb6b042b3ba7",
     "src/core/index.ts": "fe2438e66366afd5d3fbdd1f8136f6b09e959e543df4beff3ef2103ea36b1db1",
-    "src/core/options.test.ts": "67c070a6a1c67a9cd8ecfefb865455756125e133e39fc38b9f75ae583c1939d3",
+    "src/core/options.test.ts": "80a26445ba95ea5e56a85cc7c96937fb248fa82595c17aa30bbe05f3e44e767e",
     "src/core/options.ts": "c1850a9d190c27b66f6a0ff468651ee8410460cb5422468fea47542600866cb0",
     "src/core/outbox-keeper.test.ts": "3ed2f974eb3a6f2817a284b278d7afc51f4c80bb13940d712644418f32e9d83f",
     "src/core/outbox-storage.ts": "2d3f82609e78c07375a6531a63603d842a15e6049b890f31651e77fd6387aecf",
@@ -66,7 +66,7 @@
     "src/core/state.ts": "80b5bbcf4d1310079ef53b5191f5b5055fdbae93ff95358f620757f60d2357db",
     "src/core/store-keeper.test.ts": "1039087cb6ec9b7835bb480ca3b9f0c19ddbc6c51e6e9782d8d17bd41870aeed",
     "src/core/store.test.ts": "35502048b93841073446068ef1c4aaf96db2ba9c5b643b1664475f65e10e1354",
-    "src/core/store.ts": "ab66c09d365963a4196823f4dabe5063be74acdeb78874676d6af676b46657c0",
+    "src/core/store.ts": "0bb1704c91e6216d8b088e4672e1963f5b3a9e6d4ab86588464bb5c675947f03",
     "src/core/supervisor.test.ts": "19373d2ccb54f63827b10abb3738a78bd2c83056e436eef75779cbc41d6ebafb",
     "src/core/supervisor.ts": "9ee2755f3a2d151cbd26c8f91188abdf2aa7565cd723eeca0e2f75fb7c2a7e00",
     "src/core/test-support.test.ts": "5220b8534551e30fc3f0d0277557bafd52a52d399d4e5be95f283a83c8e3fa43",

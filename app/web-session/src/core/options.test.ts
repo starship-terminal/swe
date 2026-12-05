@@ -9,7 +9,7 @@ import { describeOptions, FEATURE_SESSION_OPTIONS } from "./options";
 import { reduce } from "./reducer";
 import { emptySession } from "./state";
 import { MemoryStorage } from "./outbox-storage";
-import { createSessionStore } from "./store";
+import { createSessionStore, OPTION_RESULT_LIMIT_MS, OPTION_UNCONFIRMED } from "./store";
 import { FakeEnvironment, FakeTimers, FakeTransport, drain, snapshotFrame } from "./test-support";
 import type { JsonRequest } from "./transport";
 import type { Caps, Frame, SessionOptions, Snapshot } from "./types";
@@ -314,17 +314,12 @@ describe("setOption", () => {
     expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: { message: "the hub restarted before this was delivered" } });
   });
 
-  it("a lookup that fails is tried again after a delay, with no catch-up to prompt it", async () => {
-    const t = setup();
-    let asked = 0;
-    t.transport.on(LOOKUP, () => {
-      asked++;
-      if (asked < 3) return { status: 503, body: { ok: false } };
-      return {
-        status: 200,
-        body: { ok: true, session: T, command_id: "id1", op: "set_option", receipt: "accepted", result: { ok: true }, received_at: 1, updated_at: 2 },
-      };
-    });
+  const taken = (result?: object) => ({
+    status: 200,
+    body: { ok: true, session: T, command_id: "id1", op: "set_option", receipt: "accepted", ...(result ? { result } : {}), received_at: 1, updated_at: 2 },
+  });
+  /** A change posted, then a reconnect whose catch-up skipped its result: the catch-up asks about it once. */
+  const skipped = async (t: ReturnType<typeof setup>) => {
     t.state().start();
     await t.catchUp();
     await t.state().setOption("model", "sonnet");
@@ -333,53 +328,98 @@ describe("setOption", () => {
     await drain();
     await t.catchUp(20);
     await drain();
+  };
+
+  it("a lookup that fails once is asked again after a delay and settles, with no catch-up to prompt it", async () => {
+    const t = setup();
+    let asked = 0;
+    t.transport.on(LOOKUP, () => (++asked === 1 ? { status: 503, body: { ok: false } } : taken({ ok: true })));
+    await skipped(t);
     expect(asked).toBe(1);
     expect(t.state().sessionOptions.model?.pending).toMatchObject({ value: "sonnet", commandId: "id1" });
     // The stream stays up and quiet: only the retry asks again.
-    t.timers.advance(1_000);
-    await drain();
-    expect(asked).toBe(2);
     t.timers.advance(2_000);
     await drain();
-    expect(asked).toBe(3);
+    expect(asked).toBe(2);
     expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: null });
     t.timers.advance(60_000);
     await drain();
-    expect(asked).toBe(3);
+    expect(asked).toBe(2);
   });
 
-  it("stops retrying a lookup when the store stops, and after its last delay", async () => {
+  it("a change the hub took with no result ends unconfirmed at the limit, and the next choice goes", async () => {
+    const t = setup();
+    let asked = 0;
+    t.transport.on(LOOKUP, () => {
+      asked++;
+      return taken(); // the receipt, never a result
+    });
+    await skipped(t);
+    expect(await t.state().setOption("model", "opus")).toEqual({ ok: true, commandId: null, receipt: "deferred" });
+    // The post went at 10 s before the reconnect: step to just short of its limit.
+    for (let ms = 0; ms < OPTION_RESULT_LIMIT_MS - 10_000 - 1_000; ms += 1_000) {
+      t.timers.advance(1_000);
+      await drain();
+    }
+    t.timers.advance(999);
+    await drain();
+    expect(asked).toBeGreaterThan(3); // the catch-up's, then 2, 4, 8, 16, 30, 30 s later
+    expect(t.posts.map((p) => p.value)).toEqual(["sonnet"]);
+    t.timers.advance(1);
+    await drain();
+    expect(t.posts.map((p) => [p.value, p.command_id])).toEqual([["sonnet", "id1"], ["opus", "id2"]]);
+    expect(t.state().sessionOptions.model).toMatchObject({
+      pending: { value: "opus", commandId: "id2" },
+      error: { value: "sonnet", message: OPTION_UNCONFIRMED },
+    });
+  });
+
+  it("retries end on stop() and do not follow the store into its next start", async () => {
     const t = setup();
     let asked = 0;
     t.transport.on(LOOKUP, () => {
       asked++;
       return { status: 503, body: { ok: false } };
     });
+    await skipped(t);
+    t.timers.advance(2_000);
+    await drain();
+    expect(asked).toBe(2);
+    t.state().stop();
+    t.timers.advance(OPTION_RESULT_LIMIT_MS);
+    await drain();
+    expect(asked).toBe(2);
     t.state().start();
-    await t.catchUp();
-    await t.state().setOption("model", "sonnet");
-    t.timers.advance(10_000);
-    t.transport.last.end({ kind: "closed" });
+    await t.catchUp(40);
+    t.timers.advance(OPTION_RESULT_LIMIT_MS);
     await drain();
-    await t.catchUp(20);
-    await drain();
-    for (let i = 0; i < 10; i++) {
-      t.timers.advance(30_000);
-      await drain();
-    }
-    expect(asked).toBe(7); // the catch-up's, then six retries, then none
-    // A new catch-up counts the retries afresh; a stop ends them.
+    expect(asked).toBe(2);
+    expect(t.posts.map((p) => p.value)).toEqual(["sonnet"]);
+  });
+
+  it("never asks about one command twice at once", async () => {
+    const t = setup();
+    let open = 0;
+    let most = 0;
+    let release: () => void = () => {};
+    t.transport.on(LOOKUP, async () => {
+      open++;
+      most = Math.max(most, open);
+      await new Promise<void>((resolve) => (release = resolve));
+      open--;
+      return taken({ ok: true });
+    });
+    await skipped(t);
+    // Another catch-up while the first lookup is out.
     t.transport.last.end({ kind: "closed" });
     await drain();
     await t.catchUp(30);
     await drain();
-    t.timers.advance(1_000);
+    expect(most).toBe(1);
+    release();
     await drain();
-    expect(asked).toBe(9);
-    t.state().stop();
-    t.timers.advance(60_000);
-    await drain();
-    expect(asked).toBe(9);
+    expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: null });
+    expect(most).toBe(1);
   });
 
   it("a lookup answered after its change settled does not touch the change sent after it", async () => {
