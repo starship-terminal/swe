@@ -68,7 +68,7 @@ PRIMITIVE = "mcp"
 # vendor -> (file in the account home, swe mcp format name)
 ACCOUNT_FILES: dict[str, tuple[str, str]] = {
     "claude": (".claude.json", "claude"),
-    "codex": ("config.toml", "standard"),
+    "codex": ("config.toml", "codex"),
 }
 
 ATTEMPTS = 3
@@ -165,6 +165,15 @@ def hub_entries(home: Path, fmt: str) -> tuple[dict[str, dict], dict[str, str]]:
     if not isinstance(servers, dict):
         raise AccountSyncUnavailable("mcp.json: mcpServers is not an object")
     settings = gateway.settings_of(data)
+    # With gateway.token on, each gateway entry carries the access token,
+    # as `swe mcp sync swe` writes it. Without a usable token file a
+    # gateway entry would be refused, so those servers are left out.
+    bearer = None
+    no_token = None
+    if settings["enabled"] and gateway.token_on(data):
+        bearer = gateway.read_token(gateway.token_path(home))
+        if bearer is None:
+            no_token = "gateway.token is on but no usable token is saved (warp-gate token on)"
     try:
         store = load_secrets(home)
     except (UnicodeError, ValueError) as exc:
@@ -176,7 +185,10 @@ def hub_entries(home: Path, fmt: str) -> tuple[dict[str, dict], dict[str, str]]:
             skipped[name] = "not an object in mcp.json"
             continue
         if gateway.runs_on_gateway(raw, settings):
-            server = gateway.entry_for(name, settings["port"])
+            if no_token:
+                skipped[name] = no_token
+                continue
+            server = gateway.entry_for(name, settings["port"], bearer)
         else:
             missing = unresolved_names(raw, store)
             if missing:

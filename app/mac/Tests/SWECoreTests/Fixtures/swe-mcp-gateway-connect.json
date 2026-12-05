@@ -35,6 +35,7 @@
           "api",
           "notes"
         ],
+        "gateway_header": null,
         "disabled": [],
         "missing": {}
       }

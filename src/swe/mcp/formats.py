@@ -19,6 +19,11 @@ class McpFormatHandler:
     def parse(self, raw: dict) -> dict:
         raise NotImplementedError
 
+    def sent_headers(self, raw: dict) -> dict | None:
+        """The headers the harness really sends for this entry. The
+        canonical ``headers`` for most formats; see Codex's."""
+        return self.parse(raw).get("headers") if isinstance(raw, dict) else None
+
     def emit(self, canonical: dict) -> dict:
         raise NotImplementedError
 
@@ -253,8 +258,40 @@ class ClaudeMcpFormatHandler(DroidMcpFormatHandler):
     """
 
 
+class CodexMcpFormatHandler(StandardMcpFormatHandler):
+    """Codex format (``[mcp_servers.<name>]`` in ``~/.codex/config.toml``).
+
+    Codex reads a URL server's headers from ``http_headers``; a
+    ``headers`` table is not a key it knows, so the server is reached
+    without them (and a gateway that asks for its token refuses it).
+    Both are read, ``http_headers`` first, so an entry swe wrote before
+    is understood; a URL server is written back with ``http_headers``.
+    A stdio server has no headers in Codex, so none are written for one.
+    """
+
+    def parse(self, raw: dict) -> dict:
+        out = super().parse(raw)
+        if isinstance(raw, dict) and isinstance(raw.get("http_headers"), dict):
+            out["headers"] = dict(raw["http_headers"])
+        return out
+
+    def emit(self, canonical: dict) -> dict:
+        out = super().emit(canonical)
+        headers = out.pop("headers", None)
+        if headers and out.get("url"):
+            out["http_headers"] = headers
+        return out
+
+    def sent_headers(self, raw: dict) -> dict | None:
+        # A ``headers`` table is read for the definition, but Codex never
+        # sends it: only ``http_headers`` counts as sent.
+        value = raw.get("http_headers") if isinstance(raw, dict) else None
+        return dict(value) if isinstance(value, dict) else None
+
+
 _FORMAT_MCP_HANDLERS = {
     "standard": StandardMcpFormatHandler(),
+    "codex": CodexMcpFormatHandler(),
     "claude": ClaudeMcpFormatHandler(),
     "copilot": CopilotMcpFormatHandler(),
     "opencode": OpencodeMcpFormatHandler(),

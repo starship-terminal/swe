@@ -186,6 +186,11 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
             if name == gateway.GATE_NAME and gateway.is_single_entry(server):
                 gate_held = True
                 continue
+            if name not in source and gateway.is_gateway_entry(name, server):
+                # A /mcp/<name> URL left behind: it points at the gateway
+                # and may carry its token. Another harness's own copy of
+                # the server can still be found.
+                continue
             entry = by_name.setdefault(
                 name,
                 {"tools": set(), "server": server, "source_tool": tool},
@@ -196,6 +201,8 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         server = redact_secrets({name: meta["server"]})[name]
         if name == gateway.GATE_NAME and gateway.is_single_entry(server):
             gate_held = True
+            continue
+        if name not in source and gateway.is_gateway_entry(name, server):
             continue
         entry = by_name.setdefault(
             name,
