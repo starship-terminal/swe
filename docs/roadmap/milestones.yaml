@@ -363,7 +363,7 @@
 # G27 also waits for warp-gate G3 (the /mcp endpoint).
 - id: G27
   title: "Single-entry sync (gateway.mode: single)"
-  status: todo
+  status: done
   depends_on: [G26]
   owns:
     - "src/swe/mcp/cli.py"

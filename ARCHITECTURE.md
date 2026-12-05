@@ -484,7 +484,21 @@ passes on what that prints: `swe mcp gateway services`, `tools`, `set`,
 `mode`, `install` and `uninstall`. swe ports none of warp-gate's logic
 and does not bundle it; with no binary on PATH each of those says so and
 exits 1, while `gateway status` still answers and reports `binary:
-null`. The design is in
+null`.
+
+`gateway.mode` decides what a hub sync writes while the gateway is on.
+`per_server` is the URL per shared server described above. With
+`single`, sync writes one entry named `warp-gate` at `/mcp` into every
+harness that can hold a URL and is not on the per-harness off list under
+that name, and no entry per shared server; it removes the per-server
+URLs it wrote earlier, so no tool shows up twice. The entry is derived
+from the settings, never stored as a hub server: `_gate_plan` in
+`mcp/cli.py` decides add, update, keep, remove, conflict, unsupported or
+off for each target, adoption and `discover` skip the name, and `add`,
+`rename`, `enable` and `disable` refuse it. A harness that cannot hold
+the entry (Claude Desktop) or is switched off (`swe mcp gateway
+disconnect`) gets its own copy of each shared server. The design, and
+the choices made while building it, are in
 [docs/specs/G25-warp-gate-page.md](docs/specs/G25-warp-gate-page.md).
 
 ## Drift

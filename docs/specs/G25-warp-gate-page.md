@@ -147,6 +147,121 @@ When warp-gate's access token is on, sync also writes the
 per-server gateway entry. That part is built with warp-gate's G10, not in
 G27.
 
+As built in G27 (2026-12-05). The rules above left these open:
+
+- **A disconnected harness runs its own copies.** A harness on the off
+  list gets no `warp-gate` entry and, for each shared server, the
+  server's own definition, as a harness that takes local servers only
+  does. The other reading, no shared server at all, would take servers
+  away from a harness without saying so. A `/mcp/<name>` URL swe wrote
+  there earlier is replaced by the copy without `--force`: left, the
+  harness would still use the gateway it was taken off.
+- **A hub with no server still settles the entry.** A sync from an
+  empty hub used to stop at once. It now goes on when there is an entry
+  to add, move or remove, so a connect or disconnect after the last
+  server went does what it says.
+- **What sync removes without `--force`.** Only what swe wrote for a
+  server the harness now reaches through the entry: its `/mcp/<name>`
+  URL, or the hub's own definition unchanged (written before the
+  gateway was on, or while the harness was disconnected), and the entry
+  itself once it should not be there. A definition the harness changed
+  (other arguments, say) is a conflict like any other: kept and counted
+  as skipped, or removed with `--force`. So a plain sync, and the one
+  `swe setup` runs, leave no second road to a server beside the entry.
+- **A conflict falls back to one entry per server.** A harness that
+  holds its own server named `warp-gate` keeps it, is reported, and has
+  its shared servers written as `/mcp/<name>` URLs, so it still reaches
+  them. A hub server by that name stops the entry for the whole run and
+  syncs as the server it is; the run says to rename it. Where that run
+  was asked about the name, an entry swe wrote under it earlier is
+  removed first, so the hub's server takes the name and no server is
+  reached twice. A run that leaves the name or a shared server out
+  (`--only`, `--except`) leaves that entry, and the servers behind it,
+  as they are. A hub server by that name with the gateway's own
+  definition is taken as the entry.
+- **The entry is never the price of a narrowed run.** It may be a
+  harness's only road to the shared servers, so sync removes it only in
+  a run that also settles every shared server for that harness. A run
+  narrowed away from any of them (`--only`, `--except`, the picker)
+  keeps the entry and says so. `tests/test_mcp_gateway_single.py`
+  (`SyncInvariantsTest`) runs all 3,456 combinations of what a harness
+  holds, the gateway settings, the selection, `--force` and whether the
+  shared server's key has a value, and holds each to six rules: no
+  shared server becomes unreachable, swe never leaves a second road to
+  one, nothing the harness changed goes without `--force`, the hub's
+  servers are not changed, a run that is not narrowed leaves the entry
+  exactly where the settings ask for it, and no `${NAME}` with no value
+  is ever written into a harness.
+- **The name is selectable.** `--only` and `--except` match `warp-gate`
+  like a server name. A run that leaves it out leaves the entry as it
+  is, and writes no `/mcp/<name>` URL beside an entry already in place.
+  A run that settles the entry clears every per-server gateway URL in
+  that harness, selected or not, because either one beside the entry
+  shows a server's tools twice.
+- **A key with no value no longer stops a `single` sync** for a server
+  every target reaches through the entry: no harness is handed its
+  definition. It still stops a run that has to hand the definition to a
+  harness (a local-only or disconnected one), and `per_server` mode is
+  unchanged.
+- **The per-harness switch of a shared server says nothing in `single`
+  mode.** Every connected harness reaches every service (Q1). The
+  Per harness view should say so for a shared server.
+- **`connect` and `disconnect` sync one harness at a time**, the entry
+  and the shared servers only, without `--force`, and adopt nothing. A
+  definition the harness changed therefore stays through both, counted
+  as skipped. A harness whose file cannot be written gets its switch
+  put back. A connect that leaves the harness without the entry (its
+  own server sits under the name) is reported as failed; its switch
+  stays on, since that is what was asked. A disconnect leaves out a
+  copy whose key has no value and names it. Both refuse a harness that
+  takes local servers only, and both refuse outright while the hub
+  holds its own server named `warp-gate`: no entry could be written,
+  and the switch under the name would be that server's.
+- **The name is reserved everywhere.** `swe mcp add` (and the web
+  page's Add, through `add_server`), `enable` and `disable` refuse
+  `warp-gate`, and `rename` refuses it as the new name. `rename
+  warp-gate <new>` and `remove warp-gate` move or delete only a server
+  that merely has the name: the gateway's own entry stays, and so does
+  the off list under the name, which is the entry's switch (renaming a
+  hub server of that name takes that server's marks along, as any
+  rename does). `--prune` never takes the entry. Adoption and
+  `discover` never pull the entry into the hub.
+- **A shared server behind the entry is held.** While any harness holds
+  the entry, `discover` calls no shared server orphaned, whatever the
+  gateway settings say, so `--prune` cannot delete it from the hub: a
+  mode change or an uninstall touches no harness file until the sync
+  that follows, and the entry is still the server's only trace in
+  between. `discover` never treats the entry as a definition either, so
+  it cannot overwrite a hub server that has the name. `swe mcp enable
+  <shared server> --for=<h>` for a connected harness only clears the
+  mark: restoring an entry beside the gateway's would show the tools
+  twice.
+- **A server switched off for a harness stays off when the entry goes.**
+  In `single` mode a connected harness reaches a shared server even if
+  the server is on that harness's own off list (Q1: same services for
+  all). The mark is still there: when the entry leaves (back to
+  `per_server`, the gateway off, a disconnect), that server is not
+  written for that harness. `swe mcp disable <shared server> --for=<h>`
+  finds nothing to switch off while the harness is connected.
+- **A key with no value, when the entry goes.** A plain sync that has to
+  hand a harness a definition whose key has no value stops and writes
+  nothing, so the entry stays. `swe setup` and `disconnect` leave that
+  one server out and name it, and take the entry out: the server could
+  not run through the gateway without its key either, and the next sync
+  after the key is stored writes it.
+- **Going back to `per_server` writes fresh entries.** Keys a user added
+  to a `/mcp/<name>` entry by hand (a timeout, say) went with the entry
+  when the harness connected, and are not restored.
+- **Owed to the web page (G30).** Its per-row sync has its own writer
+  (`webapp/pages/mcp.py::_write`), which does not know the gateway: in
+  `single` mode it shows a connected harness as missing a shared server
+  and can write that server's own definition beside the entry. The next
+  hub sync takes an unchanged copy out again. G30 should hide those
+  targets.
+- **Sync report fields.** Each target row gains `gateway_entry`,
+  `gateway_services` and `gateway_removed`; `via_gateway` keeps its
+  meaning. See [docs/json-contracts.md](../json-contracts.md).
+
 ## The page
 
 The Mac app builds it first (G28, G29). The web app follows (G30) with

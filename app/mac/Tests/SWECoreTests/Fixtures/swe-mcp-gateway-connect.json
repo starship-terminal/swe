@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "data": {
+    "action": "connect",
+    "enabled": true,
+    "mode": "single",
+    "harnesses": [
+      {
+        "harness": "cursor",
+        "connected": true,
+        "supported": true,
+        "why_not": null,
+        "off": false
+      }
+    ],
+    "synced": [
+      "cursor"
+    ],
+    "failed": [],
+    "targets": [
+      {
+        "name": "cursor",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "disabled": [],
+        "missing": {}
+      }
+    ]
+  }
+}

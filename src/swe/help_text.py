@@ -418,7 +418,7 @@ to use their own login state and environment."""
   {c('cyan', 'swe mcp info <name>')}                 One server's full detail
   {c('cyan', 'swe mcp tools <name>')}                List a server's tools by handshake
   {c('cyan', 'swe mcp doctor')}                      Deep diagnostics
-  {c('cyan', 'swe mcp gateway [share|services|mode]')}  Shared servers, services and settings via warp-gate
+  {c('cyan', 'swe mcp gateway [share|services|mode|connect]')}  Shared servers and the one warp-gate entry
 
 {c('bold', 'Help')}  {c('cyan', 'swe mcp <command> help')} for details on each — flags, examples, the exact
         model each command uses.
