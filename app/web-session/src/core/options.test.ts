@@ -314,6 +314,74 @@ describe("setOption", () => {
     expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: { message: "the hub restarted before this was delivered" } });
   });
 
+  it("a lookup that fails is tried again after a delay, with no catch-up to prompt it", async () => {
+    const t = setup();
+    let asked = 0;
+    t.transport.on(LOOKUP, () => {
+      asked++;
+      if (asked < 3) return { status: 503, body: { ok: false } };
+      return {
+        status: 200,
+        body: { ok: true, session: T, command_id: "id1", op: "set_option", receipt: "accepted", result: { ok: true }, received_at: 1, updated_at: 2 },
+      };
+    });
+    t.state().start();
+    await t.catchUp();
+    await t.state().setOption("model", "sonnet");
+    t.timers.advance(10_000);
+    t.transport.last.end({ kind: "closed" });
+    await drain();
+    await t.catchUp(20);
+    await drain();
+    expect(asked).toBe(1);
+    expect(t.state().sessionOptions.model?.pending).toMatchObject({ value: "sonnet", commandId: "id1" });
+    // The stream stays up and quiet: only the retry asks again.
+    t.timers.advance(1_000);
+    await drain();
+    expect(asked).toBe(2);
+    t.timers.advance(2_000);
+    await drain();
+    expect(asked).toBe(3);
+    expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: null });
+    t.timers.advance(60_000);
+    await drain();
+    expect(asked).toBe(3);
+  });
+
+  it("stops retrying a lookup when the store stops, and after its last delay", async () => {
+    const t = setup();
+    let asked = 0;
+    t.transport.on(LOOKUP, () => {
+      asked++;
+      return { status: 503, body: { ok: false } };
+    });
+    t.state().start();
+    await t.catchUp();
+    await t.state().setOption("model", "sonnet");
+    t.timers.advance(10_000);
+    t.transport.last.end({ kind: "closed" });
+    await drain();
+    await t.catchUp(20);
+    await drain();
+    for (let i = 0; i < 10; i++) {
+      t.timers.advance(30_000);
+      await drain();
+    }
+    expect(asked).toBe(7); // the catch-up's, then six retries, then none
+    // A new catch-up counts the retries afresh; a stop ends them.
+    t.transport.last.end({ kind: "closed" });
+    await drain();
+    await t.catchUp(30);
+    await drain();
+    t.timers.advance(1_000);
+    await drain();
+    expect(asked).toBe(9);
+    t.state().stop();
+    t.timers.advance(60_000);
+    await drain();
+    expect(asked).toBe(9);
+  });
+
   it("a lookup answered after its change settled does not touch the change sent after it", async () => {
     const t = setup();
     t.state().start();

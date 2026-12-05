@@ -168,6 +168,8 @@ function refusedFrom(response: JsonResponse): ActionResult {
 }
 
 const SNAPSHOT_TRIES = 5;
+/** The delays before each retry of a failed option lookup (G34). */
+const LOOKUP_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 
 /** What the outbox needs from a `command.result`. */
 function sendResult(data: { ok: boolean; note?: string; cancelled?: boolean }): SendResultData {
@@ -211,6 +213,10 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
   let optionInputs: unknown[] = [];
   // Counts catch-ups and snapshots: a post answered after one may have had its result skipped by it.
   let catchUps = 0;
+  // A lookup that failed (no answer, or the hub's error) is retried after these delays while its change is still in
+  // flight: a quiet stream that stays up brings no catch-up to retry it. Past the last, the next catch-up asks again.
+  let lookupTimer: unknown = null;
+  let lookupAttempt = 0;
 
   const store = createStore<SessionStoreState>()((set, get) => {
     const setSession = (session: SessionState) => set({ session });
@@ -300,17 +306,24 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
 
     /** After a catch-up, a change the hub took whose result this page has not seen is asked about (G31's lookup). */
     const lookUpOptions = async (): Promise<void> => {
+      const mine = generation;
+      let failed = false;
       for (const name of OPTION_NAMES) {
         const sending = optionWork[name]?.sending;
         if (!sending?.posted || get().session.commands[sending.commandId]?.result !== undefined) continue;
-        const mine = generation;
         let response: JsonResponse;
         try {
           response = await transport.json(sessionPath(key, `commands/${encodeURIComponent(sending.commandId)}`));
         } catch {
-          continue; // asked again after the next catch-up
+          failed = true; // asked again shortly (retryLookup)
+          continue;
         }
-        if (mine !== generation || response.status !== 200) continue;
+        if (mine !== generation) return;
+        // 404: the hub does not know the command, and asking again will not change that.
+        if (response.status !== 200) {
+          if (response.status !== 404) failed = true;
+          continue;
+        }
         const body = (response.body ?? {}) as { command_id?: unknown; receipt?: unknown; reason?: unknown; result?: unknown };
         if (body.command_id !== sending.commandId) continue;
         const result = body.result as { ok?: unknown; note?: unknown } | null | undefined;
@@ -321,6 +334,28 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           settleOption(name, sending.commandId, typeof body.reason === "string" && body.reason !== "" ? body.reason : "The hub refused the change.");
         }
       }
+      if (mine !== generation) return;
+      if (failed) retryLookup();
+      else lookupAttempt = 0;
+    };
+
+    /** One more lookup after a bounded, growing delay; at most one is waiting. */
+    const retryLookup = (): void => {
+      if (lookupTimer !== null || lookupAttempt >= LOOKUP_RETRY_MS.length) return;
+      const delay = LOOKUP_RETRY_MS[lookupAttempt] ?? 0;
+      lookupAttempt++;
+      lookupTimer = timers.setTimeout(() => {
+        lookupTimer = null;
+        void lookUpOptions();
+      }, delay);
+    };
+
+    /** A catch-up asks at once, with the retries counted afresh. */
+    const lookUpAfterCatchUp = (): void => {
+      if (lookupTimer !== null) timers.clearTimeout(lookupTimer);
+      lookupTimer = null;
+      lookupAttempt = 0;
+      void lookUpOptions();
     };
 
     /** Why `name` cannot be changed now, before any network call; null when it can. */
@@ -404,7 +439,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       // no command results: a change whose result it skipped is looked up.
       if ((!before.caughtUp && state.caughtUp) || (frame.type === "session.snapshot" && state.caughtUp)) {
         catchUps++;
-        void lookUpOptions();
+        lookUpAfterCatchUp();
       } else if (frame.type === "session.snapshot") {
         catchUps++;
       }
@@ -675,6 +710,9 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         forgetFeatures();
         // A change in flight is not followed past a stop: the value the hub says is what shows.
         optionWork = {};
+        if (lookupTimer !== null) timers.clearTimeout(lookupTimer);
+        lookupTimer = null;
+        lookupAttempt = 0;
         refreshOptions();
         set({ started: false });
       },

@@ -220,6 +220,10 @@ Rules:
   non-2xx answer, or a network error. A result the stream missed (a
   hub-made one with `seq` 0, or one a snapshot catch-up skipped) is
   looked up with `GET .../commands/{id}` after the next catch-up (G31).
+  A lookup that fails (no answer, or an error other than 404) is asked
+  again after 1, 2, 4, 8, 15 and 30 seconds while the change is still
+  in flight, since a quiet stream that stays up brings no catch-up;
+  past that, the next catch-up asks again. A 404 is not retried.
 - **The gates**, in order, each with a sentence for the view
   (`reason`): `display_only` for `permission_mode` (shown, never sent
   from a page), G11's `gate()` (`not_live`, `catching_up`, `read_only`,
