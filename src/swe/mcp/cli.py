@@ -1740,6 +1740,11 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     if not source:
         print(f"Unknown source tool: {positional[0]}")
         return 1
+    if assumed and not is_hub(source):
+        # Before any early return: a source with no servers must not pass
+        # an ignored assumption off as a preview.
+        print(f"--assume-* previews a change to the hub: sync from {HUB_LABEL}.")
+        return 1
     if report is not None:
         # Set before any early return, so a no-op run still names its source
         # and the adopted list reads as empty rather than missing.
@@ -1811,9 +1816,6 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         # A preview of a change not made yet (--assume-*, dry runs only):
         # the settings and shared flags are changed here, in memory, and
         # everything below plans from them as if the hub file held them.
-        if not hub_source:
-            print(f"--assume-* previews a change to the hub: sync from {HUB_LABEL}.")
-            return 1
         unknown = sorted(n for n in (*assumed["shared"], *assumed["unshared"])
                          if n not in source_servers)
         if unknown:

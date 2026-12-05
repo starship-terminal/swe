@@ -1434,8 +1434,21 @@ class SyncAssumeTest(unittest.TestCase):
                              return_value={"cursor": {}, "windsurf": {}}):
             said = self.refused("cursor", "windsurf", "--no-interactive", "--dry-run",
                                 "--assume-gateway=on")
-        self.assertIn("previews a change to the hub", said)
-        self.assertEqual(json.loads(other.read_text()), {"mcpServers": {}})
+            self.assertIn("previews a change to the hub", said)
+            self.assertEqual(json.loads(other.read_text()), {"mcpServers": {}})
+            # A source with no servers ends a sync early with exit 0; the
+            # assumption it would have ignored is still refused, with no
+            # report a caller could take for a preview.
+            import io
+            from contextlib import redirect_stderr, redirect_stdout
+
+            self.cursor.write_text(json.dumps({"mcpServers": {}}))
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = self.cli.cmd_sync(["cursor", "windsurf", "--dry-run",
+                                          "--assume-gateway=on", "--json"])
+            self.assertEqual(code, 1)
+            self.assertEqual(out.getvalue(), "")
 
     def test_refused_for_a_value_or_a_name_it_does_not_know(self):
         base = ("swe", "cursor", "--no-interactive", "--dry-run")
