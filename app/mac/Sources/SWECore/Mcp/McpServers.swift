@@ -286,7 +286,10 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
     public var canSyncAlone: Bool { !name.isEmpty && !name.contains(",") }
 
     /// The name as an fnmatch pattern matching only itself.
-    public var onlyPattern: String {
+    public var onlyPattern: String { Self.onlyPattern(for: name) }
+
+    /// `name` as an fnmatch pattern matching only itself.
+    public static func onlyPattern(for name: String) -> String {
         var out = ""
         for character in name {
             switch character {

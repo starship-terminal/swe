@@ -3,8 +3,8 @@ import SWECore
 import SystemConfiguration
 import SwiftUI
 
-/// The caption column a server sheet aligns its labelled rows on.
-private let detailLabelWidth: CGFloat = 96
+/// The caption column a server or service sheet aligns its labelled rows on.
+let detailLabelWidth: CGFloat = 96
 
 /// Every MCP server the harnesses configure, as a server × harness grid:
 /// where each is missing, where two definitions disagree, and a sync
@@ -1644,16 +1644,23 @@ private struct ServerSheet: View {
     }
 }
 
-private struct Facts: View {
+/// One labelled fact in a server or service sheet: the caption column,
+/// then the value, with a state arrow before it where the value is a state.
+struct Facts: View {
     var label: String
     var value: String
+    var arrow: StateArrows.Kind? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(label).font(Theme.caption).foregroundStyle(Theme.textSecondary).frame(width: detailLabelWidth, alignment: .leading)
-            Text(value).font(Theme.bodySmall).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 6) {
+                if let arrow { StateArrow(kind: arrow) }
+                Text(value).font(Theme.bodySmall).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
