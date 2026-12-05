@@ -54,7 +54,7 @@ struct McpWarpGateView: View {
     private func addBuiltin(_ entry: WarpGateCatalogueEntry) async {
         addErrors[entry.id] = nil
         do {
-            let result = try await model.add(entry.id, swe: app.swe)
+            let result = try await model.add(entry.id, title: entry.title, swe: app.swe)
             await app.mcp.load(swe: app.swe, for: app.swePath)
             if result.sync != nil { change = .syncService(service: entry.id, title: entry.title) }
         } catch {

@@ -39,14 +39,18 @@ struct WarpGateServiceSheet: View {
         app.mcp.server(named: service.id)?.harnesses ?? []
     }
 
-    private var step: WarpGateShareStep { .of(enabled: model.status?.enabled ?? false) }
+    /// nil while the gateway's state is not known (its status could not
+    /// be read): the switch then waits rather than guess.
+    private var step: WarpGateShareStep? { model.status.map { .of(enabled: $0.enabled) } }
 
     var body: some View {
         WarpGateServiceBody(
-            service: service, switchNote: step.note,
+            service: service,
+            switchNote: step?.note ?? "Warp-Gate's state could not be read, so the switch waits.",
             tools: tools, toolsLoading: toolsLoading, toolQuery: $toolQuery, openTools: $openTools,
             settingKey: $settingKey, keyDraft: $keyDraft,
-            busy: busy, message: message, failure: failure,
+            busy: busy, locked: busy == nil && (model.isWriting || step == nil),
+            message: message, failure: failure,
             actions: .init(
                 back: { dismiss() },
                 setOn: { on in Task { await setOn(on) } },
@@ -83,6 +87,8 @@ struct WarpGateServiceSheet: View {
     /// elsewhere only the hub flag changes.
     private func setOn(_ on: Bool) async {
         switch step {
+        case nil:
+            failure = "Warp-Gate's state could not be read. Close the sheet and try again."
         case .preview:
             preview(on ? .share(service: service.id, title: service.title)
                        : .unshare(service: service.id, title: service.title))
@@ -99,10 +105,9 @@ struct WarpGateServiceSheet: View {
         guard !value.isEmpty else { return }
         await run(.key(name)) {
             // On stdin, never in argv: see `mcpSecretSet`.
-            try await app.swe.mcpSecretSet(name: name, value: value)
+            try await model.setSecret(name, value: value, swe: app.swe)
             keyDraft = ""
             settingKey = nil
-            await model.load(swe: app.swe)
         }
     }
 
@@ -112,6 +117,9 @@ struct WarpGateServiceSheet: View {
         do {
             tools = try await model.tools(service.id, refresh: refresh, swe: app.swe)
             if refresh { await model.load(swe: app.swe) }
+        } catch where refresh && tools != nil {
+            // The list already read stays up; say why it was not listed again.
+            failure = error.localizedDescription
         } catch {
             // No list to show: say why where the list would be.
             tools = WarpGateTools(service: service.id, tools: nil, error: error.localizedDescription)
@@ -127,9 +135,8 @@ struct WarpGateServiceSheet: View {
 
     private func remove() async {
         await run(.remove) {
-            let result = try await app.swe.mcpRemove(name: service.id,
-                                                     from: holders + [McpServer.hubSource])
-            await model.load(swe: app.swe)
+            let result = try await model.remove(service.id, from: holders + [McpServer.hubSource],
+                                                swe: app.swe)
             await app.mcp.load(swe: app.swe, for: app.swePath)
             if result.failed.isEmpty {
                 dismiss()
@@ -171,6 +178,9 @@ struct WarpGateServiceBody: View {
     @Binding var settingKey: String?
     @Binding var keyDraft: String
     var busy: Busy?
+    /// Another change is running elsewhere (or the gateway's state is not
+    /// known): every control here waits for it.
+    var locked = false
     /// A finished action's result ("Updated to … and restarted").
     var message: String?
     var failure: String?
@@ -241,7 +251,7 @@ struct WarpGateServiceBody: View {
                     Toggle("On", isOn: Binding(get: { service.on }, set: actions.setOn))
                         .labelsHidden()
                         .toggleStyle(AccentSwitchStyle())
-                        .disabled(busy != nil || (!service.on && !service.gateable))
+                        .disabled(busy != nil || locked || (!service.on && !service.gateable))
                         .accessibilityLabel("\(service.title) on")
                 }
             }
@@ -297,7 +307,7 @@ struct WarpGateServiceBody: View {
                                 settingKey = key.name
                             }
                             .secondaryButton()
-                            .disabled(busy != nil)
+                            .disabled(busy != nil || locked)
                             .accessibilityLabel("\(key.saved ? "Replace" : "Set") \(key.name)")
                         }
                     }
@@ -314,7 +324,7 @@ struct WarpGateServiceBody: View {
                             .disabled(busy == .key(key.name))
                             Button(busy == .key(key.name) ? "Saving…" : "Save") { actions.saveKey(key.name) }
                                 .primaryButton()
-                                .disabled(keyDraft.isEmpty || busy != nil)
+                                .disabled(keyDraft.isEmpty || busy != nil || locked)
                         }
                         .transition(.opacity)
                     }
@@ -338,7 +348,7 @@ struct WarpGateServiceBody: View {
                      selection: Binding(get: { service.expose }, set: { value in
                          if value != service.expose { actions.setExpose(value) }
                      }), style: .segmented)
-                    .disabled(busy != nil)
+                    .disabled(busy != nil || locked)
             }
             VStack(alignment: .leading, spacing: 4) {
                 exposeLine("On demand", service.exposeNote(WarpGate.onDemand),
@@ -378,7 +388,7 @@ struct WarpGateServiceBody: View {
                 } else {
                     Button("List again") { actions.refreshTools() }
                         .secondaryButton()
-                        .disabled(busy != nil || !service.on)
+                        .disabled(busy != nil || locked || !service.on)
                         .help(service.on ? "Starts the service once and asks what it offers"
                               : "Turn the service on to list its tools")
                 }
@@ -473,12 +483,12 @@ struct WarpGateServiceBody: View {
                 if !service.isBuiltIn {
                     Button("Remove…", role: .destructive, action: actions.remove)
                         .secondaryButton()
-                        .disabled(busy != nil)
+                        .disabled(busy != nil || locked)
                 }
                 if service.dir != nil {
                     Button(busy == .update ? "Updating…" : "Update", action: actions.update)
                         .secondaryButton()
-                        .disabled(busy != nil)
+                        .disabled(busy != nil || locked)
                         .help("Pull its code again, rebuild and restart it")
                 }
                 if busy == .update || busy == .remove { ProgressView().controlSize(.small) }
@@ -523,15 +533,18 @@ struct WarpGateAddCustomSheet: View {
     private func add() async {
         tried = true
         guard form.problems(existing: existing).isEmpty else { return }
+        // The form as submitted: the fields wait while it runs, and what
+        // follows reads this copy, never the live fields.
+        let submitted = form
         working = true
         failure = nil
         defer { working = false }
         do {
-            try await model.addCustom(form, swe: app.swe)
+            try await model.addCustom(submitted, swe: app.swe)
             await app.mcp.load(swe: app.swe, for: app.swePath)
-            let name = form.trimmedName
             dismiss()
-            if !form.stateful { added(name) }
+            // Shared or not, no harness has it yet: offer its sync.
+            added(submitted.trimmedName)
         } catch {
             failure = error.localizedDescription
             await app.mcp.load(swe: app.swe, for: app.swePath)
@@ -568,6 +581,7 @@ struct WarpGateAddCustomBody: View {
                       problem: nameProblem != nil) {
                 TextField("notes", text: $form.name).sweField()
                     .accessibilityLabel("Display name")
+                    .disabled(working)
             }
             FormField("Runs as", hint: "A service reached at a URL is not supported yet.") {
                 Tabs(options: [(Runs.command, "Command"), (Runs.url, "URL")],
@@ -578,6 +592,7 @@ struct WarpGateAddCustomBody: View {
                 TextField("npx -y @modelcontextprotocol/server-memory", text: $form.commandLine)
                     .sweField(monospaced: true)
                     .accessibilityLabel("Command")
+                    .disabled(working)
             }
             FormField("Keys it needs",
                       hint: keysProblem ?? "Names only, separated by commas. Set each value in the service's sheet afterwards.",
@@ -585,6 +600,7 @@ struct WarpGateAddCustomBody: View {
                 TextField("NOTES_TOKEN, NOTES_WORKSPACE", text: $form.keys)
                     .sweField(monospaced: true)
                     .accessibilityLabel("Keys it needs")
+                    .disabled(working)
             }
             Toggle(isOn: $form.stateful) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -596,6 +612,7 @@ struct WarpGateAddCustomBody: View {
                 }
             }
             .toggleStyle(.checkbox)
+            .disabled(working)
             if let failure {
                 Text(failure).font(Theme.caption).foregroundStyle(Theme.dangerText)
                     .fixedSize(horizontal: false, vertical: true)

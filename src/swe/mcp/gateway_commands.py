@@ -82,9 +82,27 @@ def _fetch(port: int, path: str, timeout: float = 2.0):
         return None
 
 
+def _only_pattern(name: str) -> str:
+    """``name`` as an fnmatch pattern that matches only itself."""
+    return "".join("[[]" if ch == "[" else f"[{ch}]" if ch in "*?" else ch for ch in name)
+
+
+def sync_command(names: list[str] | None = None) -> str:
+    """The hub sync that brings harness files in line for ``names``.
+
+    ``--only`` takes comma-separated fnmatch patterns, so each name is
+    escaped to match only itself. A comma cannot be escaped there: with a
+    name that holds one, or an empty one, the sync is not narrowed.
+    """
+    if names and all(n and "," not in n for n in names):
+        only = f" --only={','.join(_only_pattern(n) for n in names)}"
+    else:
+        only = ""
+    return f"swe mcp sync swe --all{only} --force"
+
+
 def _sync_hint(names: list[str] | None = None) -> None:
-    only = f" --only={','.join(names)}" if names else ""
-    print(c("dim", f"  point harnesses at it: swe mcp sync swe --all{only} --force"))
+    print(c("dim", f"  point harnesses at it: {sync_command(names)}"))
 
 
 # -- share / unshare ------------------------------------------------------
@@ -135,8 +153,7 @@ def _share(args: list[str], shared: bool) -> int:
         # harnesses that hold the server still have the other kind of
         # entry: ``sync`` is the command that brings them in line.
         emit({"action": verb, "changed": changed,
-              "sync": (f"swe mcp sync swe --all --only={','.join(changed)} --force"
-                       if changed and settings["enabled"] else None)})
+              "sync": sync_command(changed) if changed and settings["enabled"] else None})
         return 0
     print(f"{'shared' if shared else 'unshared'}: {', '.join(changed)}" if changed
           else c("dim", f"nothing to change: already {'shared' if shared else 'unshared'}"))
@@ -552,23 +569,38 @@ def _add(args: list[str]) -> int:
         return _usage("swe mcp gateway add <catalogue id> [--force] [--json]", json_view)
     try:
         if not json_view:
-            return 1 if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S) else 0
+            if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S):
+                return 1
+            # A new server is in the hub and no harness file knows it yet.
+            _sync_hint([ids[0]])
+            return 0
         proc = _run_gate(["add", ids[0], *flags, "--json"], _BUILD_TIMEOUT_S)
+        # The reason names the step that failed and the log file.
+        data = _built_json("add", proc)
     except GateError as exc:
         return _refuse(str(exc), json_view)
+    # The progress lines, which warp-gate keeps off stdout.
+    sys.stderr.write(proc.stderr or "")
+    # A new server is in the hub and no harness file knows it yet.
+    emit({**data, "sync": sync_command([ids[0]])})
+    return 0
+
+
+def _built_json(sub: str, proc: subprocess.CompletedProcess) -> dict:
+    """The ``data`` of an ``add`` or ``update`` run, or GateError with
+    warp-gate's reason. A document in a schema this swe does not read is
+    refused rather than passed on as swe's own."""
     try:
         document = json.loads(proc.stdout)
     except ValueError:
         document = None
     data = document.get("data") if isinstance(document, dict) else None
     if proc.returncode or not isinstance(data, dict):
-        # The reason names the step that failed and the log file.
-        return _refuse(_failure("add", proc), json_view)
-    # The progress lines, which warp-gate keeps off stdout.
-    sys.stderr.write(proc.stderr or "")
-    # A new server is in the hub and no harness file knows it yet.
-    emit({**data, "sync": f"swe mcp sync swe --all --only={ids[0]} --force"})
-    return 0
+        raise GateError(_failure(sub, proc))
+    if document.get("schema") != SCHEMA:
+        raise GateError(f"warp-gate {sub} printed schema {document.get('schema')!r}; "
+                        f"this swe reads schema {SCHEMA}: update swe")
+    return data
 
 
 def _update(args: list[str]) -> int:
@@ -582,15 +614,9 @@ def _update(args: list[str]) -> int:
         if not json_view:
             return 1 if _run_gate_live(["update", ids[0]], _BUILD_TIMEOUT_S) else 0
         proc = _run_gate(["update", ids[0], "--json"], _BUILD_TIMEOUT_S)
+        data = _built_json("update", proc)
     except GateError as exc:
         return _refuse(str(exc), json_view)
-    try:
-        document = json.loads(proc.stdout)
-    except ValueError:
-        document = None
-    data = document.get("data") if isinstance(document, dict) else None
-    if proc.returncode or not isinstance(data, dict):
-        return _refuse(_failure("update", proc), json_view)
     sys.stderr.write(proc.stderr or "")
     emit(data)
     return 0

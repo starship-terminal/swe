@@ -292,7 +292,11 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
     /// `--only` takes fnmatch globs, comma separated. A comma cannot be
     /// escaped there, so such a name cannot be synced on its own; nor can an
     /// empty one, since `--only=` with no pattern selects every server.
-    public var canSyncAlone: Bool { !name.isEmpty && !name.contains(",") }
+    public var canSyncAlone: Bool { Self.canSyncAlone(name: name) }
+
+    /// Whether a server named `name` can be synced on its own: see
+    /// `canSyncAlone`.
+    public static func canSyncAlone(name: String) -> Bool { !name.isEmpty && !name.contains(",") }
 
     /// The name as an fnmatch pattern matching only itself.
     public var onlyPattern: String { Self.onlyPattern(for: name) }

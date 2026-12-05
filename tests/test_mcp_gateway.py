@@ -810,6 +810,33 @@ class WarpGateCommandsTest(unittest.TestCase):
         code, out, err = self.run_cmd("add", "so__hn", "--json")
         self.assertEqual((code, out), (1, ""))
 
+    def test_add_and_update_refuse_a_schema_this_swe_does_not_read(self):
+        for sub in ("add", "update"):
+            with self.subTest(sub=sub):
+                self.reply(sub, stdout=json.dumps({"schema": 2, "data": {"id": "so__hn"}}))
+                code, out, err = self.run_cmd(sub, "so__hn", "--json")
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("printed schema 2; this swe reads schema 1", err)
+
+    def test_add_without_json_prints_the_sync_after_warp_gates_own_output(self):
+        code, out, err = self.run_cmd("add", "so__hn")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("swe mcp sync swe --all --only=so__hn --force", out)
+        self.reply("add", code=1)
+        code, out, _ = self.run_cmd("add", "so__hn")
+        self.assertEqual(code, 1)
+        self.assertNotIn("swe mcp sync", out)
+
+    def test_the_named_sync_selects_only_the_names_it_is_given(self):
+        from swe.mcp.gateway_commands import sync_command
+
+        self.assertEqual(sync_command(["a", "b"]), "swe mcp sync swe --all --only=a,b --force")
+        self.assertEqual(sync_command(["x*", "y?", "z[1]"]),
+                         "swe mcp sync swe --all --only=x[*],y[?],z[[]1] --force")
+        # A comma cannot be escaped in --only: the sync is not narrowed.
+        self.assertEqual(sync_command(["a,b"]), "swe mcp sync swe --all --force")
+        self.assertEqual(sync_command([]), "swe mcp sync swe --all --force")
+
     def test_add_takes_one_catalogue_id_and_nothing_of_the_custom_form(self):
         before = self.hub.read_text()
         for args in ((), ("a", "b"), ("so__hn", "--off"), ("--name=mine", "--command=node"),

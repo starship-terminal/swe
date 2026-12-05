@@ -480,8 +480,20 @@ shares it.
 - **Add custom service** writes the hub entry through `swe mcp add` with
   one `${NAME}` reference per key name (no value passes through the
   app) and no harness target, shares it unless "Keeps state per
-  session" is ticked, then previews its sync. Runs as URL stays off:
+  session" is ticked, then previews its sync either way (a stateful one
+  goes to each harness as its own copy). Runs as URL stays off:
   `swe mcp gateway share` refuses a server reached at a URL.
+- **An add owes its sync.** From the moment a catalogue Add or Add
+  custom service lands in the hub, that service's sync is owed: a
+  cancelled preview, or one that stops on a key with no value yet,
+  leaves "Finish the sync" on the strip, and another add waits for it.
+  A share or unshare owes its sync before the command runs, so a reply
+  that cannot be read still leaves the sync on offer.
+- **One write at a time, sheets included.** Expose, Set key, Remove and
+  "List again" wait for any change running elsewhere, as the switch
+  does, and the add form's fields lock while it runs. A name with a
+  comma is never previewed or synced alone (`--only` cannot escape it),
+  and the `sync` command swe prints escapes `*`, `?` and `[` in a name.
 - **The service sheet** has no repo for a custom service; a built-in
   one shows the folder of its pulled checkout (`dir`) and gets Update.
   Keys are set through `swe mcp secret set` on stdin. "List again" runs

@@ -406,6 +406,19 @@ public struct WarpGateAddResult: Decodable, Sendable, Equatable {
     public let dir: String?
     public let sync: String?
 
+    private enum CodingKeys: String, CodingKey { case id, on, keys, dir, sync }
+
+    /// Only `id` is required: the view acts on `sync`, so a warp-gate whose
+    /// row differs in its other fields still reads as a success.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        on = (try? c.decodeIfPresent(Bool.self, forKey: .on)) ?? true
+        keys = (try? c.decodeIfPresent([WarpGateService.Key].self, forKey: .keys)) ?? []
+        dir = try? c.decodeIfPresent(String.self, forKey: .dir)
+        sync = try? c.decodeIfPresent(String.self, forKey: .sync)
+    }
+
     /// The key names that still need a value.
     public var missingKeys: [String] { keys.filter { !$0.saved }.map(\.name) }
 }
@@ -484,7 +497,7 @@ public struct WarpGateCustomService: Equatable, Sendable {
             problems.name = "A server named \(name) already exists."
         }
         if let words {
-            if words.isEmpty { problems.command = "Give the command that starts it." }
+            if words.first?.isEmpty ?? true { problems.command = "Give the command that starts it." }
         } else {
             problems.command = "Unclosed quote."
         }
@@ -498,7 +511,7 @@ public struct WarpGateCustomService: Equatable, Sendable {
     /// What `swe mcp add` is given: the command, and one `${NAME}`
     /// reference per key, so no value passes through the app.
     public var spec: McpServerSpec? {
-        guard let words, let command = words.first, !trimmedName.isEmpty else { return nil }
+        guard let words, let command = words.first, !command.isEmpty, !trimmedName.isEmpty else { return nil }
         return McpServerSpec(name: trimmedName, kind: .command(
             command: command, args: Array(words.dropFirst()),
             env: keyNames.map { ($0, "${\($0)}") }))
@@ -1184,7 +1197,17 @@ public final class WarpGateModel {
     /// What the sync after `change` would do to each harness file, before
     /// anything is changed.
     public func preview(_ change: WarpGateChange, swe: SweClient) async throws -> McpSyncReport {
-        try await sync(for: change, dryRun: true, swe: swe)
+        try Self.checkSyncable(change)
+        return try await sync(for: change, dryRun: true, swe: swe)
+    }
+
+    /// A narrowed sync selects a service by name through `--only` and
+    /// `--assume-*`, both comma separated: a name with a comma cannot be
+    /// named alone there, so no change to it is previewed or made here.
+    private static func checkSyncable(_ change: WarpGateChange) throws {
+        guard let service = change.service, !McpServer.canSyncAlone(name: service) else { return }
+        throw WarpGateFailure(message: "\(service) has a comma in its name, so it cannot be synced on its own. "
+                              + "Rename it in the hub first.")
     }
 
     private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient) async throws -> McpSyncReport {
@@ -1218,8 +1241,9 @@ public final class WarpGateModel {
     public func apply(_ change: WarpGateChange, approved: McpSyncReport?,
                       swe: SweClient) async throws -> McpSyncReport? {
         try beginWrite()
+        try Self.checkSyncable(change)
         if let owed, change != .finishSync, change != owed {
-            throw WarpGateFailure(message: "The last sync did not finish. Finish it first: the strip offers it.")
+            throw WarpGateFailure(message: Self.finishFirst)
         }
         applying = true
         defer { applying = false }
@@ -1238,8 +1262,16 @@ public final class WarpGateModel {
             case .turnOff: named = try await swe.gatewayInstall(false).sync
             case .useSingleEntry: named = try await swe.gatewayMode(WarpGate.single).sync
             case .finishSync: named = nil
-            case .share(let service, _): named = try await swe.gatewayShare(true, server: service).sync
-            case .unshare(let service, _): named = try await swe.gatewayShare(false, server: service).sync
+            // The hub flag can flip and the reply still not be read (a
+            // timeout, an older swe): the sync is owed from the start, so
+            // a failure here leaves "Finish the sync" on offer. Running it
+            // when nothing flipped changes nothing.
+            case .share(let service, _):
+                if owed == nil { owed = change }
+                named = try await swe.gatewayShare(true, server: service).sync
+            case .unshare(let service, _):
+                if owed == nil { owed = change }
+                named = try await swe.gatewayShare(false, server: service).sync
             case .syncService: named = "sync"
             }
             // A sync swe names now, or one an earlier change still owes:
@@ -1273,19 +1305,54 @@ public final class WarpGateModel {
 
     /// On demand or listed, through `swe mcp gateway set`.
     public func setExpose(_ service: String, expose: String, swe: SweClient) async throws {
+        try beginWrite()
+        applying = true
+        defer { applying = false }
         _ = try await swe.gatewaySet(service: service, expose: expose)
         await load(swe: swe)
     }
 
-    /// Adds a catalogue entry: warp-gate pulls and builds its code, which
-    /// can take minutes. A failure carries swe's words, log path included.
-    @discardableResult
-    public func add(_ id: String, swe: SweClient) async throws -> WarpGateAddResult {
+    /// Saves a key's value through `swe mcp secret set`, on stdin.
+    public func setSecret(_ name: String, value: String, swe: SweClient) async throws {
+        try beginWrite()
+        applying = true
+        defer { applying = false }
+        _ = try await swe.mcpSecretSet(name: name, value: value)
+        await load(swe: swe)
+    }
+
+    /// Removes a service from the hub and the harnesses that hold it.
+    public func remove(_ service: String, from places: [String], swe: SweClient) async throws -> McpRemoveResult {
         try beginWrite()
         applying = true
         defer { applying = false }
         do {
+            let result = try await swe.mcpRemove(name: service, from: places)
+            await load(swe: swe)
+            return result
+        } catch {
+            await load(swe: swe)
+            throw error
+        }
+    }
+
+    private static let finishFirst = "The last sync did not finish. Finish it first: the strip offers it."
+
+    /// Adds a catalogue entry: warp-gate pulls and builds its code, which
+    /// can take minutes. A failure carries swe's words, log path included.
+    ///
+    /// The sync that hands the new service to the harnesses is owed from
+    /// then on: cancelling its preview, or a preview that stops on a key
+    /// with no value yet, leaves "Finish the sync" on offer.
+    @discardableResult
+    public func add(_ id: String, title: String, swe: SweClient) async throws -> WarpGateAddResult {
+        try beginWrite()
+        if owed != nil { throw WarpGateFailure(message: Self.finishFirst) }
+        applying = true
+        defer { applying = false }
+        do {
             let result = try await swe.gatewayAdd(id)
+            if result.sync != nil { owed = .syncService(service: id, title: title) }
             await load(swe: swe)
             return result
         } catch {
@@ -1306,13 +1373,19 @@ public final class WarpGateModel {
     }
 
     /// Adds a server of the user's own to the hub through `swe mcp add`
-    /// and, unless it keeps state per session, shares it.
+    /// and, unless it keeps state per session, shares it. Either way no
+    /// harness has it yet: its sync is owed from then on, as for `add`.
     public func addCustom(_ form: WarpGateCustomService, swe: SweClient) async throws {
         guard let spec = form.spec else { throw WarpGateFailure(message: "Fill in the name and the command.") }
+        guard McpServer.canSyncAlone(name: spec.name) else {
+            throw WarpGateFailure(message: "A name with a comma cannot be synced on its own.")
+        }
         try beginWrite()
+        if owed != nil { throw WarpGateFailure(message: Self.finishFirst) }
         applying = true
         defer { applying = false }
         _ = try await swe.mcpAdd(spec, to: [], force: false)
+        owed = .syncService(service: spec.name, title: spec.name)
         do {
             if !form.stateful { _ = try await swe.gatewayShare(true, server: spec.name) }
             await load(swe: swe)
@@ -1324,8 +1397,14 @@ public final class WarpGateModel {
     }
 
     /// The service's tools from warp-gate's index, or listed again.
+    /// A refresh starts the service and rewrites warp-gate's index, so it
+    /// waits for any other change like one.
     public func tools(_ id: String, refresh: Bool, swe: SweClient) async throws -> WarpGateTools {
-        try await swe.gatewayTools(id, refresh: refresh)
+        guard refresh else { return try await swe.gatewayTools(id, refresh: false) }
+        try beginWrite()
+        applying = true
+        defer { applying = false }
+        return try await swe.gatewayTools(id, refresh: true)
     }
 
     /// Connects or disconnects one harness, which syncs it, and reads the

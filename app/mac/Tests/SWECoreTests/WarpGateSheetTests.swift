@@ -246,8 +246,10 @@ import Testing
         ])
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
-        let added = try await model.add("so__hn", swe: swe)
+        let added = try await model.add("so__hn", title: "Hacker News", swe: swe)
         #expect(added.sync != nil)
+        // its sync is owed until it runs
+        #expect(model.owed == .syncService(service: "so__hn", title: "Hacker News"))
         #expect(runner.calls.prefix(3) == [["mcp", "gateway", "add", "so__hn", "--json"],
                                            ["mcp", "gateway", "status", "--json"],
                                            ["mcp", "gateway", "services", "--json"]])
@@ -256,16 +258,109 @@ import Testing
         #expect(runner.calls.contains(["mcp", "gateway", "set", "pd__notion", "--expose=on_demand", "--json"]))
         #expect(!model.isWriting)
 
+        // another add waits for that sync
+        await #expect(throws: WarpGateFailure.self) { try await model.add("so__x", title: "X", swe: swe) }
+
         // a failed add says why, the log path included, and reads again
         runner.set(["mcp", "gateway", "add"],
                    refusal("add so__x: the build failed (npm install, exit 1). Log: ~/.warp-gate/logs/add-so__x.log"))
+        let fresh = WarpGateModel()
         do {
-            try await model.add("so__x", swe: swe)
+            try await fresh.add("so__x", title: "X", swe: swe)
             Issue.record("the failed add was taken")
         } catch {
             #expect(error.localizedDescription.contains("~/.warp-gate/logs/add-so__x.log"))
         }
         #expect(runner.calls.last == ["mcp", "gateway", "services", "--json"])
+        #expect(!fresh.syncOwed)
+    }
+
+    /// An added service whose sync preview is cancelled, or stops on a key
+    /// with no value yet, keeps that sync on offer: "Finish the sync" runs
+    /// that one server's sync.
+    @Test func anAddedServicesSyncStaysOwedUntilItRuns() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+            (["mcp", "gateway", "add"], try reply("swe-mcp-gateway-add")),
+            (["mcp", "sync"], refusal("so__hn: no value for MCP_HN_TOKEN (swe mcp secret set)")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        try await model.add("so__hn", title: "Hacker News", swe: swe)
+        let change = WarpGateChange.syncService(service: "so__hn", title: "Hacker News")
+        await #expect(throws: SweError.self) { try await model.preview(change, swe: swe) }
+        #expect(model.owed == change)
+        // the key is saved, then the strip's "Finish the sync"
+        runner.set(["mcp", "sync"], envelope(Self.syncReport))
+        let shown = try await model.preview(.finishSync, swe: swe)
+        _ = try await model.apply(.finishSync, approved: shown, swe: swe)
+        #expect(!model.syncOwed)
+        #expect(runner.calls.last(where: { $0.starts(with: ["mcp", "sync"]) })
+                == ["mcp", "sync", "swe", "--all", "--only=so__hn", "--force", "--no-adopt",
+                    "--no-interactive", "--json"])
+    }
+
+    /// A share whose reply cannot be read may still have flipped the hub
+    /// flag: its sync is owed all the same.
+    @Test func aShareWhoseReplyCannotBeReadOwesItsSync() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+            (["mcp", "gateway", "share"], CommandResult(status: 0, stdout: Data("shared: pd__notion\n".utf8), stderr: "")),
+            (["mcp", "sync"], envelope(Self.syncReport)),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        let change = WarpGateChange.share(service: "pd__notion", title: "Notion")
+        let shown = try await model.preview(change, swe: swe)
+        await #expect(throws: (any Error).self) { try await model.apply(change, approved: shown, swe: swe) }
+        #expect(model.owed == change)
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "sync"]) && !$0.contains("--dry-run") })
+    }
+
+    /// The sheet's other writes wait for a change running elsewhere, as
+    /// the switch does: they rewrite the same hub.
+    @Test func everySheetWriteWaitsForARunningChange() async throws {
+        let held = ParkedRunner()
+        let model = WarpGateModel()
+        let swe = SweClient(runner: held)
+        let first = Task { try await model.add("so__hn", title: "Hacker News", swe: swe) }
+        await held.started()
+        #expect(model.isWriting)
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        }
+        await #expect(throws: WarpGateFailure.self) { try await model.setSecret("K", value: "v", swe: swe) }
+        await #expect(throws: WarpGateFailure.self) {
+            _ = try await model.remove("notes", from: ["swe"], swe: swe)
+        }
+        await #expect(throws: WarpGateFailure.self) { _ = try await model.tools("pd__notion", refresh: true, swe: swe) }
+        #expect(held.calls == [["mcp", "gateway", "add", "so__hn", "--json"]])
+        held.release()
+        _ = try? await first.value
+        #expect(!model.isWriting)
+    }
+
+    /// `--only` and `--assume-*` are comma separated: a name with a comma
+    /// cannot be named alone, so no change to it is previewed or made.
+    @Test func aNameWithACommaIsNeverSyncedOnItsOwn() async throws {
+        let runner = ScriptedRunner([])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        for change in [WarpGateChange.share(service: "a,b", title: "a,b"),
+                       .unshare(service: "a,b", title: "a,b"), .syncService(service: "a,b", title: "a,b")] {
+            await #expect(throws: WarpGateFailure.self) { try await model.preview(change, swe: swe) }
+            await #expect(throws: WarpGateFailure.self) { try await model.apply(change, approved: nil, swe: swe) }
+        }
+        #expect(runner.calls.isEmpty)
+    }
+
+    /// Only `id` is required of an add's document: a success reads as one.
+    @Test func anAddResultWithOnlyItsIdDecodes() throws {
+        let result = try JSONDecoder().decode(WarpGateAddResult.self, from: Data(#"{"id": "so__hn", "sync": "s"}"#.utf8))
+        #expect(result.id == "so__hn" && result.on && result.keys.isEmpty && result.dir == nil && result.sync == "s")
     }
 
     // MARK: Add custom service
@@ -287,6 +382,11 @@ import Testing
         #expect(name("pd__notion") == "A server named pd__notion already exists.")
         #expect(name("  notes  ") == nil)
         #expect(name("my.notes@2") == nil)
+
+        // a command of an empty word is no command
+        #expect(WarpGateCustomService(name: "a", commandLine: "\"\"").problems(existing: []).command
+                == "Give the command that starts it.")
+        #expect(WarpGateCustomService(name: "a", commandLine: "\"\" x").spec == nil)
 
         let quote = WarpGateCustomService(name: "a", commandLine: "node \"s.js").problems(existing: [])
         #expect(quote.command == "Unclosed quote.")
@@ -327,16 +427,25 @@ import Testing
         #expect(add.contains("--env=NOTES_TOKEN=${NOTES_TOKEN}"))
         #expect(!add.contains { $0.hasPrefix("--to=") })
         #expect(runner.calls.contains(["mcp", "gateway", "share", "notes", "--json"]))
+        // no harness has it yet: its sync is owed, and the next add waits
+        #expect(model.owed == .syncService(service: "notes", title: "notes"))
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.addCustom(WarpGateCustomService(name: "other", commandLine: "node o.js"), swe: swe)
+        }
 
+        // one that keeps state is not shared, and its sync is owed too
+        let stateful = WarpGateModel()
         let before = runner.calls.count
-        try await model.addCustom(WarpGateCustomService(name: "browser", commandLine: "npx playwright-mcp",
-                                                        stateful: true), swe: swe)
+        try await stateful.addCustom(WarpGateCustomService(name: "browser", commandLine: "npx playwright-mcp",
+                                                           stateful: true), swe: swe)
         #expect(!runner.calls.dropFirst(before).contains { $0.starts(with: ["mcp", "gateway", "share"]) })
+        #expect(stateful.owed == .syncService(service: "browser", title: "browser"))
 
         // added but not shared: says so, and the hub keeps it
         runner.set(["mcp", "gateway", "share"], refusal("looks like it keeps state per session"))
         await #expect(throws: WarpGateFailure.self) {
-            try await model.addCustom(WarpGateCustomService(name: "repl", commandLine: "node repl.js"), swe: swe)
+            try await WarpGateModel().addCustom(WarpGateCustomService(name: "repl", commandLine: "node repl.js"),
+                                                swe: swe)
         }
     }
 }
