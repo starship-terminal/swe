@@ -18,6 +18,9 @@ struct McpServersPage: View {
     @State private var type: String?
     @State private var selected: McpServer?
     @State private var adding = false
+    /// Per harness or Warp-Gate, remembered on this Mac.
+    @State private var view = McpPageView.stored()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Harnesses left out of the comparison, remembered on this Mac.
     @State private var hidden = Set(UserDefaults.standard.stringArray(forKey: Self.hiddenKey) ?? [])
 
@@ -115,42 +118,98 @@ struct McpServersPage: View {
 
     var body: some View {
         Page(title: "MCP servers",
-             subtitle: "Every server your harnesses configure, where each is missing, and where two disagree.") {
-            Button(model.checkingHealth ? "Checking…" : "Check health", systemImage: "waveform.path.ecg") {
-                Task { await model.load(swe: app.swe, for: app.swePath, health: true) }
+             subtitle: view == .warpGate
+                ? "One endpoint for every harness: the services behind it, and which harnesses are connected."
+                : "Every server your harnesses configure, where each is missing, and where two disagree.") {
+            Tabs(options: McpPageView.allCases.map { ($0, $0.title) },
+                 selection: $view, style: .segmented, onPanel: true)
+                .onChange(of: view) { view.store() }
+            if view == .perHarness {
+                Button(model.checkingHealth ? "Checking…" : "Check health", systemImage: "waveform.path.ecg") {
+                    Task { await model.load(swe: app.swe, for: app.swePath, health: true) }
+                }
+                .secondaryButton()
+                .disabled(model.checkingHealth)
+                .hoverTip("Run each server's command check and reach each URL", replacesLabel: false)
+                Button("Add server", systemImage: "plus") { adding = true }
+                    .primaryButton()
+                    .hoverTip("Add a server to the SWE hub, and optionally to harnesses")
             }
-            .secondaryButton()
-            .disabled(model.checkingHealth)
-            .hoverTip("Run each server's command check and reach each URL", replacesLabel: false)
-            Button("Add server", systemImage: "plus") { adding = true }
-                .primaryButton()
-                .hoverTip("Add a server to the SWE hub, and optionally to harnesses")
             Button("Refresh", systemImage: "arrow.clockwise") {
                 Task { await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth) }
                 Task { await app.mcpRepo.load() }
+                Task { await app.warpGate.load(swe: app.swe) }
             }
             .iconButton()
             .keyboardShortcut("r", modifiers: .command)
-            .help("Read the configs again (⌘R)")
+            .help(view == .warpGate ? "Read the gateway again (⌘R)" : "Read the configs again (⌘R)")
         } content: {
+            Group {
+                switch view {
+                case .warpGate:
+                    McpWarpGateView(model: app.warpGate,
+                                    showPerHarness: { view = .perHarness },
+                                    addCustomService: { adding = true })
+                        .transition(.opacity)
+                case .perHarness:
+                    perHarness.transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: view)
+        }
+        .task(id: app.swePath) { await model.loadIfStale(swe: app.swe, for: app.swePath) }
+        // For both views: the grid needs to know whether one entry per
+        // harness is in use. A read under a minute old is kept.
+        .task(id: app.swePath) { await app.warpGate.loadIfStale(swe: app.swe) }
+        .task(id: repoRoot) {
+            app.mcpRepo.root = repoRoot
+            await app.mcpRepo.load()
+        }
+        .cardSheet(item: $selected) { server in
+            if case .loaded(let inventory) = model.state {
+                ServerSheet(initial: server, harnesses: inventory.harnesses,
+                            model: model) {
+                    await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    // A rename, a removal or a saved key shows on the
+                    // Warp-Gate view's cards too.
+                    await app.warpGate.load(swe: app.swe)
+                }
+            }
+        }
+        .cardSheet(isPresented: $adding) {
+            McpAddServerSheet(hidden: hidden) {
+                await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                await app.warpGate.load(swe: app.swe)
+            }
+        }
+    }
+
+    /// The server by harness grid: today's page.
+    @ViewBuilder private var perHarness: some View {
+        // The page's own spacing: the grid sat straight in its stack.
+        VStack(alignment: .leading, spacing: 24) {
             switch model.state {
             case .idle, .loading:
                 McpGridSkeleton(harnesses: comparedHarnesses, label: "Reading the configs…")
             case .failed(let message):
                 ErrorCard(message: message)
                 folderOnlyRows(hubKnown: false)
-            case .loaded(let inventory) where inventory.servers.isEmpty:
+            case .loaded(let inventory) where inventory.withoutGatewayEntry.servers.isEmpty:
                 Card { VStack(alignment: .leading, spacing: 10) {
                     Label("No MCP servers in any harness config.", systemImage: "powerplug").foregroundStyle(Theme.textSecondary)
                     Button("Add server", systemImage: "plus") { adding = true }.secondaryButton()
                 } }
                 folderOnlyRows(hubKnown: true)
-            case .loaded(let inventory):
+            case .loaded(let everything):
+                // The gateway's own entry is the Warp-Gate view's to show.
+                let inventory = everything.withoutGatewayEntry
                 // With no server in any harness there is no active column,
                 // and a hub-only row would have nowhere to be switched
-                // on: compare every known harness then.
-                let listed = inventory.activeHarnesses.isEmpty
-                    ? inventory.harnesses : inventory.activeHarnesses
+                // on: compare every known harness then. Columns come from
+                // the whole list: a harness that holds only the gateway's
+                // entry is using MCP and keeps its column.
+                let listed = everything.activeHarnesses.isEmpty
+                    ? everything.harnesses : everything.activeHarnesses
                 let compared = listed.filter { !hidden.contains($0) }
                 let filtered = inventory.servers(filter, across: compared)
                     .filter { host == .all || $0.isRemote == (host == .remote) }
@@ -206,32 +265,18 @@ struct McpServersPage: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    if !inventory.idleHarnesses.isEmpty, !inventory.activeHarnesses.isEmpty {
-                        Text("No servers in \(harnessNames(inventory.idleHarnesses)), so they have no column. A sync can still copy servers there.")
+                    if !everything.idleHarnesses.isEmpty, !everything.activeHarnesses.isEmpty {
+                        Text("No servers in \(harnessNames(everything.idleHarnesses)), so they have no column. A sync can still copy servers there.")
                     }
                     Text("Letters mark different definitions of one server. Env and header values never leave swe; only their names show here.")
+                    if app.warpGate.isSingle {
+                        Text("Warp-Gate uses one entry per harness: a connected harness reaches every shared server through it, so a shared server's switch here does nothing for that harness. Connect and disconnect harnesses in the Warp-Gate view.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .font(Theme.caption).foregroundStyle(Theme.textMuted)
             }
             McpRepoSection(model: app.mcpRepo, root: repoRoot, harnesses: comparedHarnesses)
-        }
-        .task(id: app.swePath) { await model.loadIfStale(swe: app.swe, for: app.swePath) }
-        .task(id: repoRoot) {
-            app.mcpRepo.root = repoRoot
-            await app.mcpRepo.load()
-        }
-        .cardSheet(item: $selected) { server in
-            if case .loaded(let inventory) = model.state {
-                ServerSheet(initial: server, harnesses: inventory.harnesses,
-                            model: model) {
-                    await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
-                }
-            }
-        }
-        .cardSheet(isPresented: $adding) {
-            McpAddServerSheet(hidden: hidden) {
-                await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
-            }
         }
     }
 }

@@ -12,6 +12,9 @@ struct CatalogueRow: View {
     /// The `HarnessIcons` id, or nil when the bundle has no mark; the
     /// square stays so the rows still line up.
     var logo: String?
+    /// Drawn in the mark's square when there is no logo; nil leaves the
+    /// square empty, as the status and provider catalogues do.
+    var letter: String? = nil
     var name: String
     /// The second line: the page's host for a status page, the variable
     /// or vendor for a key.
@@ -23,6 +26,9 @@ struct CatalogueRow: View {
     /// variable; the status catalogue leaves it false so a tracked page
     /// can't be added twice.
     var reusable = false
+    /// Why the entry has no action, in place of the pill ("Set up by
+    /// hand"): the row is then not a button.
+    var note: String? = nil
     var actionTitle = "Add"
     /// Awaited, so the row knows when the add is over.
     var action: () async -> Void
@@ -34,12 +40,18 @@ struct CatalogueRow: View {
     @FocusState private var focused: Bool
 
     private var isDone: Bool { done != nil || added }
-    private var isActionable: Bool { !isDone || reusable }
+    private var isActionable: Bool { note == nil && (!isDone || reusable) }
 
     var body: some View {
         HStack(spacing: 10) {
             Group {
-                if let logo { HarnessIcon(harness: logo, size: 16) } else { Color.clear }
+                if let logo {
+                    HarnessIcon(harness: logo, size: 16)
+                } else if let letter {
+                    Text(letter).font(Theme.font(size: 12, weight: .semibold)).foregroundStyle(Theme.textMuted)
+                } else {
+                    Color.clear
+                }
             }
             .frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 1) {
@@ -52,6 +64,9 @@ struct CatalogueRow: View {
             if isDone {
                 Label(done ?? "Added", systemImage: "checkmark")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    .accessibilityHidden(true)
+            } else if let note {
+                Text(note).font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
                     .accessibilityHidden(true)
             } else {
                 // The secondary-button look; the row itself is the button.
@@ -82,7 +97,8 @@ struct CatalogueRow: View {
         .onKeyPress(.return) { activate() }
         .onKeyPress(.space) { activate() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isDone ? "\(name), \(done ?? "Added")" : "\(actionTitle) \(name)")
+        .accessibilityLabel(isDone ? "\(name), \(done ?? "Added")"
+                            : note.map { "\(name), \($0)" } ?? "\(actionTitle) \(name)")
         .accessibilityAddTraits(isActionable ? .isButton : [])
         .accessibilityAction(.default) { _ = activate() }
         // Both lines clamp to one line of width; the tip keeps the full

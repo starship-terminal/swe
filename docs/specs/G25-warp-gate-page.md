@@ -394,6 +394,69 @@ checkbox "Keeps state per session, so don't share it". **Add** writes
 the hub entry through `swe mcp add` and, unless the checkbox is ticked,
 shares it.
 
+### As built on the Mac (G28)
+
+- **Hub services that are off go first in the Catalogue.** The spec's
+  regions had no place for a service that is in the hub and off. It is
+  listed in the Catalogue ahead of the entries not added yet, as the
+  same row, reading "In the hub" and its category. Its sheet (G29)
+  holds the On switch, so the row opens the sheet.
+- **A hub server reached at a URL stays per harness** with the reason
+  "Reached at a URL", whatever warp-gate says about it. warp-gate can
+  serve one since its G9, but `swe mcp gateway share` and the sync
+  cannot write one yet.
+- **Reasons** read: "Keeps state per session" (`stateful`), "Reached at
+  a URL" (`url`), "Needs a sign-in" (`oauth`), "Uses the older SSE
+  transport" (`sse`), "Its hub entry cannot be served" (`invalid`),
+  "Set up by hand" (`manual`). A reason warp-gate adds later shows as
+  its own word.
+- **The preview comes before the change** (G32). The strip's switch and
+  "Use one entry per harness" open a sheet that reads the dry run with
+  the matching `--assume-*` flag. Its confirm button stays off until
+  the preview is read, and a preview that cannot be read changes
+  nothing. On confirm the app runs the gateway command and then the
+  full sync that command names.
+- **With the gateway off, the mode is only a setting.** "Use one entry
+  per harness" then sets it at once, with no preview: no sync follows,
+  so none is shown or promised. The sheet says harness files change
+  when Warp-Gate is turned on, after that switch's own preview.
+- **The preview and the sync after it skip adoption** (`--no-adopt`).
+  The preview shows harness files only, so confirm changes nothing
+  else: a harness's own servers are pulled into the hub by the next
+  ordinary sync, as before.
+- **One write at a time.** `WarpGateModel` refuses a second change or
+  connect while one runs, whichever sheet asks, and the change sheet
+  stays up until its change and sync are over.
+- **Confirm reads the preview again.** The model refuses a change that
+  syncs without the preview the user confirmed, and dry-runs it again
+  first: if any harness file's plan changed since, nothing is changed
+  and the sheet shows the new preview to confirm instead. While a sync
+  is owed, every change needs its preview, the mode switch with the
+  gateway off included.
+- **A disconnect names what it left out.** A shared server whose key
+  has no value gets no copy in the disconnected harness; the Connect
+  sheet says which and which key (`targets[].missing`).
+- **A sync that did not finish is owed.** When a change went through
+  and the sync after it failed, the strip says so and offers "Finish
+  the sync", and the next change runs the full sync even if swe names
+  none (a second "Turn off" finds the gateway already off).
+- **The strip's count** reads "2 connected" in `single` mode with the
+  gateway on, and "2 would connect" before that.
+- **The install command** shown when warp-gate is missing is
+  `pipx install git+https://github.com/starship-terminal/warp-gate`
+  (`WarpGate.installCommand`), the same string the web app shows.
+- **The Per harness view** hides the gateway's own `warp-gate` row
+  (`in_hub: false`, at a loopback `/mcp` address) and, in `single`
+  mode, says under the grid that a shared server's switch does nothing
+  for a connected harness. A harness's own server by that name stays
+  in the grid, and a harness that holds only the entry keeps its
+  column.
+- **"Add custom service" opens the page's Add server sheet** until the
+  sheet of its own lands with G29. Cards do not open and every
+  catalogue entry reads "Set up by hand" until then.
+- **A service list that cannot be read** (a warp-gate too old for
+  `services`) shows swe's message with Retry above the last list read.
+
 ### Rules for both clients
 
 - Animate what changes: the view switch, cards appearing, the sheet, the
@@ -424,7 +487,7 @@ shares it.
 | G25 | This spec and the milestones | | standard |
 | G26 | Gateway settings and `swe mcp gateway` commands | warp-gate G5 and G7 | standard |
 | G27 | Single-entry sync | G26, warp-gate G3 | hard: it rewrites every harness config |
-| G28 | Mac app: Warp-Gate view and connect sheet | G26, G27 | standard |
+| G28 | Mac app: Warp-Gate view and connect sheet | G26, G27, G32 | standard |
 | G29 | Mac app: service sheet and add sheet | G28 | standard |
 | G30 | Web app: Warp-Gate view | G26, G27 | standard |
 | G32 | Sync preview of a gateway change (`--assume-*`) | G27 | hard: it is in the sync path |
