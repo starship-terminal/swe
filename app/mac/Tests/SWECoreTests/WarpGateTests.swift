@@ -321,6 +321,24 @@ import Testing
                 == ["Dev", "Productivity", "Research", "Social", "Search", "Other"])
     }
 
+    /// warp-gate can serve a server reached at a URL, but swe cannot share
+    /// or sync one yet: off, it stays per harness and says why. One that
+    /// is on already (shared with warp-gate's own CLI) is still on.
+    @Test func aServerReachedAtAURLStaysPerHarnessUntilSweCanShareIt() {
+        let list = WarpGateServices(services: [
+            WarpGateService(id: "web", on: false, gateable: true, state: "off"),
+            WarpGateService(id: "docs", on: true, gateable: true, state: "running"),
+            WarpGateService(id: "notes", on: false, gateable: true, state: "off"),
+        ])
+        let board = WarpGateBoard.make(list, reachedAtURL: ["web", "docs"])
+        #expect(board.on.map(\.id) == ["docs"])
+        #expect(board.available.map(\.id) == ["notes"])
+        #expect(board.perHarness.map(\.id) == ["web"])
+        #expect(WarpGate.reason(board.perHarness[0].whyNot) == "Reached at a URL")
+        #expect(board.shown == 3 && board.total == 3)
+        #expect(WarpGateBoard.make(list).available.map(\.id) == ["notes", "web"])
+    }
+
     // MARK: Connect harnesses
 
     @Test func aConnectRowFollowsTheModeTheSwitchAndTheFile() {

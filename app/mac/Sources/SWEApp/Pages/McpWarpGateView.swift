@@ -39,11 +39,18 @@ struct McpWarpGateView: View {
     @State private var connecting = false
     @State private var change: WarpGateChange?
 
+    /// The hub's servers reached at a URL, from the grid's own read: swe
+    /// cannot share one yet, so they stay under "Not through the gate".
+    private var reachedAtURL: Set<String> {
+        guard case .loaded(let inventory) = app.mcp.state else { return [] }
+        return Set(inventory.servers.filter { $0.inHub && McpEditPlan.hubIsRemote($0) }.map(\.name))
+    }
+
     var body: some View {
         WarpGateBoardView(
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
-            query: $query, category: $category,
+            reachedAtURL: reachedAtURL, query: $query, category: $category,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
                 retry: { Task { await model.load(swe: app.swe) } },
@@ -81,6 +88,8 @@ struct WarpGateBoardView: View {
     var services: WarpGateServices?
     var loading: Bool
     var servicesError: String?
+    /// Hub servers reached at a URL: see `WarpGateBoard.make`.
+    var reachedAtURL: Set<String> = []
     @Binding var query: String
     @Binding var category: WarpGateCategory?
     var actions: Actions
@@ -93,7 +102,7 @@ struct WarpGateBoardView: View {
     private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration) }
 
     private var board: WarpGateBoard? {
-        services.map { WarpGateBoard.make($0, category: category, query: query) }
+        services.map { WarpGateBoard.make($0, category: category, query: query, reachedAtURL: reachedAtURL) }
     }
 
     private var filtering: Bool {

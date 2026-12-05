@@ -187,6 +187,14 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                   dir: try c.decodeIfPresent(String.self, forKey: .dir))
     }
 
+    /// The same service, kept out of the gate for `reason`.
+    func stayingPerHarness(because reason: String) -> WarpGateService {
+        WarpGateService(id: id, title: title, description: description, category: category, source: source,
+                        on: on, gateable: false, whyNot: reason, state: state, error: error, tools: tools,
+                        toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
+                        calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir)
+    }
+
     public var isBuiltIn: Bool { source == "builtin" }
     /// The key names with no value stored.
     public var missingKeys: [String] { keys.filter { !$0.saved }.map(\.name) }
@@ -467,8 +475,12 @@ public struct WarpGateBoard: Equatable, Sendable {
     /// The Catalogue section's card count.
     public var catalogueCount: Int { available.count + catalogue.count }
 
+    /// - Parameter reachedAtURL: ids of hub servers reached at a URL.
+    ///   warp-gate can serve one, but `swe mcp gateway share` and the
+    ///   sync cannot write one yet, so while it is off it stays per
+    ///   harness with that reason, whatever warp-gate says about it.
     public static func make(_ services: WarpGateServices, category: WarpGateCategory? = nil,
-                            query: String = "") -> WarpGateBoard {
+                            query: String = "", reachedAtURL: Set<String> = []) -> WarpGateBoard {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func matches(_ fields: [String], _ raw: String) -> Bool {
             if let category, WarpGateCategory.of(raw) != category { return false }
@@ -485,7 +497,9 @@ public struct WarpGateBoard: Equatable, Sendable {
         // A service already on is listed as on whatever warp-gate now
         // says about gating it: it is running through the gate.
         let on = shown.filter(\.on)
-        let off = shown.filter { !$0.on }
+        let off = shown.filter { !$0.on }.map {
+            reachedAtURL.contains($0.id) ? $0.stayingPerHarness(because: "url") : $0
+        }
         let catalogue = services.catalogue.filter { matches([$0.title, $0.id], $0.category) }
         return WarpGateBoard(on: byTitle(on, \.title, \.id),
                              available: byTitle(off.filter(\.gateable), \.title, \.id),
