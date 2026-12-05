@@ -2161,10 +2161,13 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             converted = convert_server_for_target(server, source, target)
             if name in target_servers:
                 if force or name in overwrite or name in stale_urls:
-                    target_servers[name] = _merge_format_keys(
-                        target_servers[name], converted
-                    )
-                    updated.append(name)
+                    merged = _merge_format_keys(target_servers[name], converted)
+                    # A forced write of the definition the harness holds
+                    # already changes nothing, so it is not an update:
+                    # a preview has to tell a rewrite from a no-op.
+                    if merged != target_servers[name]:
+                        updated.append(name)
+                    target_servers[name] = merged
                 else:
                     skipped.append(name)
                     continue
