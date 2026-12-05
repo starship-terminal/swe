@@ -210,6 +210,10 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
             # settings: never a server to pull into the hub.
             continue
         tools = tuple(sorted(meta["tools"]))
+        if name not in source and gateway.is_gateway_entry(name, meta["server"]):
+            # A /mcp/<name> URL left behind: it points at the gateway and
+            # may carry its access token. Never a server to pull in.
+            continue
         if name not in source:
             status = "new"
         elif not gateway.matches_hub(name, source[name], meta["server"], settings):

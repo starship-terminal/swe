@@ -39,6 +39,7 @@ any other ``type``.
 from __future__ import annotations
 
 import os
+import stat
 import string
 from pathlib import Path
 
@@ -118,11 +119,22 @@ def read_token(path: Path | None = None) -> str | None:
     more. The value is a secret: never print it or put it in a message."""
     path = path or token_path()
     try:
-        if path.stat().st_size > _TOKEN_FILE_MAX:
+        # Non-blocking, so a FIFO at the path cannot hang the run; only a
+        # regular file counts, read at most one byte past the limit.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        text = path.read_bytes().decode("ascii")
+        raw = os.read(fd, _TOKEN_FILE_MAX + 1)
+        if len(raw) > _TOKEN_FILE_MAX:
+            return None
+        text = raw.decode("ascii")
     except (OSError, UnicodeDecodeError):
         return None
+    finally:
+        os.close(fd)
     token = text.strip()
     if len(token) < _TOKEN_MIN or any(ch not in _TOKEN_CHARS for ch in token):
         return None
@@ -148,6 +160,23 @@ def with_token(canonical: dict, token: str | None) -> dict:
         out["headers"] = headers
     else:
         out.pop("headers", None)
+    return out
+
+
+def strip_token(canonical: dict) -> dict:
+    """``canonical`` without an ``Authorization`` header. For a copy of a
+    gateway entry that is kept somewhere else (a switched-off server's
+    stash, an adoption): the token belongs in harness files only, and
+    sync writes it again."""
+    out = dict(canonical)
+    for key in ("headers", "http_headers"):
+        value = out.get(key)
+        if isinstance(value, dict):
+            kept = {k: v for k, v in value.items() if k.lower() != AUTH_HEADER.lower()}
+            if kept:
+                out[key] = kept
+            else:
+                out.pop(key)
     return out
 
 

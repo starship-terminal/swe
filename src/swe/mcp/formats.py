@@ -19,6 +19,11 @@ class McpFormatHandler:
     def parse(self, raw: dict) -> dict:
         raise NotImplementedError
 
+    def sent_headers(self, raw: dict) -> dict | None:
+        """The headers the harness really sends for this entry. The
+        canonical ``headers`` for most formats; see Codex's."""
+        return self.parse(raw).get("headers") if isinstance(raw, dict) else None
+
     def emit(self, canonical: dict) -> dict:
         raise NotImplementedError
 
@@ -276,6 +281,12 @@ class CodexMcpFormatHandler(StandardMcpFormatHandler):
         if headers and out.get("url"):
             out["http_headers"] = headers
         return out
+
+    def sent_headers(self, raw: dict) -> dict | None:
+        # A ``headers`` table is read for the definition, but Codex never
+        # sends it: only ``http_headers`` counts as sent.
+        value = raw.get("http_headers") if isinstance(raw, dict) else None
+        return dict(value) if isinstance(value, dict) else None
 
 
 _FORMAT_MCP_HANDLERS = {

@@ -58,6 +58,19 @@ class TokenHelpersTest(unittest.TestCase):
                 self.assertIsNone(gateway.read_token(self.token_file(body)))
         self.assertIsNone(gateway.read_token(self.dir / "absent"))
 
+    def test_a_file_that_is_not_regular_reads_as_none_without_waiting(self):
+        fifo = self.dir / "fifo"
+        os.mkfifo(fifo)
+        self.assertIsNone(gateway.read_token(fifo))
+        (self.dir / "folder").mkdir()
+        self.assertIsNone(gateway.read_token(self.dir / "folder"))
+
+    def test_a_copy_kept_elsewhere_loses_only_the_token(self):
+        entry = {"url": GATE["url"], "headers": {"X-Trace": "1", **HEADER}}
+        self.assertEqual(gateway.strip_token(entry), {"url": GATE["url"], "headers": {"X-Trace": "1"}})
+        self.assertEqual(gateway.strip_token({"url": GATE["url"], "http_headers": HEADER}),
+                         {"url": GATE["url"]})
+
     def test_the_file_is_found_from_warp_gates_home_else_the_users(self):
         with patch.dict(os.environ, {"WARP_GATE_HOME": str(self.dir / "state")}):
             self.assertEqual(gateway.token_path(), self.dir / "state" / "token")
@@ -215,6 +228,69 @@ class TokenSyncTest(SingleModeCase):
         self.assertEqual(report["targets"][0]["gateway_header"], "unsupported")
         self.assertIn("cannot hold the access token's header", out.getvalue())
         self.assertNotIn(TOKEN, out.getvalue())
+
+    def test_switching_a_server_off_keeps_the_token_out_of_the_hub(self):
+        # A gateway entry in every format, then a header secret of the
+        # user's own on a URL server synced to Codex as http_headers.
+        self.edit_hub(lambda d: d["mcpServers"].__setitem__("gh", {
+            "url": "https://gh.example.com/mcp",
+            "headers": {"Authorization": "Bearer ${GH_TOKEN}"}}))
+        secrets = self.home / ".swe" / "secrets" / "mcp" / ".api_keys"
+        secrets.write_text(secrets.read_text() + "export GH_TOKEN='gho_" + "c" * 36 + "'\n")
+        self.sync()
+        self.assertIn("gho_", json.dumps(self.raw("codex")["gh"]))
+        for harness in HARNESSES:
+            result = self.run_mcp("disable", "api", f"--for={harness}")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assert_quiet(result)
+        result = self.run_mcp("disable", "gh", "--for=codex")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        hub = self.hub.read_text()
+        self.assertNotIn(TOKEN, hub)
+        self.assertNotIn("gho_", hub)
+        # Switched on again, each harness gets the current token back.
+        for harness in HARNESSES:
+            self.assertEqual(self.run_mcp("enable", "api", f"--for={harness}").returncode, 0)
+            self.assertEqual(gateway.token_of(canonical(harness, self.raw(harness)["api"])), TOKEN,
+                             harness)
+
+    def test_an_entry_left_behind_is_neither_adopted_nor_counted(self):
+        self.sync("cursor")
+        servers = self.raw("cursor")
+        servers["gone"] = {"url": f"{GATE['url']}/gone", "headers": {"Authorization": "Bearer x" * 2}}
+        self.write("cursor", servers)
+        row = self.sync_json("cursor")["cursor"]
+        self.assertEqual(row["gateway_header"], "written")
+        self.assertNotIn("gone", self.hub_data()["mcpServers"])
+        result = self.run_mcp("discover", "--json")
+        self.assertNotIn('"gone"', result.stdout)
+        store = (self.home / ".swe" / "secrets" / "mcp" / ".api_keys").read_text()
+        self.assertNotIn("Bearer", store)
+
+    def test_an_entry_at_another_port_is_not_rewritten_without_force(self):
+        own = {"url": "http://127.0.0.1:9999/mcp/api", "headers": {"X-Mine": "1"}}
+        self.write("cursor", {"api": own})
+        row = self.sync_json("cursor")["cursor"]
+        self.assertIn("api", row["skipped"])
+        self.assertEqual(self.raw("cursor")["api"], own)
+
+    def test_a_codex_headers_table_is_not_taken_as_sent(self):
+        self.sync("codex")
+        path = self.path_of("codex")
+        text = path.read_text().replace("[mcp_servers.api.http_headers]", "[mcp_servers.api.headers]")
+        path.write_text(text)
+        row = self.sync_json("codex")["codex"]
+        self.assertEqual(row["gateway_header"], "written")
+        self.assertIn("api", row["updated"])
+        self.assertEqual(self.raw("codex")["api"].get("http_headers"), HEADER)
+        self.assertNotIn("headers", self.raw("codex")["api"])
+
+    def test_a_single_entry_rewritten_for_the_token_is_written_as_sync_writes_it(self):
+        self.set_mode("single")
+        self.write("droid", {"warp-gate": {**GATE, "type": "sse", "headers": {"X-Trace": "1"}}})
+        self.sync("droid")
+        self.assertEqual(self.raw("droid")["warp-gate"],
+                         {**GATE, "type": "http", "headers": {"X-Trace": "1", **HEADER}})
 
     def test_warp_gate_home_names_the_token_file(self):
         state = self.home / "gate-state"

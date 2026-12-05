@@ -316,13 +316,21 @@ A hub sync with the gateway on and the token on:
   not read a `headers` table. Any other header the harness holds on
   swe's own entry stays.
 - rewrites an entry whose header is missing or holds another token (the
-  token turned on, or rotated) without `--force`: the entry is swe's
-  own.
+  token turned on, or rotated) without `--force`, when it sits at the
+  gateway's own URL: the entry is swe's own. One at another loopback
+  port stays a conflict. For Codex only `http_headers` counts as sent.
 - reports `gateway_header` per harness: `written` when every gateway
   entry it holds sends the token, `stale` when one the run did not
   rewrite (a narrowed run) still sends another or none, `unsupported`
   when its config has no place for a header, and null with the token
   off or no gateway entry. `stale` and `unsupported` each print a line.
+
+The token stays in harness files. Switching off a server reached
+through the gateway (`swe mcp disable`) keeps no copy of its entry:
+enable syncs it from the hub again. A `/mcp/<name>` entry left behind
+is never adopted into the hub or offered by `discover`, and is not
+counted in `gateway_header`. A token file that is not a regular file
+(a FIFO, a folder) reads as no token, without waiting.
 
 With the token off, sync leaves a header the harness holds where it is:
 it cannot tell a header it wrote from one the user added. Account homes
