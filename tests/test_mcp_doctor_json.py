@@ -891,7 +891,8 @@ class McpSyncJsonTest(unittest.TestCase):
                                             "updated": [], "skipped": [], "pruned": [],
                                             "unsupported": [], "via_gateway": [],
                                             "gateway_entry": None, "gateway_services": [],
-                                            "gateway_removed": [], "disabled": []}])
+                                            "gateway_removed": [], "gateway_header": None,
+                                            "disabled": []}])
         self.assertIn("github", self.cursor())
 
     def test_never_prints_a_secret_value(self):
