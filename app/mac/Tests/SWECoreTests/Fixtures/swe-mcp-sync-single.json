@@ -13,10 +13,7 @@
       {
         "name": "claude",
         "added": [],
-        "updated": [
-          "dv__playwright",
-          "remote"
-        ],
+        "updated": [],
         "skipped": [],
         "pruned": [],
         "unsupported": [],
@@ -35,11 +32,7 @@
       {
         "name": "claude-desktop",
         "added": [],
-        "updated": [
-          "api",
-          "dv__playwright",
-          "notes"
-        ],
+        "updated": [],
         "skipped": [],
         "pruned": [],
         "unsupported": [
@@ -56,9 +49,7 @@
         "added": [],
         "updated": [
           "api",
-          "dv__playwright",
-          "notes",
-          "remote"
+          "notes"
         ],
         "skipped": [],
         "pruned": [],
