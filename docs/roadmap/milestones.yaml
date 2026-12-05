@@ -450,3 +450,17 @@
     - "50 runs of the outbox and store tests under load"
   tier: implement-hard
   est_runtime: 180m
+
+- id: G32
+  title: "mcp sync: preview a gateway change before it is made"
+  status: done
+  depends_on: [G27]
+  owns:
+    - "src/swe/mcp/cli.py"
+    - "tests/test_mcp_gateway_single.py"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_single"
+    - "a dry run with --assume-* says what a plain dry run says after the change, on all 13,824 combinations"
+  tier: implement-hard
+  est_runtime: 45m
