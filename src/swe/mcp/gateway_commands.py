@@ -589,9 +589,11 @@ def _connect(args: list[str], connect: bool) -> int:
                 if any(row.get("gateway_entry") == "conflict" for row in report["targets"]):
                     error = (f"it has its own server named {gw.GATE_NAME}, which stays: "
                              f"rename it (swe mcp rename {gw.GATE_NAME} <new>), then connect again")
-                else:
+                elif gw.GATE_NAME in mcp_cli.get_hub_servers():
                     error = (f"the hub has its own server named {gw.GATE_NAME}: rename it "
                              f"(swe mcp rename {gw.GATE_NAME} <new>), then connect again")
+                else:
+                    error = f"the sync wrote no {gw.GATE_NAME} entry into its config"
                 failed.append({"harness": harness, "error": error})
                 print(c("red", f"{harness}: not connected: {error}"), file=sys.stderr)
             else:

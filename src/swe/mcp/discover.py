@@ -172,12 +172,18 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
     unreadable = _unreadable_tools(mcp_tools)
 
     by_name: dict[str, dict] = {}
+    # Whether any harness holds the gateway's one entry. ``by_name`` keeps
+    # one definition per name, and another harness's own server under the
+    # name must not hide the entry.
+    gate_held = False
     for tool in sorted(mcp_tools):
         # Harness configs hold real values. Swap them back to ${NAME} so
         # discover cannot quietly undo the indirection.
         for name, server in redact_secrets(
             get_tool_servers_canonical(tool)
         ).items():
+            if name == gateway.GATE_NAME and gateway.is_single_entry(server):
+                gate_held = True
             entry = by_name.setdefault(
                 name,
                 {"tools": set(), "server": server, "source_tool": tool},
@@ -186,6 +192,8 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
 
     for name, meta in sorted(_scanned_servers(mcp_tools).items()):
         server = redact_secrets({name: meta["server"]})[name]
+        if name == gateway.GATE_NAME and gateway.is_single_entry(server):
+            gate_held = True
         entry = by_name.setdefault(
             name,
             {"tools": set(), "server": server, "source_tool": meta["tool"]},
@@ -238,10 +246,8 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # Nor is a shared server orphaned while a harness reaches it
         # through the gateway's one entry: in single mode that entry is
         # the only trace of it in any harness file.
-        gate = by_name.get(gateway.GATE_NAME)
         behind_gate = set()
-        if (settings["enabled"] and settings["mode"] == "single" and gate
-                and gateway.is_single_entry(gate["server"])):
+        if settings["enabled"] and settings["mode"] == "single" and gate_held:
             behind_gate = {n for n, server in source.items()
                            if gateway.runs_on_gateway(server, settings)}
         for name in sorted(set(source) - set(by_name) - held_off - behind_gate):

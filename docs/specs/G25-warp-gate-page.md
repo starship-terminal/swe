@@ -153,7 +153,13 @@ As built in G27 (2026-12-05). The rules above left these open:
   list gets no `warp-gate` entry and, for each shared server, the
   server's own definition, as a harness that takes local servers only
   does. The other reading, no shared server at all, would take servers
-  away from a harness without saying so.
+  away from a harness without saying so. A `/mcp/<name>` URL swe wrote
+  there earlier is replaced by the copy without `--force`: left, the
+  harness would still use the gateway it was taken off.
+- **A hub with no server still settles the entry.** A sync from an
+  empty hub used to stop at once. It now goes on when there is an entry
+  to add, move or remove, so a connect or disconnect after the last
+  server went does what it says.
 - **What sync removes without `--force`.** Only what swe wrote for a
   server the harness now reaches through the entry: its `/mcp/<name>`
   URL, or the hub's own definition unchanged (written before the
@@ -166,8 +172,10 @@ As built in G27 (2026-12-05). The rules above left these open:
   holds its own server named `warp-gate` keeps it, is reported, and has
   its shared servers written as `/mcp/<name>` URLs, so it still reaches
   them. A hub server by that name stops the entry for the whole run and
-  syncs as the server it is; the run says to rename it. A hub server by
-  that name with the gateway's own definition is taken as the entry.
+  syncs as the server it is; the run says to rename it, and an entry
+  swe wrote under the name earlier is removed, so the hub's server
+  takes the name and no server is reached twice. A hub server by that
+  name with the gateway's own definition is taken as the entry.
 - **The name is selectable.** `--only` and `--except` match `warp-gate`
   like a server name. A run that leaves it out leaves the entry as it
   is, and writes no `/mcp/<name>` URL beside an entry already in place.

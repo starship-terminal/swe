@@ -1739,12 +1739,12 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         return 1
 
     source_servers = servers_for_source(source)
-    if not source_servers:
-        if is_hub(source):
-            print(f"{MCP_SOURCE_FILE} has no servers. Run `swe mcp discover --apply` first.")
-        else:
-            print(f"{source} has no MCP servers.")
+    if not source_servers and not is_hub(source):
+        print(f"{source} has no MCP servers.")
         return _finish(0)
+    # A hub with no server can still have the gateway's entry to settle
+    # (a disconnect after the last server went), so it reads on.
+    hub_empty = not source_servers
 
     disabled = disabled_map()
 
@@ -1815,10 +1815,17 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     gate_plans = {target: _gate_plan(target, held_servers[target], gateway, disabled,
                                      gate_selected) for target in targets}
     if hub_gate_conflict:
-        # The name is the hub server's in this run: nothing is reached
-        # through it, whatever a harness holds under it.
-        gate_plans = {target: {"action": None, "in_place": False, "wanted": False,
-                               "entry": None} for target in targets}
+        # The name is the hub server's in this run, and nothing is reached
+        # through it. An entry swe wrote under it earlier goes: the hub's
+        # server takes the name, and left in place it would be a second
+        # road beside the per-server entries this run falls back to.
+        gate_plans = {target: {"action": "removed" if plan["in_place"] else None,
+                               "in_place": False, "wanted": False, "entry": None}
+                      for target, plan in gate_plans.items()}
+    if hub_empty and not any(plan["action"] in ("added", "updated", "removed")
+                             for plan in gate_plans.values()):
+        print(f"{MCP_SOURCE_FILE} has no servers. Run `swe mcp discover --apply` first.")
+        return _finish(0)
 
     def _through_gate(target: str, name: str) -> bool:
         """Whether ``target`` reaches hub server ``name`` through the one
@@ -1947,6 +1954,16 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                         else [s for s in target_selected if s in gate_services])
             if gate["in_place"] and gate["wanted"] and _own(n)
         }
+        # A harness switched off the gateway runs its own copy of each
+        # shared server. A /mcp/<name> URL still sitting there is swe's
+        # too, so the copy replaces it without a --force; left, the
+        # harness would still use the gateway it was taken off.
+        gate_off = single_mode and gate_name in disabled.get(target, [])
+        stale_urls = {
+            n for n in target_selected
+            if gate_off and n in gate_services and isinstance(target_servers.get(n), dict)
+            and gateway_defaults.is_gateway_entry(n, target_handler.parse(target_servers[n]))
+        }
         if target_cfg.get("unverified") and not target_cfg["path"].exists():
             print(
                 f"\n  {c('yellow', 'Note')}: {c('cyan', target)} has no verified MCP "
@@ -1955,7 +1972,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             )
 
         conflicts = [s for s in target_selected
-                     if s in target_servers and s not in own_urls]
+                     if s in target_servers and s not in own_urls and s not in stale_urls]
         overwrite = set()
 
         if conflicts:
@@ -2013,7 +2030,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 else:
                     skipped.append(name)
                 continue
-            if on_gateway and single_mode and gate_name in disabled.get(target, []):
+            if on_gateway and gate_off:
                 # A harness switched off the gateway runs its own copy.
                 on_gateway = False
             if on_gateway:
@@ -2023,7 +2040,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 continue
             converted = convert_server_for_target(server, source, target)
             if name in target_servers:
-                if force or name in overwrite:
+                if force or name in overwrite or name in stale_urls:
                     target_servers[name] = _merge_format_keys(
                         target_servers[name], converted
                     )

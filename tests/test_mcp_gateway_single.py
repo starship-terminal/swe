@@ -344,6 +344,41 @@ class SingleModeSyncTest(SingleModeCase):
         findings = {f["name"]: f["status"] for f in json.loads(result.stdout)["data"]["findings"]}
         self.assertEqual(findings.get("api"), "orphaned")
 
+    def test_another_harness_own_server_of_that_name_does_not_hide_the_entry(self):
+        # claude sorts first and holds its own server under the name;
+        # cursor holds the gateway's entry. The shared servers are held.
+        self.set_mode("single")
+        (self.home / DESKTOP).unlink()
+        self.write("claude", {"warp-gate": {"command": "node", "args": ["/srv/my-gate.js"]}})
+        self.sync("cursor", "--only=warp-gate")
+        self.assertEqual(self.servers("cursor"), {"warp-gate": GATE})
+        result = self.run_mcp("discover", "--json")
+        findings = {f["name"]: f["status"] for f in json.loads(result.stdout)["data"]["findings"]}
+        self.assertNotIn("api", findings)
+        self.run_mcp("discover", "--apply", "--prune")
+        self.assertIn("api", self.hub_data()["mcpServers"])
+        self.assertIn("notes", self.hub_data()["mcpServers"])
+
+    def test_a_hub_with_no_server_still_settles_the_entry(self):
+        self.set_mode("single")
+        self.sync("cursor")
+        self.edit_hub(lambda d: d.__setitem__("mcpServers", {}))
+        # Nothing to do: the old words, and no file touched.
+        self.write("droid", {})
+        self.edit_hub(lambda d: d["gateway"].__setitem__("mode", "per_server"))
+        result = self.sync("droid")
+        self.assertIn("has no servers. Run `swe mcp discover --apply` first.", result.stdout)
+        # An entry to take out is still taken out.
+        report = self.sync_json("cursor")
+        self.assertEqual(report["cursor"]["gateway_entry"], "removed")
+        self.assertNotIn("warp-gate", self.servers("cursor"))
+        # And one to write is written: the gateway serves nothing yet.
+        self.set_mode("single")
+        report = self.sync_json("cursor")
+        self.assertEqual((report["cursor"]["gateway_entry"], report["cursor"]["gateway_services"]),
+                         ("added", []))
+        self.assertEqual(self.servers("cursor")["warp-gate"], GATE)
+
     def test_enabling_a_shared_server_for_a_connected_harness_only_clears_the_mark(self):
         self.sync("cursor")
         result = self.run_mcp("disable", "api", "--for=cursor")
@@ -467,6 +502,21 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertIsNone(report["cursor"]["gateway_entry"])
         self.assertEqual(report["cursor"]["via_gateway"], ["api", "notes"])
         self.assertEqual(self.hub_data()["mcpServers"]["warp-gate"], own)
+
+    def test_a_hub_server_of_that_name_takes_the_name_from_an_entry_swe_wrote(self):
+        self.set_mode("single")
+        self.sync("cursor")
+        self.assert_single("cursor")
+        own = {"command": "node", "args": ["/srv/my-gate.js"]}
+        self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", own))
+        # A plain sync: the gateway's entry goes, so the per-server
+        # entries it falls back to are the only road to each server.
+        report = self.sync_json("cursor")
+        self.assertEqual(report["cursor"]["gateway_entry"], "removed")
+        self.assertEqual(sorted(report["cursor"]["added"]), ["api", "notes", "warp-gate"])
+        got = self.servers("cursor")
+        self.assertEqual(got["warp-gate"], own)
+        self.assert_an_entry_each("cursor")
 
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
@@ -729,6 +779,34 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(got["mine"]["args"], ["/srv/mine.js"])
         # connect syncs, but it is no full sync: nothing is adopted.
         self.assertNotIn("mine", self.hub_data()["mcpServers"])
+
+    def test_disconnect_before_any_single_sync_swaps_the_per_server_urls_for_copies(self):
+        self.sync("cursor")
+        self.assert_per_server("cursor")
+        raw = self.raw("cursor")
+        raw["notes"] = {"command": "node", "args": ["/srv/notes-mine.js"]}
+        self.write("cursor", raw)
+        self.set_mode("single")
+        data = self.connect("disconnect", "cursor")
+        self.assertEqual(data["synced"], ["cursor"])
+        self.assertEqual((data["targets"][0]["updated"], data["targets"][0]["skipped"],
+                          data["targets"][0]["gateway_entry"]), (["api"], ["notes"], "off"))
+        got = self.servers("cursor")
+        # swe's own URL became the harness's copy; the one it changed stays.
+        self.assertEqual(got["api"], {"command": "node", "args": ["/srv/api.js"],
+                                      "env": {"TOKEN": "tok"}})
+        self.assertEqual(got["notes"]["args"], ["/srv/notes-mine.js"])
+        self.assertNotIn("warp-gate", got)
+
+    def test_connect_and_disconnect_with_no_server_in_the_hub(self):
+        self.set_mode("single")
+        self.edit_hub(lambda d: d.__setitem__("mcpServers", {}))
+        data = self.connect("connect", "cursor")
+        self.assertEqual((data["synced"], data["failed"]), (["cursor"], []))
+        self.assertEqual(self.servers("cursor"), {"warp-gate": GATE})
+        data = self.connect("disconnect", "cursor")
+        self.assertEqual((data["synced"], data["harnesses"][0]["connected"]), (["cursor"], False))
+        self.assertEqual(self.servers("cursor"), {})
 
     def test_connect_keeps_a_definition_the_harness_changed_and_says_so(self):
         self.set_mode("single")
