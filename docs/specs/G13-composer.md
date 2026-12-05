@@ -403,7 +403,7 @@ Claude's steer cuts the reply and kills a running tool call, an open approval is
 lets a running command finish, and an open approval holds the steer back. opencode's cuts nothing: the steer lands
 when the current step ends, whether that is the reply or a command. ACP has no steer (G16 gap 6; G7). `Caps.steer` is a boolean, true for
 the first three alike, and the view must not branch on a harness name (AGENTS.md: capabilities first), so the hub says
-which it is: `session.caps.steer_effect`, one of `"stops_reply"`, `"after_tool"`, `"next_turn"` (added by G32; read
+which it is: `session.caps.steer_effect`, one of `"stops_reply"`, `"after_tool"`, `"next_turn"` (added by G34; read
 here as an optional field, `steer.ts`, and not in the generated types, which the hub's schema owns). The control reads
 it:
 
@@ -463,7 +463,7 @@ What each would need, so the next milestone can pick it up. For the model chip: 
    window between what was drawn and the press; it cannot close the round trip
    after the post leaves, where an agent that reuses an id between the post and
    its delivery gets the answer. The hub would need to take the `seq` too.
-5. **Steer wording depends on a field the hub adds.** `steer_effect` is read when present (G32); a hub that
+5. **Steer wording depends on a field the hub adds.** `steer_effect` is read when present (G34); a hub that
    does not send it gets "Send now" with the sentence that is true of every agent, which undersells a steer that does stop the reply.
 6. **Attachments are not checked for the harness.** The hub stages any file of an
    allowed type; whether the harness can read it is `attachments.capability`'s

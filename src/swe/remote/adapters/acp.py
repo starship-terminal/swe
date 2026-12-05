@@ -290,7 +290,7 @@ class AcpState(SessionCore):
         self.mode = ""
         self.modes: list[str] = []
         self.models: dict[str, str] = {}
-        # What ``session.options`` says (G32): the agent's model list and
+        # What ``session.options`` says (G34): the agent's model list and
         # its current model id.
         self.model = ""
         self.model_choices: list[dict] = []
@@ -325,7 +325,7 @@ class AcpState(SessionCore):
             "model": opts.string_option(self.model, opts.UNVERIFIED,
                                         choices=self.model_choices),
             # The value only, never the agent's mode list: a page does
-            # not offer a more permissive mode (G32, Limits).
+            # not offer a more permissive mode (G34, Limits).
             "permission_mode": opts.string_option(self.mode,
                                                   opts.REPLY_FINISHES),
             "plan_mode": opts.flag_option(self.mode == PLAN_MODE,
@@ -1133,7 +1133,7 @@ class AcpAdapter:
                 return
             # Back to the mode from before plan mode, else the agent's
             # ``default``; never the first mode it lists, which could be
-            # one that asks no approvals at all (G32).
+            # one that asks no approvals at all (G34).
             back = self._mode_before if self._mode_before in state.modes \
                 and self._mode_before != PLAN_MODE else (
                     FALLBACK_MODE if FALLBACK_MODE in state.modes else "")

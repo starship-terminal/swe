@@ -434,7 +434,7 @@ class Keeper:
         self._harness_id = ""
         self._caps = Caps()
         self._options: dict[str, Any] = {}
-        # The last ``session.options`` logged (G32): what a welcome and
+        # The last ``session.options`` logged (G34): what a welcome and
         # ``status`` say. Replaced whole, never changed in place.
         self._shown_options: dict = {}
         self._transcript: dict | None = None
@@ -1279,7 +1279,7 @@ class Keeper:
         """An adapter that asks for its list after the start (Codex,
         opencode) says the value first and the list when it comes, if it
         comes: until then an option keeps the list it had, so a restart
-        or a late or failed list never blanks the picker (G32). Called
+        or a late or failed list never blanks the picker (G34). Called
         on the adapter's thread; reads one reference. Only the model
         list is carried: it is the only list sent after the start, and a
         list of another option in an older log (modes, policies) must

@@ -500,7 +500,7 @@ class ThreadState(SessionCore):
                                         choices=self.model_choices or None),
             "effort": opts.string_option(get("effort", ""), opts.NEXT_TURN),
             # The value only: a page does not offer a more permissive
-            # policy (G32, Limits). ``APPROVAL_POLICIES`` only checks
+            # policy (G34, Limits). ``APPROVAL_POLICIES`` only checks
             # what ``set_option`` is given.
             "permission_mode": opts.string_option(
                 get("permission_mode", ""), opts.NEXT_TURN),
@@ -533,7 +533,7 @@ class ThreadState(SessionCore):
         super().__init__(session, **kw)
         self.thread_id = ""
         self.model = ""
-        # What ``session.options`` says (G32): the model, effort and
+        # What ``session.options`` says (G34): the model, effort and
         # approval policy the next turn runs with, as the thread's
         # answer reported them and ``set_option`` changed them.
         self.settings: dict[str, str] = {}

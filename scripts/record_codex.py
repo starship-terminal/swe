@@ -357,7 +357,7 @@ def sc_options(spawn, work, ctx):
 
 def sc_model_list(spawn, work, ctx):
     """``model/list`` after ``thread/start``, as the adapter asks it:
-    the server's own list of models (G32)."""
+    the server's own list of models (G34)."""
     d = spawn()
     d.open()
     answer = d.call("model/list", {})
@@ -457,7 +457,7 @@ def reduce(msg):
         if isinstance(body.get("data"), list) and all(
                 isinstance(m, dict) and "displayName" in m
                 for m in body["data"]):
-            # model/list: ids and display names only (G32).
+            # model/list: ids and display names only (G34).
             return {**msg, "result": {
                 "data": [{k: m[k] for k in ("id", "model", "displayName")
                           if k in m} for m in body["data"]],

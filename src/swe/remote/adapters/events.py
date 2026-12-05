@@ -70,7 +70,7 @@ TASK_STATUSES = frozenset({"running", "completed", "failed", "stopped"})
 QUEUE_MODES = frozenset({"queue", "steer"})
 RECEIPT_STATUSES = frozenset({"accepted", "duplicate", "queued",
                               "rejected", "held"})
-# What a change of option does to a turn in progress (G32), each from a
+# What a change of option does to a turn in progress (G34), each from a
 # recording: ``next_turn`` leaves the whole turn alone (the adapter sends
 # the change with the next turn); ``reply_finishes`` is sent at once,
 # and the reply being written runs on to its end unchanged, the change
@@ -436,7 +436,7 @@ def session_options(session: str, options: dict, *,
                     ts: float | None = None) -> dict:
     """The options a session offers now, each with the value in force:
     ``{name: {value, mid_turn, choices?, reported?}}`` for the
-    ``set_option`` names its caps allow (G32). Emitted at start and
+    ``set_option`` names its caps allow (G34). Emitted at start and
     whenever one of them changes, never on a timer."""
     return make("session.options", session, {"options": options}, ts=ts)
 

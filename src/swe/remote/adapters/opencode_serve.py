@@ -151,7 +151,7 @@ class OpencodeServeAdapter:
         # Why events were skipped (a bug, never the wire's fault): kept
         # for tests and logs, bounded.
         self.dropped: collections.deque = collections.deque(maxlen=20)
-        # The session re-read after a dropped event (G32): at most one
+        # The session re-read after a dropped event (G34): at most one
         # runs; a drop while it runs asks it for one more read.
         self._rereading = False
         self._reread_again = False
@@ -386,7 +386,7 @@ class OpencodeServeAdapter:
             # Last: a start that fails above has emitted nothing.
             self._emit(state.start_events(self._caps, self._session_id))
         if self._caps.can_set("model"):
-            # The server's own list for the picker (G32), asked after the
+            # The server's own list for the picker (G34), asked after the
             # start so it never holds the start up; it arrives as one more
             # session.options. A refused or late one leaves the value
             # alone (the keeper keeps the list it last had).
@@ -758,7 +758,7 @@ class OpencodeServeAdapter:
 
     def _events_lost(self) -> None:
         """The reader dropped an event, which may have been a post's
-        echo (G32): forget the posts waiting for one, and read the
+        echo (G34): forget the posts waiting for one, and read the
         session's model and agent back once, off the reader's thread.
         The stream itself never reconnects: when it ends, so does the
         session."""

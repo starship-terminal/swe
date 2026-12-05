@@ -438,7 +438,7 @@ def handle(msg):
             state["thread"], rollout=f"_{REVERTED}")})
         note("thread/reverted")
     elif method == "model/list" and MODE in ("models", "slow-models"):
-        # The server's models (G32); ``slow-models`` answers 1.5 s later,
+        # The server's models (G34); ``slow-models`` answers 1.5 s later,
         # long after the adapter's start returned.
         def listed():
             answer(rpc_id, {"data": [

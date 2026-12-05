@@ -240,7 +240,7 @@ frame are the same body (`SyncHub.snapshot`), true at `head`:
 | `row` | the session's row, with `unread` for the calling device; null if the list no longer has it |
 | `state`, `reason?` | the session's state, as in the state frame |
 | `caps` | the adapter's capabilities, or null for a session no keeper holds |
-| `options?` | the last `session.options` (G32, [G32-session-options.md](G32-session-options.md)); sent by a hub that lists `session_options` |
+| `options?` | the last `session.options` (G34, [G34-session-options.md](G34-session-options.md)); sent by a hub that lists `session_options` |
 | `open_turn` | the id of the turn in flight, or null |
 | `pending[]` | each open `approval.requested` or `input.requested`, as its event |
 | `queue[]` | the messages waiting: `{command_id, text, by?, mode?, attachments?}` |

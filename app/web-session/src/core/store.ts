@@ -101,7 +101,7 @@ export interface SessionStoreState {
   outbox: OutboxView;
   /** What each unfinished send shows, with its reason: what a message bubble reads. */
   sends: SendView[];
-  /** The session's options, the value in force for each, and the changes in flight (G32): what a picker reads. */
+  /** The session's options, the value in force for each, and the changes in flight (G34): what a picker reads. */
   sessionOptions: SessionOptionsView;
   /** `start` has run and not been stopped. */
   started: boolean;
@@ -122,7 +122,7 @@ export interface SessionStoreState {
   /** Restore the files to a checkpoint. Needs a live connection. */
   restore(checkpointId: string): Promise<ActionResult>;
   /**
-   * Change `model`, `effort` or `plan_mode` while the session runs (G32): `set_option` through
+   * Change `model`, `effort` or `plan_mode` while the session runs (G34): `set_option` through
    * `POST .../command` with a fresh command id. The shown value changes only when the hub says so; until then the
    * change is `pending` in `sessionOptions`, and a refusal or failure is its `error`, in the hub's words. Asked
    * again while a change of the same option is in flight, only the latest value is sent, after it, through the same
@@ -205,7 +205,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
   let featuresBoot = "";
   let liveStretch = 0;
   let statusTimer: unknown = null;
-  // G32: whether the hub lists `session_options` (null while not known), and the changes in flight per option.
+  // G34: whether the hub lists `session_options` (null while not known), and the changes in flight per option.
   let optionsSupported: boolean | null = null;
   let optionWork: OptionsWork = {};
   let optionInputs: unknown[] = [];

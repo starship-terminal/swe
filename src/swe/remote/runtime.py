@@ -148,7 +148,7 @@ class _Owned:
         self.at_refs = at_refs
         self.state = state
         self.caps: dict = {}
-        # The last ``session.options`` (G32): what the session offers
+        # The last ``session.options`` (G34): what the session offers
         # and the values in force. ``options`` above is the launch's.
         self.offered: dict = {}
         self.queue: list[dict] = []

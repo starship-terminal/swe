@@ -427,7 +427,7 @@ class ServeState(SessionCore):
         super().__init__(session, **kw)
         self.model: dict = {}
         self.agent = ""
-        # The server's models, as ``session.options`` choices (G32).
+        # The server's models, as ``session.options`` choices (G34).
         self.model_choices: list[dict] = []
         # The model refs and agents this adapter posted that the server
         # has not reported back yet, oldest first. The server reports

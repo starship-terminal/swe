@@ -1,5 +1,5 @@
-// G32: a running session's options in the reducer, the store's setOption, and the selector a picker reads
-// (docs/specs/G32-session-options.md).
+// G34: a running session's options in the reducer, the store's setOption, and the selector a picker reads
+// (docs/specs/G34-session-options.md).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -533,7 +533,7 @@ describe("the gates", () => {
   });
 });
 
-describe("the view changes options only through setOption (G32)", () => {
+describe("the view changes options only through setOption (G34)", () => {
   // The bundle still exports fetchTransport and sessionPath; nothing the
   // view is built from may post a command itself.
   const root = join(__dirname, "..");

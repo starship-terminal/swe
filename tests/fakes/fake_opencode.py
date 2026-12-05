@@ -424,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/event":
             return self.events()
         if self.path == "/api/model" and self.command == "GET":
-            # The server's model list (G32): ``models`` lists two,
+            # The server's model list (G34): ``models`` lists two,
             # ``slow-models`` answers 1.5 s later, after the start.
             if MODE == "slow-models":
                 time.sleep(1.5)

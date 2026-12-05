@@ -60,7 +60,7 @@ MODES = [{"id": "plan", "name": "Plan"}, {"id": "default", "name": "Default"},
          {"id": "yolo", "name": "YOLO"}]
 if MODE == "yolo-first":
     # An agent whose list starts with a mode that asks nothing and has no
-    # ``default``, started in plan mode (G32).
+    # ``default``, started in plan mode (G34).
     MODES = [{"id": "yolo", "name": "YOLO"}, {"id": "auto", "name": "Auto"},
              {"id": "plan", "name": "Plan"}]
 MODELS = [{"modelId": "prov|model-1", "name": "model-1"},

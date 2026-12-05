@@ -165,7 +165,7 @@ class SessionCore:
 
     def options(self) -> dict:
         """Every option this harness could offer now, as
-        ``session.options`` carries it (G32). A wire module overrides
+        ``session.options`` carries it (G34). A wire module overrides
         it; :meth:`sync_options` keeps the ones the caps allow."""
         return {}
 

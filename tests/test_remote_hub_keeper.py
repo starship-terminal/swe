@@ -2049,7 +2049,7 @@ class TestCapabilitySeed(unittest.TestCase):
         caps = Caps(**{k: seed[k] for k in ("steer", "plan_mode", "rollback",
                                             "fork", "stop_task")},
                     options=frozenset(seed["options"]))
-        # ``steer_effect`` is the adapter's, never harness.json's (G32).
+        # ``steer_effect`` is the adapter's, never harness.json's (G34).
         self.assertEqual(caps, dataclasses.replace(claude_wire.PROVEN,
                                                    steer_effect=""))
         self.assertEqual(tuple(seed["argv"]), claude_wire.DEFAULT_ARGV)

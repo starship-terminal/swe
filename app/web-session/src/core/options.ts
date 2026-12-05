@@ -1,4 +1,4 @@
-// A running session's options (G32): the model, effort, permission mode
+// A running session's options (G34): the model, effort, permission mode
 // and plan mode it offers, the value in force for each, and the changes
 // this page has asked for.
 //
@@ -17,7 +17,7 @@ import type { SessionState } from "./state";
 import type { ConnectionStatus } from "./supervisor";
 import type { OptionChoice, SessionOptions } from "./types";
 
-/** `/v1/status` lists this when the hub journals `session.options` and takes `set_option` (G32). */
+/** `/v1/status` lists this when the hub journals `session.options` and takes `set_option` (G34). */
 export const FEATURE_SESSION_OPTIONS = "session_options";
 
 export type OptionName = keyof SessionOptions;
@@ -25,7 +25,7 @@ export const OPTION_NAMES: readonly OptionName[] = ["model", "effort", "permissi
 
 /**
  * What this page may change. The permission mode is shown and never sent from here: a page would otherwise switch a
- * running session to its agent's most permissive mode with one call (G32, Limits).
+ * running session to its agent's most permissive mode with one call (G34, Limits).
  */
 export const PAGE_OPTIONS: readonly OptionName[] = ["model", "effort", "plan_mode"];
 
@@ -90,7 +90,7 @@ export interface OptionView<V = string | boolean> {
 }
 
 export interface SessionOptionsView {
-  /** The hub has said what this session offers. False before that, and always with a hub that has no G32. */
+  /** The hub has said what this session offers. False before that, and always with a hub that has no G34. */
   known: boolean;
   /** A turn is in progress: a change is then labelled by its `midTurn`. */
   turnOpen: boolean;

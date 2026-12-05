@@ -2658,7 +2658,7 @@ class _CodexCase(unittest.TestCase):
 
     def sent(self) -> list:
         """What the fake got, the model list aside: the adapter asks for
-        it on a thread of its own after the start (G32), so where it
+        it on a thread of its own after the start (G34), so where it
         falls among the other requests is not fixed."""
         lines = [json.loads(line) for line in
                  self.log.read_text().splitlines()] if self.log.exists() \
@@ -2720,7 +2720,7 @@ class TestCodexAdapterStart(_CodexCase):
         self.assertEqual(adapter.capabilities, codex_wire.PROVEN)
         self.assertFalse(adapter.capabilities.plan_mode)
         self.assertFalse(adapter.capabilities.stop_task)
-        # The steer's effect is the adapter's own (G32).
+        # The steer's effect is the adapter's own (G34).
         self.assertEqual(self.adapter(caps=Caps(steer=True)).capabilities,
                          Caps(steer=True, steer_effect="stops_reply"))
 
@@ -4626,7 +4626,7 @@ class _OpencodeCase(unittest.TestCase):
     def sent(self) -> list:
         """The requests the fake got, the stream's, info's and the model
         list's aside: the adapter asks for the list on a thread of its
-        own after the start (G32), so where it falls is not fixed."""
+        own after the start (G34), so where it falls is not fixed."""
         lines = [json.loads(line) for line in
                  self.log.read_text().splitlines()] if self.log.exists() \
             else []
@@ -4692,7 +4692,7 @@ class TestOpencodeAdapterStart(_OpencodeCase):
         self.assertEqual(adapter.capabilities, opencode_wire.PROVEN)
         self.assertFalse(adapter.capabilities.stop_task)
         self.assertFalse(adapter.capabilities.can_set("permission_mode"))
-        # The steer's effect is the adapter's own (G32).
+        # The steer's effect is the adapter's own (G34).
         self.assertEqual(self.adapter(caps=Caps(steer=True)).capabilities,
                          Caps(steer=True, steer_effect="after_tool"))
 

@@ -14,11 +14,16 @@ A server is shared only when its hub entry says ``"shared": true``
 session and stays stdio. The gateway's own settings sit beside the
 servers in mcp.json:
 
-    {"gateway": {"enabled": true, "port": 8478}, "mcpServers": {...}}
+    {"gateway": {"enabled": true, "port": 8478, "mode": "per_server"},
+     "mcpServers": {...}}
 
 ``enabled`` is set by ``warp-gate install`` and cleared by
 ``warp-gate uninstall``, so sync never points a harness at a gateway
-that isn't installed. Logic only: callers print.
+that isn't installed. ``mode`` says what sync writes: ``per_server`` is
+one ``/mcp/<name>`` entry per shared server, ``single`` is one entry
+named ``warp-gate`` at ``/mcp``. warp-gate keeps more keys there
+(``idle_minutes``, ``token``, ``services``); swe reads only these three
+and must never drop the rest when it saves. Logic only: callers print.
 
 Hub entries carry a second swe-side flag, ``type``: a free-form label
 (``swe mcp set-type``) grouping servers ("dev", "research", ...). It is
@@ -44,6 +49,13 @@ HOST = "127.0.0.1"
 # Beside the remote hub's 8477.
 DEFAULT_PORT = 8478
 PATH_PREFIX = "/mcp/"
+MODE_KEY = "mode"
+DEFAULT_MODE = "per_server"
+MODES = (DEFAULT_MODE, "single")
+# The one entry a harness holds in ``single`` mode, and the path it points
+# at. swe reserves the name: it is never a hub server.
+GATE_NAME = "warp-gate"
+SINGLE_PATH = "/mcp"
 
 # Names that point at a server holding per-session state. Sharing one
 # would hand every session the same browser or REPL, so ``share`` refuses
@@ -53,13 +65,17 @@ STATEFUL_HINTS = ("playwright", "puppeteer", "browser", "chrome",
 
 
 def settings_of(hub_data: dict | None) -> dict:
-    """``{"enabled": bool, "port": int}`` from mcp.json's ``gateway`` key."""
+    """``{"enabled": bool, "port": int, "mode": str}`` from mcp.json's
+    ``gateway`` key. A ``mode`` that is absent or not ``single`` reads as
+    ``per_server``, the same rule warp-gate applies."""
     raw = (hub_data or {}).get(GATEWAY_KEY)
     raw = raw if isinstance(raw, dict) else {}
     port = raw.get("port")
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         port = DEFAULT_PORT
-    return {"enabled": raw.get("enabled") is True, "port": port}
+    mode = raw.get(MODE_KEY)
+    return {"enabled": raw.get("enabled") is True, "port": port,
+            "mode": mode if isinstance(mode, str) and mode in MODES else DEFAULT_MODE}
 
 
 def is_shared(server) -> bool:
@@ -125,22 +141,44 @@ def entry_for(name: str, port: int) -> dict:
     return {"url": url_for(name, port)}
 
 
+def _loopback_path(canonical) -> str | None:
+    """The path of a canonical definition that is a URL on the gateway's
+    host, any port; None for anything else."""
+    if not isinstance(canonical, dict) or canonical.get("command"):
+        return None
+    url = canonical.get("url")
+    if not isinstance(url, str):
+        return None
+    head = f"http://{HOST}:"
+    if not url.startswith(head):
+        return None
+    port, sep, path = url[len(head):].partition("/")
+    return "/" + path if port.isdigit() and sep == "/" else None
+
+
 def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool:
     """Whether a harness's canonical definition is a gateway URL for ``name``.
 
     Any loopback port counts, not just today's: a harness can still hold
     the URL from before a port change, until it is synced again.
     """
-    if not isinstance(canonical, dict) or canonical.get("command"):
-        return False
-    url = canonical.get("url")
-    if not isinstance(url, str):
-        return False
-    head = f"http://{HOST}:"
-    if not url.startswith(head):
-        return False
-    port, sep, path = url[len(head):].partition("/")
-    return port.isdigit() and sep == "/" and "/" + path == PATH_PREFIX + name
+    return _loopback_path(canonical) == PATH_PREFIX + name
+
+
+def single_url(port: int) -> str:
+    """The gateway's one endpoint, which serves every shared server."""
+    return f"http://{HOST}:{port}{SINGLE_PATH}"
+
+
+def single_entry(port: int) -> dict:
+    """The canonical definition of the one ``warp-gate`` entry."""
+    return {"url": single_url(port)}
+
+
+def is_single_entry(canonical) -> bool:
+    """Whether a harness's canonical definition is the gateway's one
+    endpoint. Any loopback port counts, as for ``is_gateway_entry``."""
+    return _loopback_path(canonical) in (SINGLE_PATH, SINGLE_PATH + "/")
 
 
 def matches_hub(name: str, hub_server, canonical, settings: dict) -> bool:

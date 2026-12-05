@@ -516,7 +516,7 @@ def sc_plan_mode(spawn, work, ctx):
 
 def _mid_prompt(d, request, what: str, ctx: dict) -> None:
     """Post ``request`` once the reply streams, and note what the
-    execution in progress did (G32)."""
+    execution in progress did (G34)."""
     start = d.mark()
     d.prompt(_COUNT)
     d.wait_delta(start, 8)
@@ -642,7 +642,7 @@ def _strip_native(value):
 
 
 def _providers(data):
-    """A provider or model list cut down to ids and names (G32): a
+    """A provider or model list cut down to ids and names (G34): a
     provider entry carries settings (base URLs, keys) and a model entry
     costs and limits, and nothing but ids and names is committed. None
     for anything that is neither."""

@@ -1,4 +1,4 @@
-# G32: a running session's options (model, effort, plan mode)
+# G34: a running session's options (model, effort, plan mode)
 
 Status: built (hub, keeper, adapters, client core). No UI: the picker
 is its own milestone after G13 (see "What the picker UI needs").
@@ -76,7 +76,7 @@ while a reply is being written. Each value comes from a recording:
 
 The keeper does not hold or refuse a mid-turn change.
 
-The G32 recordings, each one short counting prompt in a throwaway
+The G34 recordings, each one short counting prompt in a throwaway
 folder with a throwaway config home and no tools used:
 
 | Recording | CLI | What it shows |
@@ -142,7 +142,7 @@ frame: the options of a long session cost one event per change.
   both alike (nothing known).
 - The session-view fixtures (G11) are recorded with an agent that
   offers no options (`FakeAdapter(offers_options=False)`), so they are
-  the same as before G32 and the view's tests keep their seq numbers.
+  the same as before G34 and the view's tests keep their seq numbers.
 - For a kept session it is the runtime's copy (`_Owned.offered`, from
   the keeper's welcome and its events), so a ring that dropped the last
   event does not lose it; for any other session (a satellite keeper's
@@ -352,7 +352,7 @@ then sort them first. `recent_models` could stand in for "recent".
 - A `session.row` frame with no row keeps the row held (G11's
   reducer).
 - `scripts/record_protocol.py`, `record_acp.py`, `record_codex.py`,
-  `record_opencode.py`: the G32 scenarios above.
+  `record_opencode.py`: the G34 scenarios above.
 - `tests/fakes/fake_codex.py` answers `thread/start` with the model and
   policy it was asked for, as the real server does.
 

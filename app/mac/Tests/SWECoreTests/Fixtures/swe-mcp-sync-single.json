@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "data": {
+    "source": "swe",
+    "dry_run": true,
+    "selected": [
+      "api",
+      "dv__playwright",
+      "notes",
+      "remote"
+    ],
+    "targets": [
+      {
+        "name": "claude",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "disabled": []
+      },
+      {
+        "name": "claude-desktop",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [
+          "remote"
+        ],
+        "via_gateway": [],
+        "gateway_entry": "unsupported",
+        "gateway_services": [],
+        "gateway_removed": [],
+        "disabled": []
+      },
+      {
+        "name": "cursor",
+        "added": [],
+        "updated": [
+          "api",
+          "notes"
+        ],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "off",
+        "gateway_services": [],
+        "gateway_removed": [],
+        "disabled": []
+      },
+      {
+        "name": "codex",
+        "added": [
+          "dv__playwright",
+          "remote"
+        ],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [],
+        "disabled": []
+      }
+    ],
+    "adopted": []
+  }
+}

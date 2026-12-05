@@ -5,7 +5,7 @@ model, a mode, an effort) and, where the agent lists them, the values it
 offers. :class:`OptionsView` turns that into the ``session.options``
 event of ``events.py`` and emits it only when something changed, so a
 client is told at start and on every change and never on a timer
-(docs/specs/G32-session-options.md).
+(docs/specs/G34-session-options.md).
 
 Only the names the session's ``Caps`` allow are carried: an option the
 channel cannot change is not offered, whatever the agent reports. The

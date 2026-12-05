@@ -201,7 +201,7 @@ def _snapshot() -> dict:
                        "GET /v1/sessions/{id}/snapshot and the data of "
                        "a session.snapshot frame.",
         "type": "object", "properties": props,
-        # ``options`` is G32's: a hub that does not list the
+        # ``options`` is G34's: a hub that does not list the
         # session_options feature sends none.
         "required": [name for name in props
                      if name not in ("reason", "options")],

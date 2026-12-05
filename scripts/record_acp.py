@@ -344,7 +344,7 @@ def sc_attach(spawn, work, ctx):
 
 def _mid_prompt(d, method: str, params: dict, ctx: dict) -> None:
     """Send ``method`` once the reply streams, and note what the prompt
-    in progress did (G32): the answer, the chunks after it, how the
+    in progress did (G34): the answer, the chunks after it, how the
     prompt ended."""
     start = d.mark()
     rpc_id = d.start_turn(_COUNT)

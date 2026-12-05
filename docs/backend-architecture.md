@@ -138,6 +138,8 @@ documents, the service function that builds them:
 | `swe mcp list / status --json` | `mcp/models.py::ServerRow` (built by `mcp/inventory.py::server_inventory`; `status` adds `health`/`detail`) |
 | `swe mcp discover --json` | `mcp/models.py::DiscoveryRow` |
 | `swe mcp sync --json` | report dict built by `mcp/cli.py::_sync` |
+| `swe mcp gateway services / tools / mode --json` | warp-gate's own `--json` data, passed through by `mcp/gateway_commands.py` (`services` adds `connection_rows`, `mode` adds `changed` and `sync`) |
+| `swe mcp gateway status / set / install / uninstall --json` | dicts built by `mcp/gateway_commands.py` |
 | `swe find plugins --json`, `--fix=<id> --json` | `find/models.py::DriftRow` |
 | `swe find skills -r --json` | `find/commands.py::_skills_json` |
 | `swe plugins catalog --json` | `plugins/catalog.py::build_catalog` |

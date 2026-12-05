@@ -744,8 +744,8 @@ class SyncHub:
         if reason:
             body["reason"] = reason
         if offered:
-            # Optional (G32): absent while the session's agent has said
-            # no options, as from a hub before G32.
+            # Optional (G34): absent while the session's agent has said
+            # no options, as from a hub before G34.
             body["options"] = offered
         return body
 

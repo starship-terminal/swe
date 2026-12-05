@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "data": {
+    "service": "pd__notion",
+    "expose": "on_demand"
+  }
+}

@@ -1,4 +1,4 @@
-"""G32: a running session's options (docs/specs/G32-session-options.md).
+"""G34: a running session's options (docs/specs/G34-session-options.md).
 
 One test per row of the spec's table (each adapter crossed with each
 option: listed or not, the value it reports, when a change takes
@@ -168,7 +168,7 @@ class TestAcp(unittest.TestCase):
         events = self.replay("plan_mode")
         mode = _options(events)[0]["permission_mode"]
         # The agent lists yolo and auto among its modes: a page is never
-        # handed them as choices (G32, Limits).
+        # handed them as choices (G34, Limits).
         self.assertNotIn("choices", mode)
         self.assertEqual(_values(events, "permission_mode"),
                          ["auto", "plan", "auto"])
@@ -244,7 +244,7 @@ class TestOpencode(unittest.TestCase):
 
 class TestOpencodeLateReports(unittest.TestCase):
     """A server report of an earlier post, landing after a newer post,
-    never undoes the newer change (G32)."""
+    never undoes the newer change (G34)."""
 
     def state(self):
         st = opencode_wire.ServeState("oc:x", clock=lambda: 1.0,
@@ -399,7 +399,7 @@ class TestOpencodeLateReports(unittest.TestCase):
 
 
 class TestAcpModeReports(unittest.TestCase):
-    """ACP's ``current_mode_update`` is always the agent's word (G32)."""
+    """ACP's ``current_mode_update`` is always the agent's word (G34)."""
 
     def test_the_agent_leaving_plan_mode_after_a_set_is_shown(self):
         st = acp.AcpState("acp:x", clock=lambda: 1.0, run_id="aaaa0001")
@@ -417,7 +417,7 @@ class TestAcpModeReports(unittest.TestCase):
 
 class TestKeeperCarriesTheModelList(unittest.TestCase):
     """A value-only ``session.options`` keeps the model list shown
-    before it, and only that list (G32)."""
+    before it, and only that list (G34)."""
 
     def carry(self, before, options):
         from swe.remote.keeper.process import Keeper
@@ -528,7 +528,7 @@ def _notes(adapter: str, version: str, scenario: str) -> dict:
 
 
 class TestMidTurn(unittest.TestCase):
-    """What a change sent while a reply streams does, from the G32
+    """What a change sent while a reply streams does, from the G34
     recordings (each a counting reply, the change sent after its first
     deltas)."""
 
@@ -624,7 +624,7 @@ class TestMidTurn(unittest.TestCase):
 
 
 class TestModelLists(unittest.TestCase):
-    """The lists Codex and opencode give when asked (G32 recordings):
+    """The lists Codex and opencode give when asked (G34 recordings):
     ids and display names, nothing else kept."""
 
     def test_codex_model_list(self):
@@ -757,7 +757,7 @@ class TestCodexListAfterStart(_CodexCase):
 
 class TestAcpPlanModeOff(_AcpAdapterCase):
     """Plan mode off goes back to the mode from before it, else to the
-    agent's ``default``, never to the first mode it lists (G32)."""
+    agent's ``default``, never to the first mode it lists (G34)."""
 
     def test_an_agent_listing_yolo_first_is_not_sent_to_it(self):
         adapter, _sink, _sid = self.started("yolo-first")

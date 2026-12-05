@@ -3,7 +3,7 @@
 // cuts the reply but lets a running command finish and holds the steer behind an open approval, opencode cuts
 // nothing and lands the steer when the current step ends. A hub that knows says so in `caps.steer_effect`; this view
 // reads it when it is there and says only what is true of every agent when it is not (an older hub, without the field).
-// The type is the hub schema's (G32); the value is still checked, since a newer hub may name an effect this view
+// The type is the hub schema's (G34); the value is still checked, since a newer hub may name an effect this view
 // does not know.
 import type { Caps } from "../core";
 

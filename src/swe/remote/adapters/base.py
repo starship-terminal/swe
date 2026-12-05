@@ -76,7 +76,7 @@ OPTION_NAMES = frozenset({"model", "effort", "plan_mode", "permission_mode"})
 # and ``Unsupported.feature`` use.
 FEATURES = ("steer", "plan_mode", "rollback", "fork", "stop_task")
 
-# What a steer does to the turn in progress (``Caps.steer_effect``, G32),
+# What a steer does to the turn in progress (``Caps.steer_effect``, G34),
 # from each adapter's recordings: ``stops_reply`` cuts the reply being
 # written and answers the message at once; ``after_tool`` stops nothing
 # and takes the message in when the agent's current step (the reply, or

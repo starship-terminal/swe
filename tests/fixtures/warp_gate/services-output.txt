@@ -1,0 +1,24 @@
+
+  http://127.0.0.1:58478/mcp  (answering, mode single)
+
+  dv__linear      Linear          error      - tools  on demand  no value for MCP_LINEAR_API_KEY
+  dv__playwright  dv__playwright  off        - tools  on demand
+  fixture__notes  fixture__notes  off        - tools  on demand
+  pd__notion      Notion          running    3 tools  listed
+  web             web             off        - tools  on demand
+
+  not added:
+  dv__supabase  Supabase  (set up by hand)
+  pd__gcalendar  Google Calendar  (set up by hand)
+  pd__gdocs  Google Docs  (set up by hand)
+  pd__gdrive  Google Drive  (set up by hand)
+  pd__gslides  Google Slides  (set up by hand)
+  rf__phunt  Product Hunt  (set up by hand)
+  rf__youtube  YouTube  (set up by hand)
+  so__hn  Hacker News  (set up by hand)
+  so__reddit  Reddit  (set up by hand)
+  so__rss  RSS  (set up by hand)
+  so__telegram  Telegram  (set up by hand)
+  so__whatsapp  WhatsApp  (set up by hand)
+  so__x  X  (set up by hand)
+

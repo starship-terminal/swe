@@ -124,7 +124,7 @@ _TMP_RE = re.compile(r"/(?:private/)?var/folders/[^\s\"'`]*")
 _USERS_RE = re.compile(r"/(?:Users|home)/[^\s\"'`/]+")
 # The machine's OS release and architecture in a user agent
 # (``(Mac OS 27.3.0; arm64)``), and the recording's time in a Codex
-# rollout file name (``rollout-2026-11-22T07-20-54-<id>``), G32.
+# rollout file name (``rollout-2026-11-22T07-20-54-<id>``), G34.
 _OS_RE = re.compile(r"\((?:Mac OS|macOS|Darwin|Linux|Windows)[^;()]*;"
                     r"\s*[A-Za-z0-9_]+\)")
 _ROLLOUT_RE = re.compile(r"rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}")
@@ -585,7 +585,7 @@ def _mid_reply(d: Driver, start: int, change, ctx: dict) -> None:
     """Send ``change()`` (a control request) once the reply streams, and
     note what the reply in progress did: whether the change was answered
     before the turn's result, whether the reply ran on to its end, and
-    the model of each assistant message (G32)."""
+    the model of each assistant message (G34)."""
     d.wait(lambda m: m.get("type") == "stream_event"
            and ((m.get("event") or {}).get("delta") or {}).get("type")
            == "text_delta", 60, start, "a text delta")

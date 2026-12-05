@@ -455,6 +455,10 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
         ("--no-interactive", "Never prompt"),
         ("--no-adopt", "Skip pulling harness-only servers into the hub"),
         ("--dry-run", "Show what would change"),
+        ("--assume-gateway=", "With --dry-run: preview with the gateway on or off"),
+        ("--assume-mode=", "With --dry-run: preview in per_server or single mode"),
+        ("--assume-shared=", "With --dry-run: preview with these servers shared"),
+        ("--assume-unshared=", "With --dry-run: preview with these servers not shared"),
         ("--strict", "Exit nonzero on any conflict"),
         ("--prune", "Delete target servers not in the selection"),
         ("--json", "Print what moved as JSON (implies --no-interactive)"),
@@ -522,6 +526,24 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
     ],
     "mcp gateway share": [
         ("--force", "Share a server that looks stateful anyway"),
+    ],
+    "mcp gateway services": [
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway tools": [
+        ("--schemas", "Include each tool's input schema"),
+        ("--refresh", "List the service's tools again first"),
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway set": [
+        ("--expose=", "on_demand or listed"),
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway mode": [
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway install": [
+        ("--json", "Machine-readable output"),
     ],
     "doctor": [
         ("--json", "Machine-readable output"),
@@ -703,6 +725,14 @@ _NESTED_FLAGS: dict[str, dict[str, str]] = {
         "info": "mcp info", "tools": "mcp tools",
         "gateway": "mcp gateway status", "gateway status": "mcp gateway status",
         "gateway share": "mcp gateway share",
+        "gateway services": "mcp gateway services",
+        "gateway tools": "mcp gateway tools",
+        "gateway set": "mcp gateway set",
+        "gateway mode": "mcp gateway mode",
+        "gateway install": "mcp gateway install",
+        "gateway uninstall": "mcp gateway install",
+        "gateway connect": "mcp gateway install",
+        "gateway disconnect": "mcp gateway install",
     },
     "gh": {
         "pr": "gh", "prs": "gh", "pulls": "gh",
@@ -862,6 +892,14 @@ _NESTED_SUBCOMMANDS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("status", "Show the gateway and its shared servers"),
         ("share", "Run hub servers once for every session"),
         ("unshare", "Give each session its own copy again"),
+        ("services", "Every service behind warp-gate, and the connected harnesses"),
+        ("tools", "One service's tools"),
+        ("set", "Reach a service on demand, or list its tools everywhere"),
+        ("mode", "Print or set what sync writes: per_server or single"),
+        ("install", "Run warp-gate under launchd and turn the gateway on"),
+        ("uninstall", "Stop warp-gate and turn the gateway off"),
+        ("connect", "Give harnesses the one warp-gate entry, and sync them"),
+        ("disconnect", "Take the warp-gate entry away from harnesses, and sync them"),
     ],
     ("plugins", "marketplace"): [
         ("add", "Register a plugin marketplace"),
@@ -959,7 +997,7 @@ _SUBCOMMANDS: dict[str, list[tuple[str, str]]] = {
         ("tools", "List a server's tools by handshake"),
         ("secret", "Store a ${NAME} value"),
         ("doctor", "Deep diagnostics"),
-        ("gateway", "Shared-server flags + daemon status"),
+        ("gateway", "Shared servers, services and warp-gate settings"),
         ("help", "Detailed help for one command"),
     ],
     "gh": [
@@ -1177,6 +1215,20 @@ def get_completions(words: list[str]) -> list[tuple[str, str]]:
         from swe.mcp.gateway import EXPECTED_TYPES
         return _filter_by_prefix(
             [(t, "server label") for t in EXPECTED_TYPES], partial)
+
+    # `swe mcp gateway mode <mode>`, and the service id `gateway tools` and
+    # `gateway set` take: a service is a hub server.
+    if cmd == "mcp" and len(rest) == 2 and rest[0] == "gateway":
+        if rest[1] == "mode":
+            from swe.mcp.gateway import MODES
+            return _filter_by_prefix([(m, "what sync writes") for m in MODES], partial)
+        if rest[1] in ("tools", "set"):
+            return _mcp_all_server_completions(partial)
+    # `swe mcp gateway connect|disconnect <harness...>` — every positional
+    # is a harness; ones already typed are not offered again.
+    if (cmd == "mcp" and len(rest) >= 2 and rest[0] == "gateway"
+            and rest[1] in ("connect", "disconnect")):
+        return _tool_completions(partial, exclude=set(rest[2:]))
 
     # `swe providers info <name>` — provider names from the registry.
     ptargets = _NESTED_PROVIDER_TARGETS.get(cmd)

@@ -240,13 +240,13 @@ class FakeAdapter:
         self.script = [list(t) for t in turns]
         self.calls: list[Call] = []
         self.options: dict[str, Any] = {}
-        # ``session.options`` (G32): the values listed per option name
+        # ``session.options`` (G34): the values listed per option name
         # (``{name: [ids]}``), and options whose ``set_option`` the
         # "agent" refuses with the given message.
         self.choices = {k: list(v) for k, v in (choices or {}).items()}
         self.refuse_options = dict(refuse_options or {})
         # False: no ``session.options`` at all, as an adapter from before
-        # G32 (the session-view fixtures, recorded against such a hub).
+        # G34 (the session-view fixtures, recorded against such a hub).
         self.offers_options = offers_options
         self._shown = opts.OptionsView()
         self.spec: StartSpec | None = None

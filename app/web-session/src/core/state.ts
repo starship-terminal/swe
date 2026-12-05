@@ -216,7 +216,7 @@ export interface SessionState {
   harnessSessionId: string | null;
   caps: Caps | null;
   /**
-   * What the session offers to change and the values in force (G32), from the last `session.options` or the
+   * What the session offers to change and the values in force (G34), from the last `session.options` or the
    * snapshot. Null until either has said: a hub without the `session_options` feature never does.
    */
   options: SessionOptions | null;

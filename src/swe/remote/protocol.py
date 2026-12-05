@@ -41,7 +41,7 @@ VERSION_HEADER = "X-SWE-Protocol"
 # ``GET /v1/sessions/{key}/commands/{id}`` reads a stored command.
 FEATURE_REQUIRE_KEEPER = "require_keeper"
 FEATURE_COMMAND_LOOKUP = "command_lookup"
-# ``session_options`` (G32): kept sessions journal ``session.options``,
+# ``session_options`` (G34): kept sessions journal ``session.options``,
 # a snapshot carries ``options``, and ``POST .../command`` takes
 # ``set_option``.
 FEATURE_SESSION_OPTIONS = "session_options"

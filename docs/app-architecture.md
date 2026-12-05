@@ -40,7 +40,7 @@ Sources/SWECore/
 
 `AppModel` (`App/AppModel.swift`, `@Observable`, `AppModel.shared`) is the
 single environment object. It owns the `SweClient`, the page models that must
-outlive their page (`accounts`, `others`, `skills`, `mcp`, `plugins`,
+outlive their page (`accounts`, `others`, `skills`, `mcp`, `warpGate`, `plugins`,
 `pluginCatalog`, `sessions`, `limits`, `serviceStatus`, `apiKeys`,
 `overview`, `providers`, `apps`, `popup`, `widgetSelection`, `menuBar`), and
 the UserDefaults-backed settings (`swePath`, `terminal`,
@@ -50,7 +50,7 @@ skills/catalog cross-feed, sessions, limit refresh loops, widget snapshot
 writes and the activation-time provider recheck.
 
 Page models are `@Observable` classes in `SWECore` (`OverviewModel`,
-`HarnessesModel`, `SkillsModel`, `McpModel`, `McpServerRepoModel`,
+`HarnessesModel`, `SkillsModel`, `McpModel`, `WarpGateModel`, `McpServerRepoModel`,
 `PluginsModel`, `PluginCatalogModel`, `SessionsModel`, `ServiceStatusModel`,
 `DoctorModel`, `APIKeysModel`, `AccountsModel`, `OtherLimitsModel`,
 `ComputeModel`, `AgentsModel`, `ProviderVisibilityModel`, `UpdatesModel`).
@@ -170,6 +170,8 @@ scaffolds; `PageHeader` is the non-scrolling variant used by sheets.
   `docs/data-model.md`.
 
 ## Gotchas
+
+- **The Warp-Gate view never plans a sync itself** (`app/mac/Sources/SWECore/Mcp/WarpGate.swift`, `SWEApp/Pages/McpWarpGateView.swift`): what a switch would change comes from `swe mcp sync swe --all --force --dry-run --assume-…` (`WarpGateChange.assumption`), read before `gateway install`, `uninstall` or `mode` runs, and the sync that follows is always the full one, because a narrowed run keeps the `warp-gate` entry. `WarpGateBoardView`, `WarpGateConnectBody` and `WarpGateChangeBody` draw from values alone, so `WarpGateViewLayoutTests` lays every state out offscreen; `SWE_WARP_GATE_SNAPSHOT_DIR` writes a PNG per state. Never click the strip's switch, Connect or a sheet's confirm button in an app reading the real `~/.swe`: each rewrites harness configs.
 
 - **Sidebar clipping is not hit testing** (`SidebarListFrame` in `app/mac/Sources/SWEApp/Navigation/MainWindow.swift`): the rail keeps its scroll content at expanded width to preserve icon positions. `.clipped()` alone leaves that overflow intercepting page clicks ([#1892](https://github.com/starship-terminal/swe/issues/1892): the AGENTS.md Edit tab); the modifier adds `.contentShape(.rect)` at the visible list frame. Keep the title-bar toggle outside that frame because it extends beyond the rail, and never give a background `NSView` (`TitleBarReader`) a hit area. The visible width comes from `SidebarExpansion.visibleWidth`, which `SidebarExpansionTests` pins.
 

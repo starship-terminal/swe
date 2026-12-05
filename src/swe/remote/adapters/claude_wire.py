@@ -689,7 +689,7 @@ class StreamState:
         # The model as the CLI resolved it (init, a set_model answer).
         self.model = ""
         self.permission_mode = ""
-        # What ``session.options`` says (G32). ``model_choices`` is the
+        # What ``session.options`` says (G34). ``model_choices`` is the
         # handshake's list; ``asked_model`` the model the CLI was
         # started with ("" for its default), until an init names it.
         # The CLI answers an alias with the resolved id (``sonnet`` is
@@ -780,7 +780,7 @@ class StreamState:
         self._state(out, "running")
         return turn
 
-    # -- options (G32) ---------------------------------------------------
+    # -- options (G34) ---------------------------------------------------
 
     def options(self) -> dict:
         """Every option this CLI could offer, as ``session.options``

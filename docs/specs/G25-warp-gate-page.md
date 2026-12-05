@@ -83,6 +83,32 @@ Each new command's `--json` shape goes into
 [docs/json-contracts.md](../json-contracts.md) with a fixture for the
 Mac app's contract tests.
 
+As built in G26 (2026-12-05):
+
+- Each of the six commands names swe's hub file to warp-gate with
+  `--manifest`, so the two never read different files.
+- `services` rows under `connected` carry a fifth field, `off`: the
+  harness is on the per-harness off list under `warp-gate`. `connected`
+  is what the harness's file holds now; `off` is what the user asked
+  for. The connect sheet needs both: in `per_server` mode no file holds
+  the entry, and "would connect" is `supported` and not `off`.
+- `tools` also passes `--schemas` and `--refresh` through. A failed
+  refresh prints its document and exits 1, as warp-gate's does.
+- `set`, `install` and `uninstall` have no `--json` in warp-gate. swe
+  prints its own document for them (`{service, expose}` and
+  `{enabled, port, mode, sync}`) and sends warp-gate's words to stderr.
+- `mode --json` adds `changed` and `sync` to warp-gate's `{mode}`.
+  `sync` is `swe mcp sync swe --all --force` after a write while the
+  gateway is on, else null.
+- `gateway status --json` gained `mode`, `endpoint` and `binary` (the
+  `warp-gate` on PATH, or null). It runs no warp-gate, so it is how the
+  page tells "not installed" from a gateway that is off.
+- `set` runs `warp-gate set`, which is warp-gate's G4 and was not merged
+  when G26 shipped. swe depends only on the argv form
+  `set <id> --expose=<value>` and the exit status. Against a warp-gate
+  without the command it says to update warp-gate and exits 1.
+- `add` and `update` are not built: they wait for warp-gate's G13.
+
 ## Sync with `gateway.mode: single` (G27)
 
 When the gateway is enabled and the mode is `single`, a hub sync changes
@@ -120,6 +146,154 @@ When warp-gate's access token is on, sync also writes the
 `Authorization` header into the `warp-gate` entry and into every
 per-server gateway entry. That part is built with warp-gate's G10, not in
 G27.
+
+As built in G27 (2026-12-05). The rules above left these open:
+
+- **A disconnected harness runs its own copies.** A harness on the off
+  list gets no `warp-gate` entry and, for each shared server, the
+  server's own definition, as a harness that takes local servers only
+  does. The other reading, no shared server at all, would take servers
+  away from a harness without saying so. A `/mcp/<name>` URL swe wrote
+  there earlier is replaced by the copy without `--force`: left, the
+  harness would still use the gateway it was taken off.
+- **A hub with no server still settles the entry.** A sync from an
+  empty hub used to stop at once. It now goes on when there is an entry
+  to add, move or remove, so a connect or disconnect after the last
+  server went does what it says.
+- **What sync removes without `--force`.** Only what swe wrote for a
+  server the harness now reaches through the entry: its `/mcp/<name>`
+  URL, or the hub's own definition unchanged (written before the
+  gateway was on, or while the harness was disconnected), and the entry
+  itself once it should not be there. A definition the harness changed
+  (other arguments, say) is a conflict like any other: kept and counted
+  as skipped, or removed with `--force`. So a plain sync, and the one
+  `swe setup` runs, leave no second road to a server beside the entry.
+- **A conflict falls back to one entry per server.** A harness that
+  holds its own server named `warp-gate` keeps it, is reported, and has
+  its shared servers written as `/mcp/<name>` URLs, so it still reaches
+  them. A hub server by that name stops the entry for the whole run and
+  syncs as the server it is; the run says to rename it. Where that run
+  was asked about the name, an entry swe wrote under it earlier is
+  removed first, so the hub's server takes the name and no server is
+  reached twice. A run that leaves the name or a shared server out
+  (`--only`, `--except`) leaves that entry, and the servers behind it,
+  as they are. A hub server by that name with the gateway's own
+  definition is taken as the entry.
+- **The entry is never the price of a narrowed run.** It may be a
+  harness's only road to the shared servers, so sync removes it only in
+  a run that also settles every shared server for that harness. A run
+  narrowed away from any of them (`--only`, `--except`, the picker)
+  keeps the entry and says so. `tests/test_mcp_gateway_single.py`
+  (`SyncInvariantsTest`) runs all 3,456 combinations of what a harness
+  holds, the gateway settings, the selection, `--force` and whether the
+  shared server's key has a value, and holds each to six rules: no
+  shared server becomes unreachable, swe never leaves a second road to
+  one, nothing the harness changed goes without `--force`, the hub's
+  servers are not changed, a run that is not narrowed leaves the entry
+  exactly where the settings ask for it, and no `${NAME}` with no value
+  is ever written into a harness.
+- **The name is selectable.** `--only` and `--except` match `warp-gate`
+  like a server name. A run that leaves it out leaves the entry as it
+  is, and writes no `/mcp/<name>` URL beside an entry already in place.
+  A run that settles the entry clears every per-server gateway URL in
+  that harness, selected or not, because either one beside the entry
+  shows a server's tools twice.
+- **A key with no value no longer stops a `single` sync** for a server
+  every target reaches through the entry: no harness is handed its
+  definition. It still stops a run that has to hand the definition to a
+  harness (a local-only or disconnected one), and `per_server` mode is
+  unchanged.
+- **The per-harness switch of a shared server says nothing in `single`
+  mode.** Every connected harness reaches every service (Q1). The
+  Per harness view should say so for a shared server.
+- **`connect` and `disconnect` sync one harness at a time**, the entry
+  and the shared servers only, without `--force`, and adopt nothing. A
+  definition the harness changed therefore stays through both, counted
+  as skipped. A harness whose file cannot be written gets its switch
+  put back. A connect that leaves the harness without the entry (its
+  own server sits under the name) is reported as failed; its switch
+  stays on, since that is what was asked. A disconnect leaves out a
+  copy whose key has no value and names it. Both refuse a harness that
+  takes local servers only, and both refuse outright while the hub
+  holds its own server named `warp-gate`: no entry could be written,
+  and the switch under the name would be that server's.
+- **The name is reserved everywhere.** `swe mcp add` (and the web
+  page's Add, through `add_server`), `enable` and `disable` refuse
+  `warp-gate`, and `rename` refuses it as the new name. `rename
+  warp-gate <new>` and `remove warp-gate` move or delete only a server
+  that merely has the name: the gateway's own entry stays, and so does
+  the off list under the name, which is the entry's switch (renaming a
+  hub server of that name takes that server's marks along, as any
+  rename does). `--prune` never takes the entry. Adoption and
+  `discover` never pull the entry into the hub.
+- **A shared server behind the entry is held.** While any harness holds
+  the entry, `discover` calls no shared server orphaned, whatever the
+  gateway settings say, so `--prune` cannot delete it from the hub: a
+  mode change or an uninstall touches no harness file until the sync
+  that follows, and the entry is still the server's only trace in
+  between. `discover` never treats the entry as a definition either, so
+  it cannot overwrite a hub server that has the name. `swe mcp enable
+  <shared server> --for=<h>` for a connected harness only clears the
+  mark: restoring an entry beside the gateway's would show the tools
+  twice.
+- **A server switched off for a harness stays off when the entry goes.**
+  In `single` mode a connected harness reaches a shared server even if
+  the server is on that harness's own off list (Q1: same services for
+  all). The mark is still there: when the entry leaves (back to
+  `per_server`, the gateway off, a disconnect), that server is not
+  written for that harness. `swe mcp disable <shared server> --for=<h>`
+  finds nothing to switch off while the harness is connected.
+- **A key with no value, when the entry goes.** A plain sync that has to
+  hand a harness a definition whose key has no value stops and writes
+  nothing, so the entry stays. `swe setup` and `disconnect` leave that
+  one server out and name it, and take the entry out: the server could
+  not run through the gateway without its key either, and the next sync
+  after the key is stored writes it.
+- **Going back to `per_server` writes fresh entries.** Keys a user added
+  to a `/mcp/<name>` entry by hand (a timeout, say) went with the entry
+  when the harness connected, and are not restored.
+- **Owed to the web page (G30).** Its per-row sync has its own writer
+  (`webapp/pages/mcp.py::_write`), which does not know the gateway: in
+  `single` mode it shows a connected harness as missing a shared server
+  and can write that server's own definition beside the entry. The next
+  hub sync takes an unchanged copy out again. G30 should hide those
+  targets.
+- **Sync report fields.** Each target row gains `gateway_entry`,
+  `gateway_services` and `gateway_removed`; `via_gateway` keeps its
+  meaning. See [docs/json-contracts.md](../json-contracts.md).
+
+## Previewing a change (G32)
+
+The page shows the sync preview before the strip's switch, the mode
+control or a service's On switch changes anything. A plain dry run plans
+from the hub as stored, so it could only show that preview after the
+change. A dry run from the hub therefore takes four more flags:
+
+| Flag | Previews |
+|---|---|
+| `--assume-gateway=on\|off` | what `swe mcp gateway install` or `uninstall` would leave |
+| `--assume-mode=per_server\|single` | `swe mcp gateway mode` |
+| `--assume-shared=a,b` | `swe mcp gateway share` |
+| `--assume-unshared=a,b` | `swe mcp gateway unshare` |
+
+They change the gateway settings and the `shared` flags in memory for
+that run. Nothing is written, the hub included, and the report keeps
+its shape. They are refused without `--dry-run`, from another source
+than the hub, and for a name the hub does not hold.
+
+The rule, which `tests/test_mcp_gateway_single.py` (`SyncAssumeTest`)
+holds on 13,824 combinations of what a harness holds, what the hub
+stores, the change, the selection, `--force` and a missing key: a dry
+run with the flags says exactly what a plain dry run says once the
+change is really in the hub (exit status, report and printed lines).
+
+What each control runs:
+
+| Control | Preview | On confirm |
+|---|---|---|
+| Strip switch on / off | `swe mcp sync swe --all --force --dry-run --assume-gateway=on\|off` | `gateway install\|uninstall`, then the sync its `sync` field names |
+| Use one entry per harness | the same with `--assume-mode=single` | `gateway mode single`, then that sync |
+| A service's On switch, `per_server` mode | `swe mcp sync swe <harnesses that hold it> --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
 
 ## The page
 
@@ -220,6 +394,69 @@ checkbox "Keeps state per session, so don't share it". **Add** writes
 the hub entry through `swe mcp add` and, unless the checkbox is ticked,
 shares it.
 
+### As built on the Mac (G28)
+
+- **Hub services that are off go first in the Catalogue.** The spec's
+  regions had no place for a service that is in the hub and off. It is
+  listed in the Catalogue ahead of the entries not added yet, as the
+  same row, reading "In the hub" and its category. Its sheet (G29)
+  holds the On switch, so the row opens the sheet.
+- **A hub server reached at a URL stays per harness** with the reason
+  "Reached at a URL", whatever warp-gate says about it. warp-gate can
+  serve one since its G9, but `swe mcp gateway share` and the sync
+  cannot write one yet.
+- **Reasons** read: "Keeps state per session" (`stateful`), "Reached at
+  a URL" (`url`), "Needs a sign-in" (`oauth`), "Uses the older SSE
+  transport" (`sse`), "Its hub entry cannot be served" (`invalid`),
+  "Set up by hand" (`manual`). A reason warp-gate adds later shows as
+  its own word.
+- **The preview comes before the change** (G32). The strip's switch and
+  "Use one entry per harness" open a sheet that reads the dry run with
+  the matching `--assume-*` flag. Its confirm button stays off until
+  the preview is read, and a preview that cannot be read changes
+  nothing. On confirm the app runs the gateway command and then the
+  full sync that command names.
+- **With the gateway off, the mode is only a setting.** "Use one entry
+  per harness" then sets it at once, with no preview: no sync follows,
+  so none is shown or promised. The sheet says harness files change
+  when Warp-Gate is turned on, after that switch's own preview.
+- **The preview and the sync after it skip adoption** (`--no-adopt`).
+  The preview shows harness files only, so confirm changes nothing
+  else: a harness's own servers are pulled into the hub by the next
+  ordinary sync, as before.
+- **One write at a time.** `WarpGateModel` refuses a second change or
+  connect while one runs, whichever sheet asks, and the change sheet
+  stays up until its change and sync are over.
+- **Confirm reads the preview again.** The model refuses a change that
+  syncs without the preview the user confirmed, and dry-runs it again
+  first: if any harness file's plan changed since, nothing is changed
+  and the sheet shows the new preview to confirm instead. While a sync
+  is owed, every change needs its preview, the mode switch with the
+  gateway off included.
+- **A disconnect names what it left out.** A shared server whose key
+  has no value gets no copy in the disconnected harness; the Connect
+  sheet says which and which key (`targets[].missing`).
+- **A sync that did not finish is owed.** When a change went through
+  and the sync after it failed, the strip says so and offers "Finish
+  the sync", and the next change runs the full sync even if swe names
+  none (a second "Turn off" finds the gateway already off).
+- **The strip's count** reads "2 connected" in `single` mode with the
+  gateway on, and "2 would connect" before that.
+- **The install command** shown when warp-gate is missing is
+  `pipx install git+https://github.com/starship-terminal/warp-gate`
+  (`WarpGate.installCommand`), the same string the web app shows.
+- **The Per harness view** hides the gateway's own `warp-gate` row
+  (`in_hub: false`, at a loopback `/mcp` address) and, in `single`
+  mode, says under the grid that a shared server's switch does nothing
+  for a connected harness. A harness's own server by that name stays
+  in the grid, and a harness that holds only the entry keeps its
+  column.
+- **"Add custom service" opens the page's Add server sheet** until the
+  sheet of its own lands with G29. Cards do not open and every
+  catalogue entry reads "Set up by hand" until then.
+- **A service list that cannot be read** (a warp-gate too old for
+  `services`) shows swe's message with Retry above the last list read.
+
 ### Rules for both clients
 
 - Animate what changes: the view switch, cards appearing, the sheet, the
@@ -250,9 +487,10 @@ shares it.
 | G25 | This spec and the milestones | | standard |
 | G26 | Gateway settings and `swe mcp gateway` commands | warp-gate G5 and G7 | standard |
 | G27 | Single-entry sync | G26, warp-gate G3 | hard: it rewrites every harness config |
-| G28 | Mac app: Warp-Gate view and connect sheet | G26, G27 | standard |
+| G28 | Mac app: Warp-Gate view and connect sheet | G26, G27, G32 | standard |
 | G29 | Mac app: service sheet and add sheet | G28 | standard |
 | G30 | Web app: Warp-Gate view | G26, G27 | standard |
+| G32 | Sync preview of a gateway change (`--assume-*`) | G27 | hard: it is in the sync path |
 
 Both views wait for G27 as well as G26: their Connect controls and the
 mode switch do nothing until the single-entry sync exists.

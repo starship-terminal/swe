@@ -285,7 +285,7 @@ class CodexAppServerAdapter:
                 state.settings[name] = value
             self._emit(state.start_events(self._caps, self._session_id))
         if self._caps.can_set("model"):
-            # The server's own list for the picker (G32), asked after the
+            # The server's own list for the picker (G34), asked after the
             # start so it never holds the start up; it arrives as one more
             # session.options. A refused or late one leaves the value
             # alone (the keeper keeps the list it last had).
