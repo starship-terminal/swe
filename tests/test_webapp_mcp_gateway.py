@@ -1149,6 +1149,18 @@ class TestGateScript(unittest.TestCase):
           process.stdout.write(JSON.stringify([before, after, gateView()]));""")
         self.assertEqual(got, ["harness", "gateway", "harness"])
 
+    def test_a_not_through_the_gate_link_opens_per_harness_on_that_server(self):
+        """The in-memory choice wins over storage, so the link has to change
+        it too, and the server's name goes on to the page."""
+        got = self.run_js("""
+          const seen = [];
+          globalThis.mcpShared = { render: (animate, name) => seen.push([animate, name, gateView()]) };
+          gateSetView("gateway");
+          const before = gateView();
+          gateOpenPerHarness("repl");
+          process.stdout.write(JSON.stringify([before, gateView(), seen, store["swe.mcpView"]]));""")
+        self.assertEqual(got, ["gateway", "harness", [[True, None, "gateway"], [True, "repl", "harness"]], "harness"])
+
     def test_a_late_removal_reply_paints_only_while_the_view_is_on_screen(self):
         got = self.run_js("""
           globalThis.currentRoute = () => route;

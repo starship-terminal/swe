@@ -99,11 +99,17 @@ function gateBindSwitch() {
   }
 }
 
+/* The one place the chosen view is recorded: in memory (it wins over
+ * storage, see gateView) and in storage for the next visit. */
+function gateRememberView(view) {
+  gate.view = view;
+  try { localStorage.setItem(GATE_VIEW_KEY, view); } catch { /* private window */ }
+}
+
 function gateSetView(view) {
   const was = gateView();
   if (view === was) return;
-  gate.view = view;
-  try { localStorage.setItem(GATE_VIEW_KEY, view); } catch { /* private window */ }
+  gateRememberView(view);
   gate.from = was;
   gate.animate = true;
   globalThis.mcpShared.render(true);
@@ -472,7 +478,7 @@ function gateBindResults() {
 
 /* A "Not through the gate" row's link: the Per harness view, on that server. */
 function gateOpenPerHarness(name) {
-  try { localStorage.setItem(GATE_VIEW_KEY, "harness"); } catch { /* private window */ }
+  gateRememberView("harness");
   gate.from = "gateway";
   globalThis.mcpShared.render(true, name);
 }
