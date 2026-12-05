@@ -221,7 +221,9 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
   // stream that stays up brings no catch-up to prompt it. One pass runs at a time; one asked for meanwhile follows.
   let lookupTimer: unknown = null;
   let lookupAttempt = 0;
-  let lookupRunning = false;
+  // The generation whose lookup pass is running (null: none). A pass left over from before a stop never holds up
+  // the next start's lookups.
+  let lookupRunning: number | null = null;
   let lookupAgain = false;
   // Each posted change's limit (OPTION_RESULT_LIMIT_MS).
   const resultLimits = new Set<unknown>();
@@ -317,12 +319,12 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
      * once. A pass that could not settle a change (no answer, an error other than 404, or the hub's receipt with no
      * result yet) asks again after a growing delay, until the change settles or its limit ends it. */
     const lookUpOptions = async (): Promise<void> => {
-      if (lookupRunning) {
+      if (lookupRunning === generation) {
         lookupAgain = true;
         return;
       }
-      lookupRunning = true;
       const mine = generation;
+      lookupRunning = mine;
       let failed = false;
       try {
         for (const name of OPTION_NAMES) {
@@ -354,7 +356,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           }
         }
       } finally {
-        lookupRunning = false;
+        if (lookupRunning === mine) lookupRunning = null;
       }
       if (mine !== generation) return;
       if (lookupAgain) {

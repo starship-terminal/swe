@@ -422,6 +422,34 @@ describe("setOption", () => {
     expect(most).toBe(1);
   });
 
+  it("a lookup left over from before a stop does not hold up the next start's lookups", async () => {
+    const t = setup();
+    const asked: string[] = [];
+    let release: () => void = () => {};
+    t.transport.on(LOOKUP, async (path) => {
+      const id = path.slice(LOOKUP.length);
+      asked.push(id);
+      if (id === "id1") await new Promise<void>((resolve) => (release = resolve)); // slow, past the stop
+      return { status: 200, body: { ok: true, session: T, command_id: id, op: "set_option", receipt: "accepted", result: { ok: true }, received_at: 1, updated_at: 2 } };
+    });
+    await skipped(t);
+    expect(asked).toEqual(["id1"]);
+    t.state().stop();
+    t.state().start();
+    await t.catchUp(40);
+    await t.state().setOption("model", "opus");
+    t.timers.advance(10_000);
+    t.transport.last.end({ kind: "closed" });
+    await drain();
+    await t.catchUp(60);
+    await drain();
+    expect(asked).toEqual(["id1", "id2"]);
+    expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: null });
+    release();
+    await drain();
+    expect(t.state().sessionOptions.model).toMatchObject({ pending: null, error: null });
+  });
+
   it("a lookup answered after its change settled does not touch the change sent after it", async () => {
     const t = setup();
     t.state().start();
