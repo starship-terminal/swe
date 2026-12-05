@@ -33,6 +33,8 @@ import io
 import json
 import re
 import secrets
+import sys
+import threading
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -116,15 +118,29 @@ def single_reach(settings: dict | None = None, registry: dict | None = None,
     return {row["harness"] for row in rows if row["supported"] and row["connected"]}
 
 
-def is_gate_entry(row: dict) -> bool:
+def entry_holders(registry: dict | None = None) -> set[str]:
+    """The harnesses whose file holds the gateway's one entry under the name
+    ``warp-gate``: defined as a URL at a loopback ``/mcp``, the same test
+    the Connect sheet's rows use. A harness's own server by that name (the
+    conflict sync reports) is not in the set."""
+    from swe.mcp import gateway_commands as gc
+
+    rows = gc.connection_rows(registry if registry is not None else _readonly_registry())
+    return {row["harness"] for row in rows if row["connected"]}
+
+
+def is_gate_entry(row: dict, holders: set[str]) -> bool:
     """Whether an inventory row is the gateway's own entry: named
-    ``warp-gate``, held by no hub server, and defined as a URL at a
-    loopback ``/mcp``. A harness's own server by that name (the conflict
-    sync reports) is an ordinary server."""
+    ``warp-gate``, held by no hub server, and every harness that has it
+    holds the loopback ``/mcp`` entry (``holders``, from ``entry_holders``).
+    A row where one harness holds the entry and another its own server
+    under that name is not: it is decided per harness, and the page lists
+    the entry's harnesses in ``gate_in``."""
     from swe.mcp import gateway as gw
 
+    places = set(row.get("harnesses") or [])
     return (row.get("name") == gw.GATE_NAME and not row.get("in_hub")
-            and gw.is_single_entry({"url": row.get("url"), "command": row.get("command")}))
+            and bool(places) and places <= holders)
 
 
 def via_gate(name: str, hub: dict, settings: dict, reach: set[str]) -> list[str]:
@@ -134,17 +150,44 @@ def via_gate(name: str, hub: dict, settings: dict, reach: set[str]) -> list[str]
     return sorted(reach) if gw.runs_on_gateway(hub.get(name), settings) else []
 
 
+class _OwnStream:
+    """A stream for ``redirect_stdout``/``redirect_stderr`` that keeps what
+    the capturing thread writes and hands every other thread's output on to
+    the stream it replaced: the redirect swaps the whole process's streams
+    for as long as a sync runs, and a page read on another thread (a parse
+    warning) must not end up in a write's error text."""
+
+    def __init__(self, buffer: io.StringIO, original) -> None:
+        self._buffer, self._original = buffer, original
+        self._owner = threading.get_ident()
+
+    def write(self, text: str) -> int:
+        target = self._buffer if threading.get_ident() == self._owner else self._original
+        return target.write(text)
+
+    def flush(self) -> None:
+        if threading.get_ident() != self._owner:
+            self._original.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+    def __getattr__(self, name: str):
+        return getattr(self._original, name)
+
+
 def _capture(fn, *args, **kwargs):
     """``(code, stdout, stderr)`` of a command run in process, its ANSI
     colour stripped. The caller holds the write lock: the redirect swaps
-    the process's streams. An exception is a failure whose message is the
+    the process's streams, and ``_OwnStream`` keeps other threads' output
+    out of what is captured. An exception is a failure whose message is the
     last line of stderr."""
     from swe.console import strip_ansi
 
     out, err = io.StringIO(), io.StringIO()
     code = 1
     try:
-        with redirect_stdout(out), redirect_stderr(err):
+        with redirect_stdout(_OwnStream(out, sys.stdout)), redirect_stderr(_OwnStream(err, sys.stderr)):
             code = fn(*args, **kwargs)
     except PageError:
         raise
@@ -222,8 +265,8 @@ def derive_state(binary, enabled: bool, reachable: bool) -> str:
 def offers(state: str, mode: str, supported: bool, off: bool, connected: bool) -> dict:
     """What the Connect sheet offers one harness, and the strip's switch
     and catalogue in each state. Written down once and tested for every
-    combination (``tests/test_webapp_mcp_gateway.py``); the page's script
-    (``mcpGateRowOffer``) holds the same table.
+    combination (``tests/test_webapp_mcp_gateway.py``). The page's script
+    holds no copy: it reads the answers from the payload's ``offers``.
 
     ``row``: ``unsupported`` (its config takes local servers only),
     ``connected`` (its file holds the entry), ``connect`` (a Connect
@@ -336,6 +379,11 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     }
 
 
+def _count(value) -> int | None:
+    """A count warp-gate printed, or None: a bool or anything else is not one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def _service_row(row: dict, hub: dict, holders: dict) -> dict:
     """One warp-gate service row as the page gets it: every field warp-gate
     printed (a key is a name and ``saved``, never a value), the shipped
@@ -345,7 +393,10 @@ def _service_row(row: dict, hub: dict, holders: dict) -> dict:
     URL, which ``swe mcp gateway share`` still refuses."""
     out = {k: row.get(k) for k in (
         "id", "title", "description", "source", "on", "gateable", "why_not", "state", "error",
-        "tools", "tools_unlisted", "indexed_at", "expose", "calls", "call_errors", "last_call")}
+        "indexed_at", "expose", "last_call")}
+    # Counts reach the page's HTML as they are: only a whole number passes.
+    for k in ("tools", "tools_unlisted", "calls", "call_errors"):
+        out[k] = _count(row.get(k))
     out["keys"] = [{"name": str(k.get("name")), "saved": bool(k.get("saved"))}
                    for k in row.get("keys") or [] if isinstance(k, dict) and k.get("name")]
     out["category"] = _category(row.get("category"))
@@ -414,6 +465,9 @@ def _parse_change(body: dict) -> dict:
         if not isinstance(change.get("on"), bool):
             raise PageError(422, "bad_on", "on must be true or false")
         return {"kind": kind, "id": _service_id(change), "on": change["on"]}
+    if kind == "sync" and change.get("id") is not None:
+        # The sync a failed service change still owes: that service only.
+        return {"kind": kind, "id": _service_id(change)}
     return {"kind": kind}
 
 
@@ -425,7 +479,7 @@ def _assume_flags(change: dict) -> list[str]:
     being made."""
     kind = change["kind"]
     if kind == "sync":
-        return []  # the sync a failed change still owes: the hub as it is
+        return []  # the sync a failed change still owes: the hub as it is, no assumption
     if kind in ("install", "uninstall"):
         return [f"--assume-gateway={'on' if kind == 'install' else 'off'}"]
     if kind == "mode":
@@ -433,44 +487,43 @@ def _assume_flags(change: dict) -> list[str]:
     return [f"--assume-{'shared' if change['on'] else 'unshared'}={change['id']}"]
 
 
+def _service_sync(name: str) -> list[str]:
+    """``swe mcp sync swe --all --only=NAME --force``'s arguments, one
+    harness at a time (``_run_sync`` adds the harness)."""
+    from swe.webapp.pages import mcp as page
+
+    return [f"--only={page.only_pattern(name)}", *FULL_SYNC]
+
+
 def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], list[str], str | None]:
     """``(sync flags, the harnesses it runs on, why none)`` for a change.
     A mode change, an install or an uninstall syncs every harness. A
-    service switch syncs only the harnesses that hold that server: in
-    ``per_server`` mode, swapping each between its own entry and its
-    gateway URL (``--force``); in ``single`` mode only turning it on, to
-    take out the copy a harness already holds, which would show the tools
-    twice beside the warp-gate entry (without ``--force``: a copy the
-    harness changed stays); with the gateway off sync writes the same
-    either way."""
+    service switch, with the gateway on, syncs every harness for that one
+    service (``--only=NAME --force``), in either mode: in ``per_server``
+    mode it swaps each harness between its own entry and its gateway URL;
+    in ``single`` mode turning it off gives each connected harness its own
+    copy (warp-gate stops serving it, so the one entry no longer reaches
+    it) and turning it on takes out the copies the entry now covers. With
+    the gateway off a switch is the hub flag alone: sync writes the same
+    either way. A ``sync`` change is the service's sync again, or the full
+    one, after a failure."""
     from swe.mcp import gateway_commands as gc
-    from swe.webapp.pages import mcp as page
 
     settings = settings or gc.current_settings()
-    if change["kind"] == "mode" and not settings["enabled"]:
+    names = [row["harness"] for row in gc.connection_rows(_readonly_registry())]
+    kind = change["kind"]
+    if kind == "mode" and not settings["enabled"]:
         # `swe mcp gateway mode` names no sync while the gateway is off: the
         # mode changes nothing sync writes until Warp-Gate is turned on.
         return [], [], ("No harness file changes: the gateway is off, so the mode takes effect when "
                         "Warp-Gate is turned on, and that switch shows the sync first.")
-    if change["kind"] != "service":
-        names = [row["harness"] for row in gc.connection_rows(_readonly_registry())]
-        return list(FULL_SYNC), names, None
-    if not settings["enabled"]:
-        return [], [], "The gateway is off, so no harness file changes."
-    single = settings["mode"] == "single"
-    if single and not change["on"]:
-        return [], [], ("No harness file changes: every connected harness reaches every "
-                        "service through the one warp-gate entry, and warp-gate picks "
-                        "this up from the hub within seconds.")
-    holders = next((row.get("harnesses") or [] for row, _ in page.inventory()[1]
-                    if row["name"] == change["id"]), [])
-    if not holders:
-        return [], [], ("No harness file changes: every connected harness reaches every "
-                        "service through the one warp-gate entry, and warp-gate picks "
-                        "this up from the hub within seconds." if single
-                        else "No harness holds this server, so no harness file changes.")
-    flags = [f"--only={page.only_pattern(change['id'])}", "--no-interactive", "--no-adopt"]
-    return (flags if single else [*flags, "--force"]), list(holders), None
+    if kind == "service":
+        if not settings["enabled"]:
+            return [], [], "The gateway is off, so no harness file changes."
+        return _service_sync(change["id"]), names, None
+    if kind == "sync" and change.get("id"):
+        return _service_sync(change["id"]), names, None
+    return list(FULL_SYNC), names, None
 
 
 def _digest(path) -> str | None:
@@ -612,9 +665,16 @@ def _apply(ctx, body: dict) -> dict:
         if not hmac.compare_digest(fingerprint.encode("utf-8"), plan["fingerprint"].encode("utf-8")):
             raise PageError(409, "plan_changed",
                             "The configs changed since the preview. Preview again before applying.")
+        if plan["error"]:
+            # The dry run stopped, so the sync after the change would stop
+            # the same way and leave a harness holding an entry the change
+            # took away. Nothing has changed yet.
+            raise PageError(409, "plan_failed", f"The preview could not finish: {plan['error']} "
+                                                "Fix that first; nothing was changed.")
         # Which harnesses the sync runs on is settled before the change, from
         # the files as the preview saw them.
         flags, wanted, why = _sync_plan(change)
+        before = _settings_now()
         kind = change["kind"]
         if kind == "service":
             code, _, err = _capture_cli(["share" if change["on"] else "unshare", change["id"]])
@@ -631,11 +691,55 @@ def _apply(ctx, body: dict) -> dict:
             if code or data is None:
                 raise _refuse(f"{kind}_refused", err)
         result = {"report": None, "error": None, "failed": []}
-        if flags:
+        drift = _drift(change, before) if flags else None
+        if drift:
+            # The change did not leave the hub as the preview assumed (a
+            # settings edit between the preview and now, or a command that
+            # wrote something else), so the sync would write something the
+            # sheet never showed. It stops; preview and finish it.
+            error = (f"{drift} The sync was not run; preview it again to finish.")
+            result = {"report": None, "error": error,
+                      "failed": [{"harness": h, "error": error} for h in wanted]}
+        elif flags:
             result = _run_sync(flags, wanted, dry_run=False)
     return {"change": change, "sync": bool(flags), "note": why,
             "harnesses": _plan_rows(result["report"]) if result["report"] else [],
             "error": result["error"], "failed": result["failed"]}
+
+
+def _settings_now() -> dict:
+    """The gateway settings and each hub server's ``shared`` flag, as the
+    change is checked against them."""
+    from swe.mcp import cli as mcp_cli
+    from swe.mcp import gateway as gw
+    from swe.mcp import gateway_commands as gc
+
+    settings = gc.current_settings()
+    return {**{k: settings[k] for k in ("enabled", "port", "mode")},
+            "shared": sorted(n for n, cfg in mcp_cli.get_hub_servers().items() if gw.is_shared(cfg))}
+
+
+def _drift(change: dict, before: dict) -> str | None:
+    """Why the hub is not what the preview assumed after ``change`` (None
+    when it is): ``before`` with only the change's own difference applied
+    must equal the settings now, port and every shared flag included."""
+    expected = {**before, "shared": list(before["shared"])}
+    kind = change["kind"]
+    if kind in ("install", "uninstall"):
+        expected["enabled"] = kind == "install"
+    elif kind == "mode":
+        expected["mode"] = change["value"]
+    elif kind == "service":
+        names = set(before["shared"])
+        (names.add if change["on"] else names.discard)(change["id"])
+        expected["shared"] = sorted(names)
+    now = _settings_now()
+    wrong = [k for k in ("enabled", "mode", "port", "shared") if now[k] != expected[k]]
+    if not wrong:
+        return None
+    words = {"enabled": "whether the gateway is on", "mode": "its mode", "port": "its port",
+             "shared": "which services are shared"}
+    return f"The hub's settings are not what the preview assumed ({', '.join(words[k] for k in wrong)})."
 
 
 def _capture_cli(argv: list[str]) -> tuple[int, str, str]:

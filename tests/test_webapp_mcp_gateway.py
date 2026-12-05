@@ -197,6 +197,17 @@ class TestGatePayload(GateHome, unittest.TestCase):
         for payload in (self.get(), mcp.get(self.ctx, {})):
             self.assertNotIn(NOTION_TOKEN, json.dumps(payload))
 
+    def test_counts_that_are_not_whole_numbers_never_reach_the_page(self):
+        """The page puts a count into its HTML as it is."""
+        self.services(svc("notion", tools="<img src=x onerror=alert(1)>", tools_unlisted=True,
+                          calls=-3, call_errors=2.5))
+        row = self.get()["services"][0]
+        self.assertEqual((row["tools"], row["tools_unlisted"], row["calls"], row["call_errors"]),
+                         (None, None, None, None))
+        self.services(svc("notion", tools=4, tools_unlisted=0, calls=7, call_errors=1))
+        row = self.get()["services"][0]
+        self.assertEqual((row["tools"], row["tools_unlisted"], row["calls"], row["call_errors"]), (4, 0, 7, 1))
+
     def test_unknown_categories_read_as_other(self):
         self.services(svc("odd", category="made-up"))
         self.assertEqual(self.get()["services"][0]["category"], "other")
@@ -250,6 +261,31 @@ class TestAssumeFlags(GateHome, unittest.TestCase):
         code, out, err = _mcp_gate._capture(boom)
         self.assertEqual(code, 1)
         self.assertIn("disk gone", err)
+
+    def test_a_capture_keeps_what_another_thread_prints_out_of_the_error_text(self):
+        """The redirect swaps the process's streams, so a page read on
+        another thread (a parse warning) must reach the real stream, not the
+        write's error text."""
+        import io
+        import sys
+        import threading
+
+        def command():
+            def noise():
+                print("a parse warning from a page read", file=sys.stderr)
+                print("and some stdout", file=sys.stdout)
+            t = threading.Thread(target=noise)
+            t.start()
+            t.join()
+            print("sync stopped at cursor", file=sys.stderr)
+            return 1
+
+        real_out, real_err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "stdout", real_out), patch.object(sys, "stderr", real_err):
+            code, out, err = _mcp_gate._capture(command)
+        self.assertEqual((code, out.strip(), err.strip()), (1, "", "sync stopped at cursor"))
+        self.assertIn("parse warning", real_err.getvalue())
+        self.assertIn("some stdout", real_out.getvalue())
 
     def test_a_hub_entry_with_neither_command_nor_url_is_invalid(self):
         servers = self.hub_data()["mcpServers"]
@@ -316,8 +352,8 @@ class TestPayloadOffersFollowTheHub(GateHome, unittest.TestCase):
 
 class TestChanges(GateHome, unittest.TestCase):
     """gateway_preview and gateway_apply: the sync that follows a change is
-    previewed against a scratch hub, and applied only with that preview's
-    fingerprint."""
+    previewed with swe's own dry run and the ``--assume-*`` flags, and
+    applied only with that preview's fingerprint."""
 
     MODE = "per_server"
     ENABLED = False
@@ -372,11 +408,14 @@ class TestChanges(GateHome, unittest.TestCase):
         self.assertEqual({p: b for p, b in self.snapshot().items() if p != self.cursor},
                          {p: b for p, b in before.items() if p != self.cursor})
 
-    def test_a_service_switch_in_per_server_mode_syncs_only_the_harnesses_that_hold_it(self):
+    def test_a_service_switch_in_per_server_mode_syncs_only_that_service_in_every_harness(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
         plan = self.preview(kind="service", id="linear", on=True)
-        self.assertEqual([r["harness"] for r in plan["harnesses"]], ["claude"])
-        self.assertEqual(plan["harnesses"][0]["updated"], ["linear"])
+        self.assertEqual([r["harness"] for r in plan["harnesses"]], ["claude", "cursor", "codex"])
+        claude = plan["harnesses"][0]
+        self.assertEqual(claude["updated"], ["linear"])
+        for row in plan["harnesses"]:  # nothing but linear is in any list
+            self.assertLessEqual(set(row["added"] + row["updated"] + row["pruned"]), {"linear"})
         self.assertNotIn("linear", self.hub_data()["mcpServers"]["linear"].get("shared", []))
         reply = self.apply(plan, kind="service", id="linear", on=True)
         self.assertEqual(reply["failed"], [])
@@ -388,17 +427,43 @@ class TestChanges(GateHome, unittest.TestCase):
         self.assertNotIn("shared", self.hub_data()["mcpServers"]["linear"])
         self.assertEqual(self.entry_of(self.claude)["linear"]["command"], "node")
 
-    def test_a_service_switch_in_single_mode_changes_no_file_when_no_harness_holds_it(self):
+    def test_turning_a_service_off_in_single_mode_gives_each_connected_harness_its_own_copy(self):
+        """warp-gate stops serving it, so the one entry no longer reaches
+        it: the sync after the change writes the copy, and the preview
+        (``--assume-unshared``) lists it before anything is changed."""
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
-        self.claude.write_text(json.dumps({"mcpServers": {}}))
-        plan = self.preview(kind="service", id="linear", on=True)
-        self.assertFalse(plan["sync"])
-        self.assertIn("No harness file changes", plan["note"])
-        before = {p: b for p, b in self.snapshot().items() if p != self.hub}
-        reply = self.apply(plan, kind="service", id="linear", on=True)
-        self.assertFalse(reply["sync"])
-        self.assertTrue(self.hub_data()["mcpServers"]["linear"]["shared"])
-        self.assertEqual({p: b for p, b in self.snapshot().items() if p != self.hub}, before)
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        self.claude.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
+        plan = self.preview(kind="service", id="notion", on=False)
+        self.assertTrue(plan["sync"])
+        self.assertIsNone(plan["error"])
+        by = {r["harness"]: r for r in plan["harnesses"]}
+        self.assertEqual((by["claude"]["added"], by["cursor"]["added"]), (["notion"], ["notion"]))
+        self.assertTrue(self.hub_data()["mcpServers"]["notion"]["shared"])  # nothing changed yet
+        self.assertNotIn("notion", self.entry_of(self.claude))
+        reply = self.apply(plan, kind="service", id="notion", on=False)
+        self.assertEqual((reply["error"], reply["failed"]), (None, []))
+        self.assertNotIn("shared", self.hub_data()["mcpServers"]["notion"])
+        for path in (self.claude, self.cursor):
+            self.assertEqual(self.entry_of(path)["notion"]["command"], "npx")
+            self.assertIn("warp-gate", self.entry_of(path))  # the entry stays
+        # And back on: the copies the entry now covers are taken out.
+        on = self.preview(kind="service", id="notion", on=True)
+        self.assertEqual({r["harness"]: r["removed"] for r in on["harnesses"]}["claude"], ["notion"])
+        self.apply(on, kind="service", id="notion", on=True)
+        self.assertNotIn("notion", self.entry_of(self.claude))
+        self.assertNotIn("notion", self.entry_of(self.cursor))
+
+    def test_a_service_switch_syncs_only_that_service(self):
+        """``--only`` keeps every other server's file entry as it is."""
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        self.claude.write_text(json.dumps({"mcpServers": {
+            "warp-gate": entry, "linear": {"command": "node", "args": ["/my/own/linear"]}}}))
+        plan = self.preview(kind="service", id="notion", on=False)
+        self.apply(plan, kind="service", id="notion", on=False)
+        self.assertEqual(self.entry_of(self.claude)["linear"]["args"], ["/my/own/linear"])
 
     def test_a_service_switch_with_the_gateway_off_changes_only_the_hub(self):
         plan = self.preview(kind="service", id="linear", on=True)
@@ -419,9 +484,9 @@ class TestChanges(GateHome, unittest.TestCase):
             reply = self.apply(plan, kind="service", id="notion", on=False)
         self.assertNotIn("shared", self.hub_data()["mcpServers"]["notion"])  # the hub did change
         self.assertTrue(reply["error"])
-        self.assertEqual([f["harness"] for f in reply["failed"]], ["cursor"])
+        self.assertEqual([f["harness"] for f in reply["failed"]], ["cursor", "codex"])
         self.assertIn("disk full", reply["failed"][0]["error"])
-        # claude's own file did change, and the failed harness is only cursor.
+        # claude's own file did change; cursor is where it stopped, codex was never reached.
         self.assertEqual(self.entry_of(self.claude)["notion"]["command"], "npx")
 
     def test_a_mode_change_previews_the_full_sync_and_a_narrowed_one_would_keep_the_entry(self):
@@ -500,6 +565,96 @@ class TestChanges(GateHome, unittest.TestCase):
         plan = self.preview(kind="mode", value="single")
         reply = self.apply(plan, kind="mode", value="single")
         self.assertNotIn(NOTION_TOKEN, json.dumps([plan, reply]))
+
+    def test_nothing_the_page_says_holds_a_secret_value_for_an_install_either(self):
+        plan = self.preview(kind="install")  # per_server: notion becomes its gateway URL
+        reply = self.apply(plan, kind="install")
+        self.assertTrue(any("notion" in r["updated"] for r in plan["harnesses"]))
+        self.assertNotIn(NOTION_TOKEN, json.dumps([plan, reply, self.get()]))
+
+    def test_a_preview_that_could_not_finish_cannot_be_applied(self):
+        """A dry run that stops (a service's key is not saved) would have
+        the sync after the change stop the same way, leaving a harness
+        holding an entry the change took away. Its own fingerprint matches,
+        so apply refuses on the error."""
+        from swe.mcp.secrets import remove_secret
+
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+        remove_secret("NOTION_TOKEN")
+        plan = self.preview(kind="uninstall")
+        self.assertTrue(plan["error"])
+        before = self.snapshot()
+        with self.assertRaises(PageError) as caught:
+            self.apply(plan, kind="uninstall")
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "plan_failed"))
+        self.assertIn(plan["error"], str(caught.exception))
+        self.assertEqual(self.calls(), [])  # warp-gate was never asked
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.hub_data()["gateway"]["enabled"])
+
+    def test_a_service_sync_that_failed_can_be_run_again_for_that_service_alone(self):
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
+        change = {"kind": "service", "id": "notion", "on": False}
+        plan = self.preview(**change)
+        real = mcp_cli.get_tool_saver
+
+        def saver(tool):
+            if tool == "cursor":
+                return lambda servers, path: (_ for _ in ()).throw(OSError("disk full"))
+            return real(tool)
+        with patch.object(mcp_cli, "get_tool_saver", side_effect=saver):
+            reply = self.apply(plan, **change)
+        self.assertEqual([f["harness"] for f in reply["failed"]], ["cursor", "codex"])
+        self.assertEqual(self.entry_of(self.cursor)["notion"]["command"], "npx")  # it stopped there
+        # What the page owes is that service's sync: the hub as it is, no assumption.
+        seen = []
+        real_sync = mcp_cli._sync
+
+        def spy(args, report, *a, **k):
+            seen.append(list(args))
+            return real_sync(args, report, *a, **k)
+        with patch.object(mcp_cli, "_sync", side_effect=spy):
+            retry = self.preview(kind="sync", id="notion")
+        self.assertTrue(all("--only=notion" in a and "--force" in a and "--dry-run" in a for a in seen))
+        self.assertFalse(any(x.startswith("--assume-") for a in seen for x in a))
+        # (a forced sync may also list a harness that took its write already)
+        self.assertLessEqual({"cursor", "codex"}, {r["harness"] for r in retry["harnesses"] if r["changes"]})
+        done = self.apply(retry, kind="sync", id="notion")
+        self.assertEqual((done["error"], done["failed"]), (None, []))
+        self.assertEqual(self.entry_of(self.cursor)["notion"]["command"], "npx")
+        self.assertNotIn("shared", self.hub_data()["mcpServers"]["notion"])  # the hub was not touched
+        self.assertEqual(self.calls(), [])  # and warp-gate was not asked again
+        with self.assertRaises(PageError):  # a sync of a service the hub lacks
+            self.preview(kind="sync", id="ghost")
+
+    def test_a_hub_that_is_not_what_the_preview_assumed_stops_before_the_sync(self):
+        """The change is made, but the sync would write what the sheet never
+        showed: it stops, names every harness it did not reach, and the
+        strip can finish it from a fresh preview."""
+        change = {"kind": "install"}
+        plan = self.preview(**change)
+        real = _mcp_gate._gateway_cli
+
+        def other_mode(argv):
+            code, data, err = real(argv)
+            self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+            return code, data, err
+        files = {p: b for p, b in self.snapshot().items() if p != self.hub}
+        with patch.object(_mcp_gate, "_gateway_cli", side_effect=other_mode):
+            reply = self.apply(plan, **change)
+        self.assertIn("not what the preview assumed", reply["error"])
+        self.assertIn("its mode", reply["error"])
+        self.assertEqual([f["harness"] for f in reply["failed"]], ["claude", "cursor", "codex"])
+        self.assertEqual({p: b for p, b in self.snapshot().items() if p != self.hub}, files)  # no harness file written
+
+    def test_drift_is_what_the_change_does_not_explain(self):
+        before = _mcp_gate._settings_now()
+        self.assertIsNone(_mcp_gate._drift({"kind": "sync"}, before))
+        # The gateway is off here: an install should have turned it on, an uninstall of one that was on, off.
+        self.assertIn("whether the gateway is on", _mcp_gate._drift({"kind": "install"}, before) or "")
+        self.assertIsNone(_mcp_gate._drift({"kind": "uninstall"}, {**before, "enabled": True}))
+        self.assertIn("which services are shared",
+                      _mcp_gate._drift({"kind": "service", "id": "linear", "on": True}, before) or "")
 
 
 class TestConnect(GateHome, unittest.TestCase):
@@ -740,6 +895,23 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
         self.assertEqual(self.entry_of(self.cursor), {"warp-gate": {"url": f"http://127.0.0.1:{self.port}/mcp"}})
 
 
+    def test_the_entry_in_one_harness_and_a_server_of_its_own_in_another_is_decided_per_harness(self):
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        self.claude.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"warp-gate": {"command": "my-own", "args": ["x"]}}}))
+        row = next(s for s in mcp.get(self.ctx, {})["servers"] if s["name"] == "warp-gate")
+        self.assertFalse(row["gate_entry"])  # not wholly the entry
+        self.assertEqual(row["gate_in"], ["claude"])
+        # cursor's own server is copied like any other.
+        plan = self.post("preview", {"server": "warp-gate", "source": "cursor", "targets": ["codex"], "replace": []})
+        self.assertEqual(plan["harnesses"][0]["harness"], "codex")
+        # The entry is never a source, and never replaced by a copy.
+        for request in ({"server": "warp-gate", "source": "claude", "targets": ["codex"], "replace": []},
+                        {"server": "warp-gate", "source": "cursor", "targets": ["claude"], "replace": ["claude"]}):
+            with self.assertRaises(PageError) as caught:
+                self.post("preview", request)
+            self.assertEqual((caught.exception.status, caught.exception.code), (422, "reserved_name"))
+
     def test_a_harnesss_own_server_named_warp_gate_keeps_its_row_and_its_sync(self):
         self.claude.write_text(json.dumps({"mcpServers": {"warp-gate": {"command": "my-own", "args": ["x"]}}}))
         row = next(s for s in mcp.get(self.ctx, {})["servers"] if s["name"] == "warp-gate")
@@ -814,14 +986,17 @@ class TestSharingWhereACopyIsHeld(GateHome, unittest.TestCase):
         self.assertTrue(self.hub_data()["mcpServers"]["linear"]["shared"])
         self.assertNotIn("linear", self.entry_of(self.claude))
 
-    def test_with_no_copy_held_nothing_is_synced_and_turning_off_never_is(self):
+    def test_a_switch_syncs_with_the_gateway_on_and_not_with_it_off(self):
         on = self.post("gateway_preview", {"change": {"kind": "service", "id": "linear", "on": True}})
-        self.assertTrue(on["sync"])  # claude holds linear in GateHome
-        self.claude.write_text(json.dumps({"mcpServers": {}}))
-        again = self.post("gateway_preview", {"change": {"kind": "service", "id": "linear", "on": True}})
-        self.assertFalse(again["sync"])
+        self.assertTrue(on["sync"])
         off = self.post("gateway_preview", {"change": {"kind": "service", "id": "notion", "on": False}})
-        self.assertFalse(off["sync"])
+        self.assertTrue(off["sync"])  # in single mode too: each connected harness gets a copy
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": False, "port": self.port, "mode": "single"})
+        for change in ({"kind": "service", "id": "linear", "on": True},
+                       {"kind": "service", "id": "notion", "on": False}):
+            plan = self.post("gateway_preview", {"change": change})
+            self.assertFalse(plan["sync"], change)
+            self.assertIn("no harness file changes", plan["note"])
 
 
 class TestGateRoutes(GateHome, HubBase):
@@ -880,7 +1055,10 @@ class TestGateScript(unittest.TestCase):
                    " setItem: (k, v) => { store[k] = String(v); } };\n"
                    "globalThis.window = globalThis;\n")
         source = prelude + self.PAGE.read_text(encoding="utf-8") + "\n" + body
-        done = subprocess.run(["node", "-e", source], capture_output=True, text=True, timeout=30)
+        # From a file: one argument to node -e is capped at 128 KB on Linux.
+        script = temp_dir(self) / "run.js"
+        script.write_text(source, encoding="utf-8")
+        done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
@@ -907,6 +1085,36 @@ class TestGateScript(unittest.TestCase):
         got = self.run_js("""process.stdout.write(JSON.stringify(
           ["running", "idle", "error", "off"].map((s) => [GATE_ARROW[s], GATE_STATE_WORD[s]])));""")
         self.assertEqual(got, [["green", "Running"], ["grey", "Idle"], ["red", "Error"], ["grey", "Off"]])
+
+    def test_the_sync_a_failed_change_leaves_is_that_services_or_the_full_one(self):
+        got = self.run_js("""
+          const out = [];
+          const step = (change, failed) => { gateOwe(change, failed); out.push(gate.owed); };
+          gate.owed = null;
+          step({ kind: "service", id: "notion", on: false }, true);   // that service's sync
+          step({ kind: "service", id: "notion", on: false }, false);  // a later write of it that works clears it
+          step({ kind: "service", id: "notion", on: true }, true);
+          step({ kind: "service", id: "linear", on: true }, true);    // two services owed: the full sync covers both
+          step({ kind: "service", id: "linear", on: true }, false);   // one service's success leaves the full one owed
+          step({ kind: "sync" }, false);                              // the full sync, finished
+          step({ kind: "install" }, true);
+          step({ kind: "service", id: "notion", on: false }, true);   // the full one already covers it
+          step({ kind: "sync", id: "notion" }, false);                // a service's retry leaves the full one
+          step({ kind: "mode", value: "single" }, false);
+          process.stdout.write(JSON.stringify(out));""")
+        self.assertEqual(got, [{"kind": "sync", "id": "notion"}, None, {"kind": "sync", "id": "notion"},
+                               {"kind": "sync"}, {"kind": "sync"}, None, {"kind": "sync"}, {"kind": "sync"},
+                               {"kind": "sync"}, None])
+        sheet = self.run_js("""
+          gate.data = { services: [{ id: "notion", title: "Notion" }], catalogue: [], not_through: [] };
+          const own = gateChangeCopy({ kind: "sync", id: "notion" });
+          const on = gateChangeCopy({ kind: "service", id: "notion", on: true });
+          const off = gateChangeCopy({ kind: "service", id: "notion", on: false });
+          process.stdout.write(JSON.stringify([own.lead({}), on.lead({ settings: { enabled: true } }),
+            off.lead({ settings: { enabled: true } }), off.lead({ settings: { enabled: false } })]));""")
+        self.assertIn("last change to Notion", sheet[0])
+        self.assertIn("gets its own copy back", sheet[2])
+        self.assertNotIn("copy", sheet[3])
 
     def test_the_view_opens_on_the_last_one_used_and_on_per_harness_the_first_time(self):
         got = self.run_js("""

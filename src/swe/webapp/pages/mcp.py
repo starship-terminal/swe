@@ -126,9 +126,16 @@ def _add_gateway(servers: list[dict], raw_rows: list[dict]) -> dict:
         reach = _mcp_gate.single_reach(settings, hub=hub)
     except (OSError, ValueError):
         settings, hub, reach = {"enabled": False, "port": gw.DEFAULT_PORT, "mode": gw.DEFAULT_MODE}, {}, set()
+    try:
+        holders = _mcp_gate.entry_holders()
+    except (OSError, ValueError):
+        holders = set()
     for row, raw in zip(servers, raw_rows):
         row["via_gate"] = _mcp_gate.via_gate(row["name"], hub, settings, reach)
-        row["gate_entry"] = _mcp_gate.is_gate_entry(raw)
+        row["gate_entry"] = _mcp_gate.is_gate_entry(raw, holders)
+        # Harnesses holding the gateway's entry under a name that is also
+        # another harness's own server (the conflict sync reports).
+        row["gate_in"] = sorted(set(raw.get("harnesses") or []) & holders) if raw.get("name") == gw.GATE_NAME else []
     return {"enabled": settings["enabled"], "mode": settings["mode"], "connected": sorted(reach)}
 
 
@@ -645,6 +652,7 @@ def _plan(request: dict) -> dict:
     to have its definition replaced must still have its own."""
     from swe.harness.registry import load_registry_readonly
     from swe.mcp import cli as mcp_cli
+    from swe.mcp import gateway as gw
     from swe.mcp.inventory import server_inventory
     from swe.mcp.secrets import load_secrets
 
@@ -660,9 +668,13 @@ def _plan(request: dict) -> dict:
         raise PageError(422, "comma_name",
                         "swe can't sync a server whose name has a comma on its own. "
                         "Use swe mcp sync on the hub.")
-    if _mcp_gate.is_gate_entry(row):
+    entry_in = _mcp_gate.entry_holders() if name == gw.GATE_NAME else set()
+    if entry_in & {source, *request["targets"]}:
+        # Decided per harness: one holding the gateway's own entry is never a
+        # source or a target, while another's own server by that name is.
         raise PageError(422, "reserved_name",
-                        f"{name} is the gateway's own entry, not a server. "
+                        f"{name} is the gateway's own entry in "
+                        f"{', '.join(sorted(entry_in & {source, *request['targets']}))}, not a server. "
                         "Turn it on or off per harness with Connect on the Warp-Gate view.")
     if source not in sources(row):
         raise PageError(422, "bad_source", f"{name} can't be copied from {source}.")

@@ -411,7 +411,7 @@ function gateBindPage() {
   const reread = document.getElementById("gate-reread");
   if (reread) reread.onclick = () => gateLoad();
   const finish = document.getElementById("gate-finish");
-  if (finish) finish.onclick = () => gateStartChange({ kind: "sync" });
+  if (finish) finish.onclick = () => gateStartChange(gate.owed || { kind: "sync" });
   const retry = document.getElementById("gate-retry");
   if (retry) retry.onclick = () => { gate.retrying = true; gatePaint(); gateLoad(); };
   const open = document.getElementById("gate-connect-open");
@@ -529,12 +529,23 @@ const GATE_CHANGES = {
 };
 
 function gateChangeCopy(change) {
+  if (change.kind === "sync" && change.id) {
+    const s = gateService(change.id);
+    const name = s ? s.title : change.id;
+    return { title: "Finish the sync", go: "Run the sync",
+      lead: () => `Some harness files did not take the last change to ${name}. This runs its sync again.` };
+  }
   if (change.kind === "service") {
     const s = gateService(change.id);
     const name = s ? s.title : change.id;
+    // With the gateway on the switch rewrites harness files in either mode; off, it is the hub flag alone.
     return change.on
-      ? { title: `Turn ${name} on`, go: "Turn on", lead: () => `${name} is shared through Warp-Gate.` }
-      : { title: `Turn ${name} off`, go: "Turn off", lead: () => `${name} stops being shared through Warp-Gate.` };
+      ? { title: `Turn ${name} on`, go: "Turn on", lead: (d) => d.settings.enabled
+        ? `Warp-Gate serves ${name}. Each harness drops its own copy that the gateway now covers.`
+        : `${name} is shared through Warp-Gate once it is on.` }
+      : { title: `Turn ${name} off`, go: "Turn off", lead: (d) => d.settings.enabled
+        ? `Warp-Gate stops serving ${name}. Each harness gets its own copy back.`
+        : `${name} stops being shared through Warp-Gate.` };
   }
   return GATE_CHANGES[change.kind === "mode" ? `mode:${change.value}` : change.kind];
 }
@@ -572,11 +583,25 @@ async function gateApplyChange() {
     // A sync that stopped part way is still owed, whatever the gateway's
     // settings say now (a second uninstall of a gateway already off names
     // no sync); the strip offers to finish it.
-    if (p.change.kind !== "service") gate.owed = !!((data.failed && data.failed.length) || data.error);
+    gateOwe(p.change, !!((data.failed && data.failed.length) || data.error));
     gateAdopt(data.gate);
     gateRepaint();
   }
   gatePaintPlan();
+}
+
+/* What the strip's "Finish the sync" runs: the sync a change left undone.
+ * A service's is that service's alone; any other change's is the full one,
+ * which also covers a service's. Finishing a service's clears its own debt
+ * and leaves a full one standing. */
+function gateOwe(change, failed) {
+  const id = change.id || null;
+  const owed = gate.owed || null;
+  if (failed) {
+    if (id === null || (owed && owed.id !== id)) gate.owed = { kind: "sync" };
+    else gate.owed = owed && !owed.id ? owed : { kind: "sync", id };
+  } else if (id === null) gate.owed = null;
+  else if (owed && owed.id === id) gate.owed = null;
 }
 
 async function gateStartChangeAgain(p) {
@@ -645,7 +670,7 @@ function gatePaintPlan() {
         failed.length || result.error ? "The change is made, but not every harness file updated." : "Done."}</span></p>
         ${result.sync ? "" : `<p class="caption">${esc(result.note || "No harness file changed.")}</p>`}
         ${result.error ? `<p class="error" role="alert">${esc(result.error)}</p>` : ""}
-        ${failed.length ? `<p class="caption">Did not update: ${esc(failed.map((f) => Fmt.mark(f.harness).name).join(", "))}. Sync again from the Per harness view, or turn the change back.</p>` : ""}
+        ${failed.length ? `<p class="caption">Did not update: ${esc(failed.map((f) => Fmt.mark(f.harness).name).join(", "))}. The strip offers Finish the sync, which runs it again, or you can turn the change back.</p>` : ""}
         ${rows.length ? `<ul class="mcp-plan">${rows.map((r) => gatePlanRowHtml(r, true)).join("")}</ul>` : ""}`;
     } else if (p.working === "preview") {
       body = `<div role="status" aria-label="Loading">${Sk.bar("60%", 12)}<div style="height:8px"></div>${Sk.bar("85%", 12)}<div style="height:8px"></div>${Sk.bar("40%", 12)}</div>`;
