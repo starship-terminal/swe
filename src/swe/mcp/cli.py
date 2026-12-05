@@ -964,6 +964,13 @@ def adopt_harness_servers(mcp_tools: dict, *, dry_run: bool = False,
                 # settings, and the name is never a hub server.
                 continue
             if name not in hub and name not in donors:
+                raw_entry = servers[name]
+                if isinstance(raw_entry, dict) and gateway_defaults.is_gateway_entry(
+                        name, get_mcp_handler(tool).parse(raw_entry)):
+                    # A /mcp/<name> URL left behind: it may carry the
+                    # gateway's token. Another harness's own copy of the
+                    # server can still be the donor.
+                    continue
                 donors[name] = tool
     if not donors:
         return []
@@ -981,11 +988,6 @@ def adopt_harness_servers(mcp_tools: dict, *, dry_run: bool = False,
         if not canonical:
             # An entry the donor's own parser cannot read stays the
             # harness's private business.
-            continue
-        if gateway_defaults.is_gateway_entry(name, canonical):
-            # A /mcp/<name> URL left behind (its hub server removed): it
-            # points at the gateway and may carry its access token, which
-            # belongs in harness files only. Not a server to adopt.
             continue
         if dry_run:
             adopted.append(name)
@@ -3808,6 +3810,7 @@ def cmd_disable(args):
     # per-harness raw copies are proven storable.
     holding: dict[str, dict] = {}
     shielded_raws: dict[str, dict | None] = {}
+    gateway_port = gateway_defaults.settings_of(load_json(MCP_SOURCE_FILE))["port"]
     for target in targets:
         servers = get_tool_servers(target)
         if name not in servers:
@@ -3820,12 +3823,21 @@ def cmd_disable(args):
                 print(f"  {target}: cannot write {target}'s config — skipped")
             continue
         raw = dict(servers[name])
-        if name in get_hub_servers() and gateway_defaults.is_gateway_entry(
+        held_url = get_mcp_handler(target).parse(raw).get("url")
+        if name not in get_hub_servers() and gateway_defaults.is_gateway_entry(
                 name, get_mcp_handler(target).parse(raw)):
-            # swe's own /mcp/<name> entry for a hub server: no copy is
+            # A /mcp/<name> URL left behind: no hub server to keep it as,
+            # and its copy may carry the gateway's access token.
+            print(f"  {target}: {name} is a gateway entry with no hub server behind it "
+                  f"— remove it with: swe mcp remove {name} --from={target}", file=refusal)
+            continue
+        if name in get_hub_servers() and held_url == gateway_defaults.url_for(
+                name, gateway_port):
+            # swe's own /mcp/<name> entry at the gateway's URL: no copy is
             # kept (it may carry the gateway's access token, which stays
             # in harness files). Enable syncs it from the hub again, with
-            # the token current then.
+            # the token current then. An entry at another port is not
+            # known to be swe's, so it keeps its copy like any other.
             holding[target] = servers
             shielded_raws[target] = None
             continue
@@ -3960,6 +3972,15 @@ def cmd_enable(args):
             _mark_enabled(target, name)
             return None
         raw = (defs_.get(target) or {}).get(name)
+        if (raw is not None and isinstance(raw, dict) and gate_settings["enabled"]
+                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings)
+                and get_mcp_handler(target).parse(raw).get("url")
+                == gateway_defaults.url_for(name, gate_settings["port"])):
+            # A copy of swe's own /mcp/<name> entry kept before G33, with
+            # no Authorization header. The sync below writes it as the
+            # gateway asks for it now. One at another port is restored as
+            # kept: it is not known to be swe's.
+            raw = None
         if raw is not None:
             # The harness's own copy, kept verbatim: per-format keys and
             # this harness's variant survive the toggle.

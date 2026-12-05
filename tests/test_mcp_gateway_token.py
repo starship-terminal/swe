@@ -267,6 +267,52 @@ class TokenSyncTest(SingleModeCase):
         store = (self.home / ".swe" / "secrets" / "mcp" / ".api_keys").read_text()
         self.assertNotIn("Bearer", store)
 
+    def test_disabling_an_entry_at_another_port_keeps_its_copy(self):
+        own = {"url": "http://127.0.0.1:9999/mcp/api", "headers": {"X-Mine": "1"}}
+        self.write("cursor", {"api": own})
+        self.assertEqual(self.run_mcp("disable", "api", "--for=cursor").returncode, 0)
+        self.assertEqual(self.hub_data()["swe"]["disabled_defs"]["cursor"]["api"]["url"], own["url"])
+        self.assertEqual(self.run_mcp("enable", "api", "--for=cursor").returncode, 0)
+        self.assertEqual(self.raw("cursor")["api"], own)
+
+    def test_a_copy_kept_before_the_token_is_synced_again_on_enable(self):
+        # What a disable before G33 kept: the bare gateway URL.
+        self.sync("cursor")
+        servers = self.raw("cursor")
+        del servers["api"]
+        self.write("cursor", servers)
+        self.edit_hub(lambda d: d.setdefault("swe", {}).update({
+            "disabled": {"cursor": ["api"]},
+            "disabled_defs": {"cursor": {"api": {"url": f"{GATE['url']}/api"}}}}))
+        result = self.run_mcp("enable", "api", "--for=cursor")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_quiet(result)
+        self.assertEqual(self.servers("cursor")["api"], {"url": f"{GATE['url']}/api", "headers": HEADER})
+
+    def test_disabling_an_entry_left_behind_is_refused(self):
+        self.sync("cursor")
+        servers = self.raw("cursor")
+        servers["gone"] = {"url": f"{GATE['url']}/gone", "headers": HEADER}
+        self.write("cursor", servers)
+        result = self.run_mcp("disable", "gone", "--for=cursor")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("swe mcp remove gone --from=cursor", result.stdout + result.stderr)
+        self.assertNotIn("gone", self.hub_data()["mcpServers"])
+        self.assertNotIn(TOKEN, self.hub.read_text())
+
+    def test_a_real_copy_beside_an_entry_left_behind_is_still_found(self):
+        self.sync("cursor")
+        servers = self.raw("cursor")
+        servers["gone"] = {"url": f"{GATE['url']}/gone", "headers": HEADER}
+        self.write("cursor", servers)
+        self.write("copilot", {"gone": {"command": "node", "args": ["/srv/gone.js"]}})
+        result = self.run_mcp("discover", "--json")
+        self.assertIn('"gone"', result.stdout)
+        self.assert_quiet(result)
+        self.sync("cursor", "copilot")
+        self.assertEqual(self.hub_data()["mcpServers"]["gone"]["command"], "node")
+        self.assertNotIn(TOKEN, self.hub.read_text())
+
     def test_an_entry_at_another_port_is_not_rewritten_without_force(self):
         own = {"url": "http://127.0.0.1:9999/mcp/api", "headers": {"X-Mine": "1"}}
         self.write("cursor", {"api": own})

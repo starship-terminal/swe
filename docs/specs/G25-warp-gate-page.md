@@ -325,9 +325,12 @@ A hub sync with the gateway on and the token on:
   when its config has no place for a header, and null with the token
   off or no gateway entry. `stale` and `unsupported` each print a line.
 
-The token stays in harness files. Switching off a server reached
-through the gateway (`swe mcp disable`) keeps no copy of its entry:
-enable syncs it from the hub again. A `/mcp/<name>` entry left behind
+The token stays in harness files. Switching off a server whose entry
+sits at the gateway's URL (`swe mcp disable`) keeps no copy of it:
+enable syncs it from the hub again, and does the same for a copy kept
+before G33 at that URL. An entry at another port keeps its copy like
+any other. A `/mcp/<name>` entry with no hub server is refused by
+`disable`, which names the `swe mcp remove` to run. A `/mcp/<name>` entry left behind
 is never adopted into the hub or offered by `discover`, and is not
 counted in `gateway_header`. A token file that is not a regular file
 (a FIFO, a folder) reads as no token, without waiting.
@@ -336,7 +339,9 @@ With the token off, sync leaves a header the harness holds where it is:
 it cannot tell a header it wrote from one the user added. Account homes
 (`swe init` linking an account's MCP file) render gateway entries the
 same way, and leave a shared server out, with the reason, when the
-token is on and the file holds no usable token. The gateway being off
+token is on and the file holds no usable token. There swe records each
+entry it writes by digest, so it knows the header is its own: with the
+token off a recorded entry is written again without it. The gateway being off
 needs no token.
 
 ## The page
