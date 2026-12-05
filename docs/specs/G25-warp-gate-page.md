@@ -295,6 +295,42 @@ What each control runs:
 | Use one entry per harness | the same with `--assume-mode=single` | `gateway mode single`, then that sync |
 | A service's On switch, `per_server` mode | `swe mcp sync swe <harnesses that hold it> --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
 
+## The access token (G33)
+
+warp-gate's G10 adds an access token: with `gateway.token: true` in
+`~/.swe/mcp.json` (the JSON value `true` only) it refuses every request
+that does not send `Authorization: Bearer <token>`. The token sits in
+warp-gate's token file, `$WARP_GATE_HOME/token`, else
+`~/.warp-gate/token`; `warp-gate token on` writes it.
+
+A hub sync with the gateway on and the token on:
+
+- reads the token file once. A file that is missing, unreadable, over
+  4096 bytes, or that holds no single token of 32 characters or more
+  stops the run before any write: exit 1 and "Not syncing:
+  gateway.token is on, but <path> holds no usable token. Run: warp-gate
+  token on". The value is never printed, logged or put in the report.
+- writes the header into the `warp-gate` entry (`single` mode) and every
+  `/mcp/<name>` entry (`per_server` mode), in each harness's own
+  spelling: `headers` for most, `http_headers` for Codex, which does
+  not read a `headers` table. Any other header the harness holds on
+  swe's own entry stays.
+- rewrites an entry whose header is missing or holds another token (the
+  token turned on, or rotated) without `--force`: the entry is swe's
+  own.
+- reports `gateway_header` per harness: `written` when every gateway
+  entry it holds sends the token, `stale` when one the run did not
+  rewrite (a narrowed run) still sends another or none, `unsupported`
+  when its config has no place for a header, and null with the token
+  off or no gateway entry. `stale` and `unsupported` each print a line.
+
+With the token off, sync leaves a header the harness holds where it is:
+it cannot tell a header it wrote from one the user added. Account homes
+(`swe init` linking an account's MCP file) render gateway entries the
+same way, and leave a shared server out, with the reason, when the
+token is on and the file holds no usable token. The gateway being off
+needs no token.
+
 ## The page
 
 The Mac app builds it first (G28, G29). The web app follows (G30) with
@@ -491,6 +527,7 @@ shares it.
 | G29 | Mac app: service sheet and add sheet | G28 | standard |
 | G30 | Web app: Warp-Gate view | G26, G27 | standard |
 | G32 | Sync preview of a gateway change (`--assume-*`) | G27 | hard: it is in the sync path |
+| G33 | Sync writes the access token's header | G27, warp-gate G10 | hard: it is in the sync path and handles a secret |
 
 Both views wait for G27 as well as G26: their Connect controls and the
 mode switch do nothing until the single-entry sync exists.
