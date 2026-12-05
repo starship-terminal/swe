@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "data": {
+    "id": "so__hn",
+    "source": "builtin",
+    "on": true,
+    "keys": [
+      {
+        "name": "MCP_HN_TOKEN",
+        "saved": false
+      }
+    ],
+    "dir": "/srv/checkouts/mcp-hn",
+    "sync": "swe mcp sync swe --all --only=so__hn --force"
+  }
+}

@@ -29,6 +29,9 @@ struct CatalogueRow: View {
     /// Why the entry has no action, in place of the pill ("Set up by
     /// hand"): the row is then not a button.
     var note: String? = nil
+    /// Shown with a spinner while the action runs ("Adding"), for an
+    /// action that takes long enough to watch; nil shows the done-label.
+    var working: String? = nil
     var actionTitle = "Add"
     /// Awaited, so the row knows when the add is over.
     var action: () async -> Void
@@ -61,7 +64,13 @@ struct CatalogueRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if isDone {
+            if added, done == nil, let working {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(working).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityHidden(true)
+            } else if isDone {
                 Label(done ?? "Added", systemImage: "checkmark")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     .accessibilityHidden(true)

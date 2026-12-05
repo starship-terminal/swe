@@ -140,7 +140,7 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual(d["install"]["command"], _mcp_gate.INSTALL_COMMAND)
         self.assertEqual({r["harness"] for r in d["connected"]}, {"claude", "cursor", "codex"})
         self.assertEqual((d["connected_count"], d["connectable"], d["would_connect"]), (0, 3, 3))
-        self.assertFalse(d["can_add"])  # swe mcp gateway add comes with G29
+        self.assertTrue(d["can_add"])  # swe mcp gateway add, from G29
 
     def test_not_installed_has_no_services_and_says_how_to_install(self):
         with patch.dict(os.environ, {"PATH": SYSTEM_PATH}):

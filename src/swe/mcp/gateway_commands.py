@@ -10,9 +10,9 @@ LaunchAgent by ``warp-gate install``. swe keeps the manifest side:
 writes the gateway URLs, and ``status`` reads the daemon's ``/status``
 endpoint.
 
-``services``, ``tools``, ``set``, ``mode``, ``install`` and ``uninstall``
-run the ``warp-gate`` found on PATH against swe's hub file and pass on
-what it prints. swe ports none of warp-gate's logic and does not bundle
+``services``, ``tools``, ``set``, ``add``, ``update``, ``mode``,
+``install`` and ``uninstall`` run the ``warp-gate`` found on PATH against
+swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
 it: with no binary on PATH each of them says so and exits 1.
 """
 
@@ -82,9 +82,27 @@ def _fetch(port: int, path: str, timeout: float = 2.0):
         return None
 
 
+def _only_pattern(name: str) -> str:
+    """``name`` as an fnmatch pattern that matches only itself."""
+    return "".join("[[]" if ch == "[" else f"[{ch}]" if ch in "*?" else ch for ch in name)
+
+
+def sync_command(names: list[str] | None = None) -> str:
+    """The hub sync that brings harness files in line for ``names``.
+
+    ``--only`` takes comma-separated fnmatch patterns, so each name is
+    escaped to match only itself. A comma cannot be escaped there: with a
+    name that holds one, or an empty one, the sync is not narrowed.
+    """
+    if names and all(n and "," not in n for n in names):
+        only = f" --only={','.join(_only_pattern(n) for n in names)}"
+    else:
+        only = ""
+    return f"swe mcp sync swe --all{only} --force"
+
+
 def _sync_hint(names: list[str] | None = None) -> None:
-    only = f" --only={','.join(names)}" if names else ""
-    print(c("dim", f"  point harnesses at it: swe mcp sync swe --all{only} --force"))
+    print(c("dim", f"  point harnesses at it: {sync_command(names)}"))
 
 
 # -- share / unshare ------------------------------------------------------
@@ -93,12 +111,12 @@ def _sync_hint(names: list[str] | None = None) -> None:
 def _share(args: list[str], shared: bool) -> int:
     from swe.mcp.cli import get_hub_servers, save_hub_servers
 
+    args, json_view = take_json_flag(list(args))
     force = "--force" in args
     names = [a for a in args if not a.startswith("-")]
     verb = "share" if shared else "unshare"
     if not names:
-        print(f"Usage: {c('cyan', f'swe mcp gateway {verb} <server...>')}")
-        return 1
+        return _usage(f"swe mcp gateway {verb} <server...> [--json]", json_view)
     servers = get_hub_servers()
     unknown = [n for n in names if n not in servers]
     if unknown:
@@ -129,9 +147,16 @@ def _share(args: list[str], shared: bool) -> int:
         changed.append(name)
     if changed:
         save_hub_servers(servers)
+    settings = current_settings()
+    if json_view:
+        # The call changes only the hub flag. While the gateway is on, the
+        # harnesses that hold the server still have the other kind of
+        # entry: ``sync`` is the command that brings them in line.
+        emit({"action": verb, "changed": changed,
+              "sync": sync_command(changed) if changed and settings["enabled"] else None})
+        return 0
     print(f"{'shared' if shared else 'unshared'}: {', '.join(changed)}" if changed
           else c("dim", f"nothing to change: already {'shared' if shared else 'unshared'}"))
-    settings = current_settings()
     if changed and settings["enabled"]:
         _sync_hint(changed)
     elif changed and shared:
@@ -508,6 +533,99 @@ def _install(args: list[str], verb: str) -> int:
     return 0
 
 
+# -- add / update ---------------------------------------------------------
+
+# Seconds. ``add`` clones a built-in service's repository and runs its
+# build, and ``update`` fetches and builds again. warp-gate gives the
+# clone, the fetch and each build command 10 minutes of their own.
+_BUILD_TIMEOUT_S = 1800
+
+
+def _run_gate_live(argv: list[str], timeout: float) -> int:
+    """Run ``warp-gate <argv>`` with its output going straight to the
+    terminal, for a command that takes minutes and prints its progress."""
+    from swe.mcp.cli import MCP_SOURCE_FILE
+
+    binary = warp_gate_path()
+    if binary is None:
+        raise GateError(NOT_ON_PATH)
+    try:
+        return subprocess.run([binary, *argv, f"--manifest={MCP_SOURCE_FILE}"],
+                              stdin=subprocess.DEVNULL, timeout=timeout).returncode
+    except subprocess.TimeoutExpired as exc:
+        raise GateError(f"warp-gate {argv[0]} did not finish in {timeout:.0f}s") from exc
+    except OSError as exc:
+        raise GateError(f"could not run {binary}: {exc}") from exc
+
+
+def _add(args: list[str]) -> int:
+    """``swe mcp gateway add <catalogue id>``: warp-gate pulls and builds
+    a built-in service's code, writes its hub entry and turns it on.
+
+    Only the catalogue form is passed on. A server of your own goes in
+    with ``swe mcp add``, which owns the hub's checks and its secrets,
+    and is shared with ``swe mcp gateway share``.
+    """
+    args, json_view = take_json_flag(list(args))
+    flags = [a for a in args if a == "--force"]
+    ids = [a for a in args if not a.startswith("-")]
+    if len(ids) != 1 or len(flags) + len(ids) != len(args):
+        return _usage("swe mcp gateway add <catalogue id> [--force] [--json]", json_view)
+    try:
+        if not json_view:
+            if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S):
+                return 1
+            # A new server is in the hub and no harness file knows it yet.
+            _sync_hint([ids[0]])
+            return 0
+        proc = _run_gate(["add", ids[0], *flags, "--json"], _BUILD_TIMEOUT_S)
+        # The reason names the step that failed and the log file.
+        data = _built_json("add", proc)
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    # The progress lines, which warp-gate keeps off stdout.
+    sys.stderr.write(proc.stderr or "")
+    # A new server is in the hub and no harness file knows it yet.
+    emit({**data, "sync": sync_command([ids[0]])})
+    return 0
+
+
+def _built_json(sub: str, proc: subprocess.CompletedProcess) -> dict:
+    """The ``data`` of an ``add`` or ``update`` run, or GateError with
+    warp-gate's reason. A document in a schema this swe does not read is
+    refused rather than passed on as swe's own."""
+    try:
+        document = json.loads(proc.stdout)
+    except ValueError:
+        document = None
+    data = document.get("data") if isinstance(document, dict) else None
+    if proc.returncode or not isinstance(data, dict):
+        raise GateError(_failure(sub, proc))
+    if document.get("schema") != SCHEMA:
+        raise GateError(f"warp-gate {sub} printed schema {document.get('schema')!r}; "
+                        f"this swe reads schema {SCHEMA}: update swe")
+    return data
+
+
+def _update(args: list[str]) -> int:
+    """``swe mcp gateway update <id>``: warp-gate pulls a built-in
+    service's checkout again, rebuilds it and restarts the service."""
+    args, json_view = take_json_flag(list(args))
+    ids = [a for a in args if not a.startswith("-")]
+    if len(ids) != 1 or len(ids) != len(args):
+        return _usage("swe mcp gateway update <id> [--json]", json_view)
+    try:
+        if not json_view:
+            return 1 if _run_gate_live(["update", ids[0]], _BUILD_TIMEOUT_S) else 0
+        proc = _run_gate(["update", ids[0], "--json"], _BUILD_TIMEOUT_S)
+        data = _built_json("update", proc)
+    except GateError as exc:
+        return _refuse(str(exc), json_view)
+    sys.stderr.write(proc.stderr or "")
+    emit(data)
+    return 0
+
+
 # -- connect / disconnect -------------------------------------------------
 
 
@@ -649,6 +767,8 @@ def cmd_gateway(args: list[str]) -> int:
         "services": _services,
         "tools": _tools,
         "set": _set,
+        "add": _add,
+        "update": _update,
         "mode": _mode,
         "install": lambda a: _install(a, "install"),
         "uninstall": lambda a: _install(a, "uninstall"),

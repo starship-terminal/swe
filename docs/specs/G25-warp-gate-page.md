@@ -516,7 +516,61 @@ shares it.
 - **A service list that cannot be read** (a warp-gate too old for
   `services`) shows swe's message with Retry above the last list read.
 
-As built in G30 (2026-12-05). The rules above left these open:
+### As built on the Mac (G29)
+
+- **A service's On switch previews while the gateway is on, in either
+  mode.** In `per_server` mode harnesses swap the server's entry; in
+  `single` mode a connected harness reaches a service through the one
+  entry only while it is shared, so turning it off gives each its own
+  copy and turning it on takes copies out. Both preview `swe mcp sync
+  swe --all --only=<id> --force --dry-run --assume-shared|unshared=<id>`
+  and run that sync after `gateway share` or `unshare`. A narrowed run,
+  so the `warp-gate` entry stays. With the gateway off only the hub flag
+  changes. This replaces "In `single` mode no harness file changes"
+  above, which was untrue for turning a service off.
+- **Turning off a service with a key not saved changes the hub alone**
+  (Kai's call, "Turn off, with a note"). While the gateway is on, in
+  either mode, unsharing would give each harness its own copy, which
+  cannot start without the key, so no preview and no sync: `gateway
+  unshare` clears the flag, the gate stops serving it, nothing is owed,
+  and the sheet says "Off. Not added to your harnesses until you save
+  MCP_X_KEY." with the real key names. The service is reachable nowhere
+  until the key is saved; a normal sync then adds it. Turning a service
+  on, or off with every key saved, still previews. The web view (G30)
+  does the same.
+- **A sync that stopped is owed by its own change.** Until it runs, the
+  model takes only that change again or "Finish the sync", which
+  previews and reruns that change's sync (no `--assume-*`, since the
+  hub holds it). No other change's preview stands for it.
+- **Catalogue Add** runs `swe mcp gateway add <id>` (warp-gate's G13);
+  the row reads "Adding" meanwhile, a failure shows warp-gate's reason
+  with the log path under the catalogue, and success opens the preview
+  of the sync that hands the service to the harnesses.
+- **Add custom service** writes the hub entry through `swe mcp add` with
+  one `${NAME}` reference per key name (no value passes through the
+  app) and no harness target, shares it unless "Keeps state per
+  session" is ticked, then previews its sync either way (a stateful one
+  goes to each harness as its own copy). Runs as URL stays off:
+  `swe mcp gateway share` refuses a server reached at a URL.
+- **An add owes its sync.** From the moment a catalogue Add or Add
+  custom service lands in the hub, that service's sync is owed: a
+  cancelled preview, or one that stops on a key with no value yet,
+  leaves "Finish the sync" on the strip, and another add waits for it.
+  A share or unshare owes its sync before the command runs, so a reply
+  that cannot be read still leaves the sync on offer.
+- **One write at a time, sheets included.** Expose, Set key, Remove and
+  "List again" wait for any change running elsewhere, as the switch
+  does, and the add form's fields lock while it runs. A name with a
+  comma is never previewed or synced alone (`--only` cannot escape it),
+  and the `sync` command swe prints escapes `*`, `?` and `[` in a name.
+- **The service sheet** has no repo for a custom service; a built-in
+  one shows the folder of its pulled checkout (`dir`) and gets Update.
+  Keys are set through `swe mcp secret set` on stdin. "List again" runs
+  `tools --refresh`, which starts the service.
+
+### As built in the web app (G30)
+
+The rules above left these open (2026-12-05):
 
 - **Connect and Disconnect in `per_server` mode edit only the off
   list.** There is no `warp-gate` entry to add or remove then, so the
