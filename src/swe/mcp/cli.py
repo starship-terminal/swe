@@ -1777,6 +1777,11 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                            if gateway_defaults.runs_on_gateway(cfg, gateway))
     # Their definitions, kept from before --only/--except narrow the run.
     gate_definitions = {n: source_servers[n] for n in gate_services}
+    # Every hub server a harness may be reaching through an entry it still
+    # holds, whether or not the gateway is on now.
+    shared_names = sorted(n for n, cfg in source_servers.items()
+                          if gateway_defaults.is_shared(cfg) and cfg.get("command")
+                          and not cfg.get("url"))
 
     # Every name the source could have offered, before --only/--except
     # narrow it: --prune may only delete inside this pool, so a filtered
@@ -1852,6 +1857,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         return _finish(0)
     if report is not None:
         report["selected"] = list(selected)
+    # What the run was asked for, before a missing key leaves a server out.
+    asked = set(selected)
 
     if is_hub(source):
         # A ${NAME} the store can't satisfy would reach the server as a
@@ -1931,14 +1938,27 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         gate = gate_plans[target]
         held_off = sorted(set(selected) & set(disabled.get(target, [])))
         target_selected = [n for n in selected if n not in set(held_off)]
-        if hub_gate_conflict and gate["in_place"] and gate_name in target_selected:
-            # The hub's own server of that name is about to be written
-            # here, so the entry swe wrote under it goes first: the hub's
-            # server takes the name, and the shared servers fall back to an
-            # entry each in this same run. A run that leaves the name out
-            # leaves the entry, and the servers behind it, as they are.
-            del target_servers[gate_name]
-            gate = {**gate, "action": "removed", "in_place": False}
+        # The entry may be the harness's only road to the shared servers,
+        # so it leaves a file only in a run that also settles every one of
+        # them there. A run narrowed away from any (--only, --except, a
+        # picker) keeps the entry and the servers behind it as they are.
+        uncovered = [n for n in shared_names
+                     if n not in asked and n not in disabled.get(target, [])]
+        entry_stays = False
+        if gate["action"] == "removed" and uncovered:
+            gate = {**gate, "action": None, "in_place": True}
+            entry_stays = True
+        elif hub_gate_conflict and gate["in_place"] and gate_name in asked:
+            if uncovered:
+                entry_stays = True
+            else:
+                # The name is the hub's own server's now, and this run was
+                # asked about it, so the entry swe wrote under it goes: the
+                # hub's server takes the name (unless it is switched off
+                # here), and the shared servers fall back to an entry each
+                # in this same run.
+                del target_servers[gate_name]
+                gate = {**gate, "action": "removed", "in_place": False}
         # What sync itself wrote for a server this harness now reaches
         # through the warp-gate entry: its /mcp/<name> URL, or the hub's
         # own definition unchanged (from before the gateway was on, or
@@ -1979,7 +1999,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             )
 
         conflicts = [s for s in target_selected
-                     if s in target_servers and s not in own_urls and s not in stale_urls]
+                     if s in target_servers and s not in own_urls and s not in stale_urls
+                     and not (entry_stays and s == gate_name)]
         overwrite = set()
 
         if conflicts:
@@ -2023,6 +2044,11 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
 
         for name in target_selected:
             server = source_servers[name]
+            if entry_stays and name == gate_name:
+                # The hub's own server of that name, and the entry stays:
+                # not written over it, even with --force.
+                skipped.append(name)
+                continue
             on_gateway = remote_ok and gateway_defaults.runs_on_gateway(server, gateway)
             if on_gateway and gate["in_place"]:
                 # Reached through the one entry, so it must hold no entry
@@ -2147,6 +2173,10 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         }.get(gate["action"])
         if gate_note:
             parts.append(gate_note)
+        if entry_stays:
+            parts.append(f"{gate_name} entry left in place: this run leaves out "
+                         f"{', '.join(uncovered)}, reached through it; sync without "
+                         "--only or --except to settle it")
         if gateway_removed:
             count = len(gateway_removed)
             parts.append(f"{count} per-server entr{'y' if count == 1 else 'ies'} "
@@ -3034,7 +3064,8 @@ MCP_HELP = {
   --force. A disconnected harness gets its own copy of each shared
   server. A harness whose config takes local servers only gets no
   warp-gate entry and is told so. --only and --except match the name
-  warp-gate too: a run that leaves it out leaves the entry as it is.
+  warp-gate too: a run that leaves it out leaves the entry as it is,
+  and so does one that leaves out a shared server reached through it.
 
 {c('bold', 'Flags')}
   --only=a,b,...      Copy only servers matching these names or globs

@@ -531,12 +531,15 @@ class SingleModeConflictTest(SingleModeCase):
             self.assertIsNone(report["cursor"]["gateway_entry"], flags)
             self.assertEqual(report["cursor"]["via_gateway"], [], flags)
             self.assert_single("cursor")
-        # Switched off for this harness, the hub's server is not written
-        # here either, so the entry stays too.
+        # A full run with the name switched off for this harness: the
+        # hub's server is not written here, the entry goes, and the
+        # harness gets its own copy of each shared server.
         self.switch_off("cursor", "warp-gate")
         report = self.sync_json("cursor")
-        self.assertIsNone(report["cursor"]["gateway_entry"])
-        self.assert_single("cursor")
+        self.assertEqual(report["cursor"]["gateway_entry"], "removed")
+        got = self.servers("cursor")
+        self.assertNotIn("warp-gate", got)
+        self.assertEqual((got["api"]["command"], got["notes"]["command"]), ("node", "node"))
 
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
@@ -1035,6 +1038,136 @@ class GatePlanTest(unittest.TestCase):
 
     def test_the_entry_the_plan_writes_is_the_one_the_helpers_know(self):
         self.assertTrue(gateway.is_single_entry(self.plan(None)["entry"]))
+
+
+class SyncInvariantsTest(unittest.TestCase):
+    """Every combination of what one harness holds, what the gateway
+    settings say, what the run selects and whether it is forced, against
+    the rules a hub sync must keep whatever the combination:
+
+    1. No loss. A shared server the harness could reach before the run
+       (an entry of its own, or the gateway's entry) can be reached after.
+    2. No second road by swe's hand. While the gateway is on, its entry
+       and an entry for the same server sit side by side afterwards only
+       when that entry is a definition the harness changed and the run was
+       not told to overwrite it, or when they sat side by side before and
+       the run was narrowed.
+    3. Nothing of the harness's own goes without ``--force``: a definition
+       it changed, or its own server under the gateway's name.
+    4. The hub's servers are never changed.
+    5. A run that is not narrowed settles the entry: it is there
+       afterwards exactly when the settings ask for it and the name is
+       free.
+
+    In process, one harness, so the 1,728 runs take a few seconds.
+    """
+
+    OWN = {"command": "node", "args": ["/srv/api.js"]}
+    CHANGED = {"command": "node", "args": ["/srv/api-mine.js"]}
+    FOREIGN = {"command": "node", "args": ["/srv/my-gate.js"]}
+    HUB_GATE = {"command": "node", "args": ["/srv/hub-gate.js"]}
+    API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
+
+    def setUp(self):
+        from swe.mcp import cli
+
+        self.cli = cli
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = pathlib.Path(self.tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.cursor = self.home / ".cursor" / "mcp.json"
+        self.cursor.parent.mkdir()
+        config_map = {"cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"}}
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
+                  patch.object(cli, "MCP_SOURCE_FILE", self.hub),
+                  patch.object(cli, "MCP_CONFIG_MAP", config_map),
+                  patch.object(cli, "_EXTRA_ALIASES", {}),
+                  patch.object(cli, "load_registry", return_value={"cursor": {}})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_case(self, gate, api, mode, off, hub_conflict, selection, force):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        servers = {"api": {**self.OWN, "shared": True},
+                   "other": {"command": "node", "args": ["/srv/other.js"]}}
+        if hub_conflict:
+            servers["warp-gate"] = dict(self.HUB_GATE)
+        hub = {"gateway": {"enabled": mode != "off", "port": PORT,
+                           "mode": "single" if mode == "off" else mode},
+               "mcpServers": servers}
+        if off:
+            hub["swe"] = {"disabled": {"cursor": ["warp-gate"]}}
+        self.hub.write_text(json.dumps(hub))
+        held = {}
+        if gate != "none":
+            held["warp-gate"] = dict(GATE if gate == "ours" else self.FOREIGN)
+        if api != "none":
+            held["api"] = dict({"url": self.API_URL, "same": self.OWN,
+                                "changed": self.CHANGED}[api])
+        self.cursor.write_text(json.dumps({"mcpServers": held}))
+        args = ["swe", "cursor", "--no-interactive", "--no-adopt", *selection]
+        if force:
+            args.append("--force")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(args, None)
+        after = json.loads(self.cursor.read_text())["mcpServers"]
+        return code, held, after, json.loads(self.hub.read_text())["mcpServers"], servers
+
+    def test_every_combination_keeps_the_rules(self):
+        import itertools
+
+        selections = {"all": (), "only api": ("--only=api",), "only other": ("--only=other",),
+                      "only the entry": ("--only=warp-gate",),
+                      "except the entry": ("--except=warp-gate",),
+                      "except api": ("--except=api",)}
+        broken = []
+        runs = 0
+        for gate, api, mode, off, hub_conflict, picked, force in itertools.product(
+                ("none", "ours", "foreign"), ("none", "url", "same", "changed"),
+                ("off", "per_server", "single"), (False, True), (False, True),
+                selections, (False, True)):
+            runs += 1
+            case = (f"entry={gate} api={api} gateway={mode} off={off} "
+                    f"hub_conflict={hub_conflict} run={picked} force={force}")
+            code, before, after, hub_after, hub_before = self.run_case(
+                gate, api, mode, off, hub_conflict, selections[picked], force)
+            if code != 0:
+                broken.append(f"exit {code}: {case}")
+                continue
+            entry_before = gateway.is_single_entry(before.get("warp-gate"))
+            entry_after = gateway.is_single_entry(after.get("warp-gate"))
+            # 1. no loss
+            if (entry_before or "api" in before) and not (entry_after or "api" in after):
+                broken.append(f"api lost: {case} -> {sorted(after)}")
+            # 2. no second road by swe's hand
+            if mode != "off" and entry_after and "api" in after:
+                untouched = entry_before and after.get("api") == before.get("api")
+                kept_edit = after["api"] == self.CHANGED and not (
+                    force and picked in ("all", "only api", "except the entry"))
+                asked_about_both = picked == "all"
+                if not (kept_edit or (untouched and not asked_about_both)):
+                    broken.append(f"two roads: {case} -> {after}")
+            # 3. the harness's own, without --force
+            if not force:
+                if api == "changed" and after.get("api") != self.CHANGED:
+                    broken.append(f"changed definition touched: {case} -> {after.get('api')}")
+                if gate == "foreign" and after.get("warp-gate") != self.FOREIGN:
+                    broken.append(f"own warp-gate touched: {case} -> {after.get('warp-gate')}")
+            # 4. the hub
+            if hub_after != hub_before:
+                broken.append(f"hub changed: {case}")
+            # 5. a full run settles the entry
+            if picked == "all":
+                wanted = (mode == "single" and not off and not hub_conflict
+                          and gate != "foreign")
+                if entry_after != wanted:
+                    broken.append(f"entry {'left' if entry_after else 'missing'}: {case}")
+        self.assertEqual(runs, 1728)
+        self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
 
 
 class GatewayCompletionTest(unittest.TestCase):
