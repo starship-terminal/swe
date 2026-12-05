@@ -257,7 +257,9 @@ As built in G27 (2026-12-05). The rules above left these open:
   `single` mode it shows a connected harness as missing a shared server
   and can write that server's own definition beside the entry. The next
   hub sync takes an unchanged copy out again. G30 should hide those
-  targets.
+  targets. Done in G30: `_plan` leaves the connected harnesses out of a
+  shared server's targets and refuses one named (422 `via_gateway`), and
+  `_write` stops before writing a copy beside the entry.
 - **Sync report fields.** Each target row gains `gateway_entry`,
   `gateway_services` and `gateway_removed`; `via_gateway` keeps its
   meaning. See [docs/json-contracts.md](../json-contracts.md).
@@ -293,7 +295,9 @@ What each control runs:
 |---|---|---|
 | Strip switch on / off | `swe mcp sync swe --all --force --dry-run --assume-gateway=on\|off` | `gateway install\|uninstall`, then the sync its `sync` field names |
 | Use one entry per harness | the same with `--assume-mode=single` | `gateway mode single`, then that sync |
-| A service's On switch, `per_server` mode | `swe mcp sync swe <harnesses that hold it> --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
+| A service's On switch, gateway on, either mode | `swe mcp sync swe --all --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
+| A service's On switch, gateway off | none: the hub flag alone | `gateway share\|unshare NAME` |
+| Finish the sync (after a sync that stopped part way) | the same sync with no `--assume-*` flag: `--only=NAME` for a service, the full one otherwise | the sync for real |
 
 ## The access token (G33)
 
@@ -408,17 +412,23 @@ The On switch runs `swe mcp gateway share` or `unshare`, and then brings
 the harness files in line, because those two commands only change the hub
 flag and print a hint:
 
-- In `per_server` mode every harness that holds the server has to swap
-  between its gateway URL and its own command. The sheet shows the sync
-  preview for that one server across those harnesses, and on confirm
-  runs the sync for it, replacing the existing entries. Without this, a
+- With the gateway on, in either mode, the switch previews and then runs
+  `swe mcp sync swe --all --only=NAME --force`, with `--assume-shared=NAME`
+  or `--assume-unshared=NAME` in the preview. In `per_server` mode every
+  harness swaps between its gateway URL and its own command; without it a
   service turned off would leave harnesses pointing at a URL warp-gate no
-  longer serves.
-- In `single` mode no harness file changes: warp-gate picks the change up
-  from the hub within seconds. The sheet says so and runs no sync.
+  longer serves. In `single` mode warp-gate stops serving a service that is
+  turned off, so each connected harness, which holds no copy, needs its own,
+  and the sync writes one; turning a service on takes out the copies the
+  one entry now covers.
+- With the gateway off the switch is the hub flag alone, and the sheet
+  says no harness file changes. So is turning a service off while one of
+  its keys is not saved (see "As built in G30").
 
 A failed sync leaves the switch showing the hub's real state and names
-the harnesses that did not update.
+the harnesses that did not update. The strip then offers **Finish the
+sync**, which runs that same sync again (no `--assume-*`, the hub as it
+is), for the service alone.
 
 Setting a key uses `swe mcp secret set`, as the server sheet does today.
 The choice between on demand and listed runs `swe mcp gateway set`.
@@ -505,6 +515,33 @@ shares it.
   catalogue entry reads "Set up by hand" until then.
 - **A service list that cannot be read** (a warp-gate too old for
   `services`) shows swe's message with Retry above the last list read.
+
+As built in G30 (2026-12-05). The rules above left these open:
+
+- **Connect and Disconnect in `per_server` mode edit only the off
+  list.** There is no `warp-gate` entry to add or remove then, so the
+  switch records what the harness will get once the mode is `single`
+  (the rows read "Would connect" and "Disconnected") and writes no
+  harness file.
+- **A service's On switch rewrites files with the gateway on, in either
+  mode** (see the service sheet above), and is the hub flag alone with it
+  off. A sync that stops part way leaves **Finish the sync** on the strip.
+- **Turning a service off with a key not saved is the hub flag alone.**
+  With the gateway on (either mode) and at least one of the service's
+  keys not saved, the view does not preview or sync: it runs `swe mcp
+  gateway unshare <id>` only, owes no sync, and shows "Off. Not added to
+  your harnesses until you save MCP_X_KEY." with the missing key names
+  joined by ", ". The service is reached nowhere until the key is saved,
+  and a normal sync after that adds it. Turning a service on, or off one
+  whose keys are all saved, keeps the preview and the sync. The Mac view
+  does the same.
+- **The page refuses to apply a preview whose dry run failed**
+  (409 `plan_failed`), and stops before the sync when the settings after
+  the change are not what the preview assumed.
+- **The entry is decided per harness.** A `warp-gate` row where one
+  harness holds the loopback entry and another its own server is an
+  ordinary server for the second; the first is never a sync source or
+  target.
 
 ### Rules for both clients
 
