@@ -172,9 +172,10 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
     unreadable = _unreadable_tools(mcp_tools)
 
     by_name: dict[str, dict] = {}
-    # Whether any harness holds the gateway's one entry. ``by_name`` keeps
-    # one definition per name, and another harness's own server under the
-    # name must not hide the entry.
+    # Whether any harness holds the gateway's one entry. The entry is what
+    # sync writes from the gateway settings, never a server definition: it
+    # is counted here and kept out of ``by_name``, so it can neither be
+    # pulled into the hub nor stand in for a hub server of the same name.
     gate_held = False
     for tool in sorted(mcp_tools):
         # Harness configs hold real values. Swap them back to ${NAME} so
@@ -184,6 +185,7 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         ).items():
             if name == gateway.GATE_NAME and gateway.is_single_entry(server):
                 gate_held = True
+                continue
             entry = by_name.setdefault(
                 name,
                 {"tools": set(), "server": server, "source_tool": tool},
@@ -194,6 +196,7 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         server = redact_secrets({name: meta["server"]})[name]
         if name == gateway.GATE_NAME and gateway.is_single_entry(server):
             gate_held = True
+            continue
         entry = by_name.setdefault(
             name,
             {"tools": set(), "server": server, "source_tool": meta["tool"]},
@@ -243,13 +246,17 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # restore source — parked, not orphaned. Without this, --prune
         # would delete the only definition an enable can restore.
         held_off = {n for names in disabled_map().values() for n in names}
-        # Nor is a shared server orphaned while a harness reaches it
-        # through the gateway's one entry: in single mode that entry is
-        # the only trace of it in any harness file.
+        # Nor is a shared server orphaned while a harness holds the
+        # gateway's one entry, which may be the only trace of it in any
+        # harness file. Whatever the settings say now: a mode change or an
+        # uninstall touches no harness file until the sync that follows,
+        # and pruning in between would delete the hub's only definition.
+        # A hub server stored under the entry's own name stays too.
         behind_gate = set()
-        if settings["enabled"] and settings["mode"] == "single" and gate_held:
+        if gate_held:
             behind_gate = {n for n, server in source.items()
-                           if gateway.runs_on_gateway(server, settings)}
+                           if gateway.is_shared(server) and server.get("command")
+                           and not server.get("url")} | {gateway.GATE_NAME}
         for name in sorted(set(source) - set(by_name) - held_off - behind_gate):
             findings.append(
                 McpFinding(

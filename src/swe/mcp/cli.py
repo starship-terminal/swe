@@ -1572,9 +1572,12 @@ def _gate_plan(target: str, target_servers: dict, gateway: dict,
             plan.update(action="conflict", in_place=False)
         elif canonical.get("url") != want["url"]:
             # A port change. The entry is swe's own, so no --force is asked.
-            plan.update(action="updated", in_place=True,
-                        entry=_merge_format_keys(
-                            held, convert_server_for_target(want, HUB_LABEL, target)))
+            # Only the URL moves: headers on the entry stay with it.
+            moved = _merge_format_keys(
+                held, convert_server_for_target(want, HUB_LABEL, target))
+            if "headers" in held and "headers" not in moved:
+                moved["headers"] = held["headers"]
+            plan.update(action="updated", in_place=True, entry=moved)
         else:
             plan.update(action="kept", in_place=True)
     elif ours:
@@ -2120,10 +2123,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 )
             else:
                 target_only = sorted(set(target_servers.keys()) - set(selected))
-            if hub_source and not hub_gate_conflict:
+            held_gate = target_servers.get(gate_name)
+            if hub_source and (not hub_gate_conflict or gateway_defaults.is_single_entry(
+                    target_handler.parse(held_gate) if isinstance(held_gate, dict) else None)):
                 # The gateway's entry is settled above, never pruned: no
                 # hub server has its name, and a harness's own server by
-                # that name is a conflict the run leaves alone.
+                # that name is a conflict the run leaves alone. Under a
+                # hub name conflict the name is one the hub offers, but an
+                # entry swe wrote under it is still not prune's to take.
                 target_only = [n for n in target_only if n != gate_name]
             for name in target_only:
                 del target_servers[name]
@@ -2625,7 +2632,7 @@ def cmd_remove(args):
         # comes back at the next sync's adoption pass, so say so.
         still = [t for t in get_mcp_tools(registry)
                  if name in get_tool_servers(t)]
-        if still:
+        if still and name != gateway_defaults.GATE_NAME:
             print(c("yellow", f"  {name} is still in {', '.join(still)} — "
                               "the next sync will adopt it back into the hub"),
                   file=refusal)
@@ -3459,7 +3466,8 @@ MCP_HELP = {
   single mode they sync the harness too, the entry and the shared
   servers only, without --force: a disconnected harness gets its own
   copy of each shared server in place of the entry, and a definition
-  the harness changed stays either way. In per_server mode, or with the gateway
+  the harness changed stays either way. Both refuse while the hub has
+  its own server named warp-gate. In per_server mode, or with the gateway
   off, they change only what the next single-mode sync will do. Claude
   Desktop takes local servers only, so it cannot connect.
 

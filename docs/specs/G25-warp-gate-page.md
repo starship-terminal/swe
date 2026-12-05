@@ -211,22 +211,44 @@ As built in G27 (2026-12-05). The rules above left these open:
   definition the harness changed therefore stays through both, counted
   as skipped. A harness whose file cannot be written gets its switch
   put back. A connect that leaves the harness without the entry (its
-  own or the hub's server sits under the name) is reported as failed;
-  its switch stays on, since that is what was asked. A disconnect
-  leaves out a copy whose key has no value and names it. Both refuse a
-  harness that takes local servers only.
+  own server sits under the name) is reported as failed; its switch
+  stays on, since that is what was asked. A disconnect leaves out a
+  copy whose key has no value and names it. Both refuse a harness that
+  takes local servers only, and both refuse outright while the hub
+  holds its own server named `warp-gate`: no entry could be written,
+  and the switch under the name would be that server's.
 - **The name is reserved everywhere.** `swe mcp add` (and the web
   page's Add, through `add_server`), `enable` and `disable` refuse
   `warp-gate`, and `rename` refuses it as the new name. `rename
   warp-gate <new>` and `remove warp-gate` move or delete only a server
   that merely has the name: the gateway's own entry stays, and so does
-  the off list under the name, which is the entry's switch. Adoption
-  and `discover` never pull the entry into the hub.
-- **A shared server behind the entry is held.** `discover` does not call
-  it orphaned while some harness holds the entry, so `--prune` cannot
-  delete it from the hub. `swe mcp enable <shared server> --for=<h>` for
-  a connected harness only clears the mark: restoring an entry beside
-  the gateway's would show the tools twice.
+  the off list under the name, which is the entry's switch (renaming a
+  hub server of that name takes that server's marks along, as any
+  rename does). `--prune` never takes the entry. Adoption and
+  `discover` never pull the entry into the hub.
+- **A shared server behind the entry is held.** While any harness holds
+  the entry, `discover` calls no shared server orphaned, whatever the
+  gateway settings say, so `--prune` cannot delete it from the hub: a
+  mode change or an uninstall touches no harness file until the sync
+  that follows, and the entry is still the server's only trace in
+  between. `discover` never treats the entry as a definition either, so
+  it cannot overwrite a hub server that has the name. `swe mcp enable
+  <shared server> --for=<h>` for a connected harness only clears the
+  mark: restoring an entry beside the gateway's would show the tools
+  twice.
+- **A server switched off for a harness stays off when the entry goes.**
+  In `single` mode a connected harness reaches a shared server even if
+  the server is on that harness's own off list (Q1: same services for
+  all). The mark is still there: when the entry leaves (back to
+  `per_server`, the gateway off, a disconnect), that server is not
+  written for that harness. `swe mcp disable <shared server> --for=<h>`
+  finds nothing to switch off while the harness is connected.
+- **A key with no value, when the entry goes.** A plain sync that has to
+  hand a harness a definition whose key has no value stops and writes
+  nothing, so the entry stays. `swe setup` and `disconnect` leave that
+  one server out and name it, and take the entry out: the server could
+  not run through the gateway without its key either, and the next sync
+  after the key is stored writes it.
 - **Going back to `per_server` writes fresh entries.** Keys a user added
   to a `/mcp/<name>` entry by hand (a timeout, say) went with the entry
   when the harness connected, and are not restored.

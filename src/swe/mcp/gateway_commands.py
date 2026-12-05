@@ -543,6 +543,15 @@ def _connect(args: list[str], connect: bool) -> int:
         if harness not in harnesses:
             harnesses.append(harness)
 
+    hub_gate = mcp_cli.get_hub_servers().get(gw.GATE_NAME)
+    if hub_gate is not None and not gw.is_single_entry(mcp_cli.normalize_server(hub_gate)):
+        # The name is the hub server's until it is renamed: a sync could
+        # write no entry, and the switch under the name would be that
+        # server's own.
+        return _refuse(f"The hub has its own server named {gw.GATE_NAME}, so no harness can "
+                       f"be {'connected' if connect else 'disconnected'}. Rename it first: "
+                       f"swe mcp rename {gw.GATE_NAME} <new>", json_view)
+
     settings = current_settings()
     live = settings["enabled"] and settings["mode"] == "single"
     was_off = mcp_cli.disabled_map()
@@ -589,9 +598,6 @@ def _connect(args: list[str], connect: bool) -> int:
                 if any(row.get("gateway_entry") == "conflict" for row in report["targets"]):
                     error = (f"it has its own server named {gw.GATE_NAME}, which stays: "
                              f"rename it (swe mcp rename {gw.GATE_NAME} <new>), then connect again")
-                elif gw.GATE_NAME in mcp_cli.get_hub_servers():
-                    error = (f"the hub has its own server named {gw.GATE_NAME}: rename it "
-                             f"(swe mcp rename {gw.GATE_NAME} <new>), then connect again")
                 else:
                     error = f"the sync wrote no {gw.GATE_NAME} entry into its config"
                 failed.append({"harness": harness, "error": error})
