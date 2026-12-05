@@ -1097,10 +1097,13 @@ public final class WarpGateModel {
     public private(set) var applying = false
     /// The harness a connect or disconnect is running for.
     public private(set) var connecting: String?
-    /// A change was made and its sync did not finish: harness files may
-    /// still hold the old entries. The next change runs the sync even
-    /// when swe names none, and the strip offers to finish it.
-    public private(set) var syncOwed = false
+    /// The change whose sync did not finish: the hub holds it and harness
+    /// files may still hold the old entries. Until that sync runs, the
+    /// same change (which reruns it even when swe names none) or "Finish
+    /// the sync" are the only changes taken, so no other change's preview
+    /// can stand for a sync it does not show.
+    public private(set) var owed: WarpGateChange?
+    public var syncOwed: Bool { owed != nil }
     private var lastLoaded: Date?
 
     /// One write at a time. The guard lives here, not in a sheet, so it
@@ -1185,7 +1188,16 @@ public final class WarpGateModel {
     }
 
     private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient) async throws -> McpSyncReport {
-        let assuming = dryRun ? [change.assumption].compactMap { $0 } : []
+        if change == .finishSync, let owed {
+            // The owed change's own sync, as the hub holds it now.
+            return try await sync(for: owed, dryRun: dryRun, swe: swe, assuming: false)
+        }
+        return try await sync(for: change, dryRun: dryRun, swe: swe, assuming: dryRun)
+    }
+
+    private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient,
+                      assuming: Bool) async throws -> McpSyncReport {
+        let assuming = assuming ? [change.assumption].compactMap { $0 } : []
         guard let service = change.service else {
             // The full sync, never a narrowed one: only a run that
             // settles every shared server may take the entry out of a
@@ -1206,6 +1218,9 @@ public final class WarpGateModel {
     public func apply(_ change: WarpGateChange, approved: McpSyncReport?,
                       swe: SweClient) async throws -> McpSyncReport? {
         try beginWrite()
+        if let owed, change != .finishSync, change != owed {
+            throw WarpGateFailure(message: "The last sync did not finish. Finish it first: the strip offers it.")
+        }
         applying = true
         defer { applying = false }
         let enabled = status?.enabled ?? false
@@ -1231,15 +1246,10 @@ public final class WarpGateModel {
             // a second "Turn off" finds the gateway already off and is
             // told no sync is due, while the files still point at it.
             var report: McpSyncReport?
-            if syncOwed, change.service != nil {
-                // An earlier change's full sync comes first.
-                _ = try await swe.gatewaySync(dryRun: false)
-                syncOwed = false
-            }
-            if named != nil || syncOwed {
-                syncOwed = true
+            if named != nil || owed != nil {
+                if owed == nil { owed = change }
                 report = try await sync(for: change, dryRun: false, swe: swe)
-                syncOwed = false
+                owed = nil
             }
             await load(swe: swe)
             return report

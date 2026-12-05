@@ -179,7 +179,9 @@ struct WarpGateServiceBody: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let iconSize: CGFloat = 40
-    private static let toolsHeight: CGFloat = 220
+    private static let toolsHeight: CGFloat = 260
+    /// Up to this many tools sit in the sheet; more scroll in a box.
+    private static let unscrolledTools = 6
 
     private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration) }
     private var mark: WarpGateStateMark { .of(service.state) }
@@ -387,16 +389,11 @@ struct WarpGateServiceBody: View {
                 if shown.isEmpty {
                     Text(listed.isEmpty ? "The service answered with no tools." : "No tools match.")
                         .font(Theme.caption).foregroundStyle(Theme.textMuted)
+                } else if shown.count <= Self.unscrolledTools {
+                    toolRows(shown)
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(shown.enumerated()), id: \.element.id) { index, tool in
-                                if index > 0 { Divider().overlay(Theme.rowDivider) }
-                                toolRow(tool)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: Self.toolsHeight)
+                    ScrollView { toolRows(shown) }
+                        .frame(height: Self.toolsHeight)
                 }
             } else if tools == nil {
                 VStack(alignment: .leading, spacing: 8) {
@@ -412,6 +409,15 @@ struct WarpGateServiceBody: View {
                 Text(error).font(Theme.caption).foregroundStyle(Theme.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func toolRows(_ tools: [WarpGateTools.Tool]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
+                if index > 0 { Divider().overlay(Theme.rowDivider) }
+                toolRow(tool)
             }
         }
     }

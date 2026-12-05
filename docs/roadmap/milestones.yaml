@@ -400,9 +400,13 @@
 
 - id: G29
   title: "Mac app: service sheet and add custom service sheet"
-  status: todo
+  status: done
   depends_on: [G28]
-  owns: ["app/mac/Sources/SWEApp/Pages/McpWarpGateSheets.swift"]
+  owns:
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGateSheets.swift"
+    - "app/mac/Tests/SWECoreTests/WarpGateSheetTests.swift"
+    - "src/swe/mcp/gateway_commands.py"
+    - "tests/fixtures/fake_warp_gate.py"
   questions: []
   verify:
     - "swift test"

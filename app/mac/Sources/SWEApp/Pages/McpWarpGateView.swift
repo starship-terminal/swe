@@ -37,13 +37,30 @@ struct McpWarpGateView: View {
     var model: WarpGateModel
     /// Goes to the Per harness view.
     var showPerHarness: () -> Void
-    /// Opens the sheet that adds a server to the hub.
-    var addCustomService: () -> Void
 
     @State private var query = ""
     @State private var category: WarpGateCategory?
     @State private var connecting = false
     @State private var change: WarpGateChange?
+    @State private var selected: WarpGateService?
+    @State private var addingCustom = false
+    /// Why a catalogue entry could not be added, by id: warp-gate's words,
+    /// which name the step that failed and the log file.
+    @State private var addErrors: [String: String] = [:]
+
+    /// Adds a catalogue entry (a clone and a build, which can take
+    /// minutes), then shows the preview of the sync that hands it to the
+    /// harnesses.
+    private func addBuiltin(_ entry: WarpGateCatalogueEntry) async {
+        addErrors[entry.id] = nil
+        do {
+            let result = try await model.add(entry.id, swe: app.swe)
+            await app.mcp.load(swe: app.swe, for: app.swePath)
+            if result.sync != nil { change = .syncService(service: entry.id, title: entry.title) }
+        } catch {
+            addErrors[entry.id] = error.localizedDescription
+        }
+    }
 
     /// The hub's servers reached at a URL, from the grid's own read: swe
     /// cannot share one yet, so they stay under "Not through the gate".
@@ -57,17 +74,27 @@ struct McpWarpGateView: View {
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
             applying: model.isWriting, syncOwed: model.syncOwed,
-            reachedAtURL: reachedAtURL, query: $query, category: $category,
+            reachedAtURL: reachedAtURL, addErrors: addErrors, query: $query, category: $category,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
                 finishSync: { change = .finishSync },
                 retry: { Task { await model.load(swe: app.swe) } },
                 connect: { connecting = true },
-                addCustom: addCustomService,
-                showPerHarness: showPerHarness))
+                addCustom: { addingCustom = true },
+                showPerHarness: showPerHarness,
+                open: { selected = $0 },
+                add: { await addBuiltin($0) }))
         // The page reads the model when it appears, for both views.
         .cardSheet(isPresented: $connecting) {
             WarpGateConnectSheet(model: model) { change = .useSingleEntry }
+        }
+        .cardSheet(item: $selected) { service in
+            WarpGateServiceSheet(initial: service, model: model) { change = $0 }
+        }
+        .cardSheet(isPresented: $addingCustom) {
+            WarpGateAddCustomSheet(model: model) { name in
+                change = .syncService(service: name, title: name)
+            }
         }
         // Modal: once confirm is pressed the sheet stays until the change
         // and its sync are over, so their result is never lost.
@@ -106,6 +133,8 @@ struct WarpGateBoardView: View {
     var syncOwed = false
     /// Hub servers reached at a URL: see `WarpGateBoard.make`.
     var reachedAtURL: Set<String> = []
+    /// Catalogue entries whose add failed, with warp-gate's reason.
+    var addErrors: [String: String] = [:]
     @Binding var query: String
     @Binding var category: WarpGateCategory?
     var actions: Actions
@@ -147,6 +176,7 @@ struct WarpGateBoardView: View {
         .animation(motion, value: phase)
         .animation(motion, value: board)
         .animation(motion, value: servicesError)
+        .animation(motion, value: addErrors)
     }
 
     @ViewBuilder private var listing: some View {
@@ -245,6 +275,13 @@ struct WarpGateBoardView: View {
                         catalogueRow(entry).transition(.opacity)
                     }
                 }
+                ForEach(board.catalogue.filter { addErrors[$0.id] != nil }) { entry in
+                    Text("\(entry.title) could not be added. \(addErrors[entry.id] ?? "")")
+                        .font(Theme.caption).foregroundStyle(Theme.dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .transition(.opacity)
+                }
             }
         }
     }
@@ -267,7 +304,8 @@ struct WarpGateBoardView: View {
         return CatalogueRow(logo: WarpGate.logoID(for: entry.id),
                             letter: WarpGateIcon.letter(for: entry.title), name: entry.title,
                             detail: WarpGateCategory.of(entry.category).title,
-                            note: add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil) {
+                            note: add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil,
+                            working: "Adding") {
             await add?(entry)
         }
     }

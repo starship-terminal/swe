@@ -457,6 +457,36 @@ shares it.
 - **A service list that cannot be read** (a warp-gate too old for
   `services`) shows swe's message with Retry above the last list read.
 
+### As built on the Mac (G29)
+
+- **A service's On switch previews while the gateway is on, in either
+  mode.** In `per_server` mode harnesses swap the server's entry; in
+  `single` mode a connected harness reaches a service through the one
+  entry only while it is shared, so turning it off gives each its own
+  copy and turning it on takes copies out. Both preview `swe mcp sync
+  swe --all --only=<id> --force --dry-run --assume-shared|unshared=<id>`
+  and run that sync after `gateway share` or `unshare`. A narrowed run,
+  so the `warp-gate` entry stays. With the gateway off only the hub flag
+  changes. This replaces "In `single` mode no harness file changes"
+  above, which was untrue for turning a service off.
+- **A sync that stopped is owed by its own change.** Until it runs, the
+  model takes only that change again or "Finish the sync", which
+  previews and reruns that change's sync (no `--assume-*`, since the
+  hub holds it). No other change's preview stands for it.
+- **Catalogue Add** runs `swe mcp gateway add <id>` (warp-gate's G13);
+  the row reads "Adding" meanwhile, a failure shows warp-gate's reason
+  with the log path under the catalogue, and success opens the preview
+  of the sync that hands the service to the harnesses.
+- **Add custom service** writes the hub entry through `swe mcp add` with
+  one `${NAME}` reference per key name (no value passes through the
+  app) and no harness target, shares it unless "Keeps state per
+  session" is ticked, then previews its sync. Runs as URL stays off:
+  `swe mcp gateway share` refuses a server reached at a URL.
+- **The service sheet** has no repo for a custom service; a built-in
+  one shows the folder of its pulled checkout (`dir`) and gets Update.
+  Keys are set through `swe mcp secret set` on stdin. "List again" runs
+  `tools --refresh`, which starts the service.
+
 ### Rules for both clients
 
 - Animate what changes: the view switch, cards appearing, the sheet, the

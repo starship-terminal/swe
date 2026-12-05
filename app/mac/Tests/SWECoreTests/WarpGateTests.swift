@@ -629,6 +629,11 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         await #expect(throws: WarpGateFailure.self) {
             try await model.apply(.useSingleEntry, approved: nil, swe: swe)
         }
+        // and no other change is taken until it is finished
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.apply(.turnOn, approved: shown, swe: swe)
+        }
+        #expect(model.owed == .turnOff)
         #expect(realSyncs() == 2)
 
         // once the sync goes through nothing is owed, by either road

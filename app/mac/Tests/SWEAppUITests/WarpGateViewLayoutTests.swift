@@ -242,6 +242,50 @@ enum OffscreenRender {
         }
     }
 
+    /// The service sheet and the add custom service sheet, in the states
+    /// the spec lists, hold their width; every state is a snapshot.
+    @Test func theServiceAndAddSheetsKeepTheirWidth() async throws {
+        let tools = WarpGateTools(service: "pd__notion", indexedAt: "2026-12-05T10:00:00", tools: [
+            .init(name: "API-get-self", description: "The bot user this token belongs to", readOnly: true),
+            .init(name: "API-post-search", description: "Search pages and databases by title", readOnly: true),
+            .init(name: "API-patch-page", description: "Update a page's properties: title, icon, cover and any property the database defines.", readOnly: false),
+            .init(name: "API-post-page", description: "Create a page under a parent page or database", readOnly: false),
+        ])
+        func service(_ s: WarpGateService, tools: WarpGateTools?, open: Set<String> = [], setting: String? = nil,
+                     note: String = "Shows which harness files change before it does anything.") -> AnyView {
+            AnyView(WarpGateServiceBody(service: s, switchNote: note, tools: tools, toolsLoading: false,
+                                        toolQuery: .constant(""), openTools: .constant(open),
+                                        settingKey: .constant(setting), keyDraft: .constant(""),
+                                        busy: nil, message: nil, failure: nil, actions: .init()))
+        }
+        let linearTools = WarpGateTools(service: "dv__linear", tools: nil, error: "no value for MCP_LINEAR_API_KEY")
+        let invalid = WarpGateCustomService(name: "my notes", commandLine: "node \"notes.js", keys: "TOKEN, 9bad")
+        let sheets: [(String, AnyView)] = [
+            ("service-key-saved", service(WarpGateSample.notion, tools: tools)),
+            ("service-key-missing", service(WarpGateSample.linear, tools: linearTools,
+                                            setting: "MCP_LINEAR_API_KEY")),
+            ("service-error", service(WarpGateSample.linear, tools: linearTools)),
+            ("service-tool-open", service(WarpGateSample.notion, tools: tools, open: ["API-patch-page"])),
+            ("service-off-stateful", service(WarpGateSample.playwright, tools: WarpGateTools(service: "dv__playwright", tools: nil))),
+            ("add-sheet-empty", AnyView(WarpGateAddCustomBody(
+                form: .constant(WarpGateCustomService()), problems: WarpGateCustomService().problems(existing: []),
+                tried: false, working: false, failure: nil, cancel: {}, add: {}))),
+            ("add-sheet-invalid", AnyView(WarpGateAddCustomBody(
+                form: .constant(invalid), problems: invalid.problems(existing: []),
+                tried: true, working: false, failure: nil, cancel: {}, add: {}))),
+        ]
+        for (name, sheet) in Self.snapshots == nil ? [sheets[0], sheets[6]] : sheets {
+            for dark in Self.snapshots == nil ? [false] : [false, true] {
+                let result = try await OffscreenRender.run(name + (dark ? "-dark" : ""),
+                                                           size: CGSize(width: 600, height: 1000), dark: dark,
+                                                           snapshots: Self.snapshots) {
+                    sheet.background(Theme.dialog)
+                }
+                #expect(result.fitting.width <= 600 + 1, "\(name): \(result.fitting)")
+            }
+        }
+    }
+
     /// The page opens on the last view used, and on Per harness the
     /// first time or for a stored value this build does not know.
     @Test func thePageOpensOnTheLastViewUsed() throws {
