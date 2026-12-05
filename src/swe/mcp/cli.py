@@ -1775,6 +1775,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # harness reaches through the one entry.
     gate_services = sorted(n for n, cfg in source_servers.items()
                            if gateway_defaults.runs_on_gateway(cfg, gateway))
+    # Their definitions, kept from before --only/--except narrow the run.
+    gate_definitions = {n: source_servers[n] for n in gate_services}
 
     # Every name the source could have offered, before --only/--except
     # narrow it: --prune may only delete inside this pool, so a filtered
@@ -1923,17 +1925,27 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         gate = gate_plans[target]
         held_off = sorted(set(selected) & set(disabled.get(target, [])))
         target_selected = [n for n in selected if n not in set(held_off)]
-        # A /mcp/<name> URL sync wrote earlier, for a server this harness
-        # now reaches through the warp-gate entry: swe's own, so it goes
-        # without a --force, and it is no conflict to ask about. A run
-        # that settles the entry clears every one of them, selected or
-        # not: left beside the entry, each would show its tools twice.
+        # What sync itself wrote for a server this harness now reaches
+        # through the warp-gate entry: its /mcp/<name> URL, or the hub's
+        # own definition unchanged (from before the gateway was on, or
+        # while this harness was disconnected). Both are swe's, so they
+        # go without a --force and are no conflict to ask about; a
+        # definition the harness changed is. A run that settles the entry
+        # clears every one of them, selected or not: left beside the
+        # entry, each would show its tools twice.
+        def _own(n: str) -> bool:
+            held = target_servers.get(n)
+            if not isinstance(held, dict):
+                return False
+            canonical = target_handler.parse(held)
+            return (gateway_defaults.is_gateway_entry(n, canonical)
+                    or canonical == target_handler.parse(
+                        convert_server_for_target(gate_definitions[n], source, target)))
+
         own_urls = {
             n for n in (gate_services if gate_selected
                         else [s for s in target_selected if s in gate_services])
-            if gate["in_place"] and gate["wanted"]
-            and isinstance(target_servers.get(n), dict)
-            and gateway_defaults.is_gateway_entry(n, target_handler.parse(target_servers[n]))
+            if gate["in_place"] and gate["wanted"] and _own(n)
         }
         if target_cfg.get("unverified") and not target_cfg["path"].exists():
             print(
@@ -2350,6 +2362,8 @@ def add_server(name: str, canonical: dict, targets: list[str], *, force: bool = 
     and each target. Every conflict and missing secret is found before
     anything is written. Returns ``{"name", "hub", "targets"}``, the
     ``--json`` report. Raises AddRefused."""
+    if name == gateway_defaults.GATE_NAME:
+        raise AddRefused(RESERVED_GATE_NAME)
     # What the hub stores; values already in the secrets file become ${NAME}.
     hub_entry = redact_secrets(canonical)
 
@@ -2437,6 +2451,11 @@ def remove_server(name: str, places: list[str]) -> tuple[list[str], list[str], l
     removed: list[str] = []
     absent: list[str] = []
     failed: list[str] = []
+    # The gateway's own entry is not a server to remove: a hub sync writes
+    # it, and the off list under its name is its switch per harness, not a
+    # removed server's leftovers. Only a server that merely has the name
+    # (a conflict) goes.
+    reserved = name == gateway_defaults.GATE_NAME
     for place in places:
         try:
             if place == HUB_LABEL:
@@ -2447,6 +2466,8 @@ def remove_server(name: str, places: list[str]) -> tuple[list[str], list[str], l
                     removed.append(HUB_LABEL)
                 else:
                     absent.append(HUB_LABEL)
+                if reserved:
+                    continue
                 # The hub was asked either way: state left from an older
                 # removal or a hand edit — a kept disabled copy, an
                 # adoption record — still names this server, and mcp
@@ -2461,7 +2482,9 @@ def remove_server(name: str, places: list[str]) -> tuple[list[str], list[str], l
                           file=sys.stderr)
                 continue
             servers = get_tool_servers(place)
-            if name not in servers:
+            if name not in servers or (reserved and gateway_defaults.is_single_entry(
+                    get_mcp_handler(place).parse(servers[name])
+                    if isinstance(servers[name], dict) else None)):
                 absent.append(place)
                 continue
             del servers[name]
@@ -2529,6 +2552,9 @@ def cmd_remove(args):
         print(c("red", str(exc)) if exc.alarming else str(exc), file=refusal)
         return 1
     removed, absent, failed = remove_server(name, places)
+    if name == gateway_defaults.GATE_NAME and not removed and not failed:
+        print(RESERVED_GATE_NAME, file=refusal)
+        return 1
 
     if HUB_LABEL in removed:
         # The hub entry is gone; anything still sitting in a harness file
@@ -2977,9 +3003,10 @@ MCP_HELP = {
                  every harness that can hold a URL and is not disconnected
                  (swe mcp gateway disconnect), and no entry per shared server
 
-  In single mode the per-server URLs an earlier sync wrote are removed
-  without --force: they are swe's own. A harness's own definition of a
-  shared server is a conflict like any other: kept, or removed with
+  In single mode what an earlier sync wrote for a shared server (its
+  per-server URL, or the hub's definition unchanged) is removed without
+  --force: it is swe's own. A definition the harness changed is a
+  conflict like any other: kept, or removed with
   --force. A disconnected harness gets its own copy of each shared
   server. A harness whose config takes local servers only gets no
   warp-gate entry and is told so. --only and --except match the name
@@ -3365,8 +3392,9 @@ MCP_HELP = {
 
   connect and disconnect are that entry's switch for one harness. In
   single mode they sync the harness too, the entry and the shared
-  servers only: a disconnected harness gets its own copy of each shared
-  server in place of the entry. In per_server mode, or with the gateway
+  servers only, without --force: a disconnected harness gets its own
+  copy of each shared server in place of the entry, and a definition
+  the harness changed stays either way. In per_server mode, or with the gateway
   off, they change only what the next single-mode sync will do. Claude
   Desktop takes local servers only, so it cannot connect.
 
@@ -3633,6 +3661,7 @@ def cmd_enable(args):
     hub = get_hub_servers()
     defs_ = disabled_defs()
     secrets = load_secrets()
+    gate_settings = gateway_defaults.settings_of(load_json(MCP_SOURCE_FILE))
     if name not in hub and not any(name in (defs_.get(t) or {}) for t in targets):
         for target in targets:
             _mark_enabled(target, name)
@@ -3656,6 +3685,16 @@ def cmd_enable(args):
         servers = get_tool_servers(target)
         if name in servers:
             # Re-added while marked off; the mark just clears.
+            _mark_enabled(target, name)
+            return None
+        held_gate = servers.get(gateway_defaults.GATE_NAME)
+        if (gate_settings["enabled"] and gate_settings["mode"] == "single"
+                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings)
+                and isinstance(held_gate, dict)
+                and gateway_defaults.is_single_entry(get_mcp_handler(target).parse(held_gate))):
+            # Reached through the warp-gate entry this harness holds: an
+            # entry of its own beside it would show its tools twice, so
+            # the mark and any kept copy just go.
             _mark_enabled(target, name)
             return None
         raw = (defs_.get(target) or {}).get(name)

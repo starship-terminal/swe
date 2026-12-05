@@ -235,7 +235,16 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # restore source — parked, not orphaned. Without this, --prune
         # would delete the only definition an enable can restore.
         held_off = {n for names in disabled_map().values() for n in names}
-        for name in sorted(set(source) - set(by_name) - held_off):
+        # Nor is a shared server orphaned while a harness reaches it
+        # through the gateway's one entry: in single mode that entry is
+        # the only trace of it in any harness file.
+        gate = by_name.get(gateway.GATE_NAME)
+        behind_gate = set()
+        if (settings["enabled"] and settings["mode"] == "single" and gate
+                and gateway.is_single_entry(gate["server"])):
+            behind_gate = {n for n, server in source.items()
+                           if gateway.runs_on_gateway(server, settings)}
+        for name in sorted(set(source) - set(by_name) - held_off - behind_gate):
             findings.append(
                 McpFinding(
                     name=name,

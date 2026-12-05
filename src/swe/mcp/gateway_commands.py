@@ -565,22 +565,33 @@ def _connect(args: list[str], connect: bool) -> int:
         report = {"source": None, "dry_run": False, "selected": [], "targets": [], "missing": {}}
         said = io.StringIO()
         try:
+            # No --force: the run removes or writes only what is swe's own.
+            # A definition the harness changed stays, counted as skipped.
             with redirect_stdout(said):
-                code = mcp_cli._sync([mcp_cli.HUB_LABEL, harness, f"--only={only}", "--force",
+                code = mcp_cli._sync([mcp_cli.HUB_LABEL, harness, f"--only={only}",
                                       "--no-interactive", "--no-adopt"], report, skip_missing=True)
             error = strip_ansi(said.getvalue()).strip() if code else None
-        except (CorruptConfigurationError, OSError) as exc:
-            error = str(exc)
+        except Exception as exc:  # a config that will not parse or save
+            error = str(exc) or exc.__class__.__name__
         if error is None:
             out.write(said.getvalue())
-            targets += [{**row, "missing": report.get("missing") or {}}
-                        for row in report["targets"]]
-            if connect and any(row.get("gateway_entry") == "conflict"
-                               for row in report["targets"]):
-                # Synced, and still not connected: the harness holds its
-                # own server under the name, which sync leaves alone.
-                error = (f"it has its own server named {gw.GATE_NAME}, which stays: "
-                         "rename or remove it there, then connect again")
+            missing = report.get("missing") or {}
+            targets += [{**row, "missing": missing} for row in report["targets"]]
+            for server, keys in sorted(missing.items()):
+                print(c("yellow", f"  {harness}: {server} left out, no value for "
+                                  f"{', '.join(keys)}: swe mcp secret set {keys[0]}"), file=out)
+            held = next((row["connected"] for row in connection_rows()
+                         if row["harness"] == harness), False)
+            if connect and not held:
+                # Synced, and still not connected: a server of its own
+                # sits under the name, in the harness or in the hub, and
+                # sync leaves that alone.
+                if any(row.get("gateway_entry") == "conflict" for row in report["targets"]):
+                    error = (f"it has its own server named {gw.GATE_NAME}, which stays: "
+                             f"rename it (swe mcp rename {gw.GATE_NAME} <new>), then connect again")
+                else:
+                    error = (f"the hub has its own server named {gw.GATE_NAME}: rename it "
+                             f"(swe mcp rename {gw.GATE_NAME} <new>), then connect again")
                 failed.append({"harness": harness, "error": error})
                 print(c("red", f"{harness}: not connected: {error}"), file=sys.stderr)
             else:

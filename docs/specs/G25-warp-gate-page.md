@@ -154,12 +154,14 @@ As built in G27 (2026-12-05). The rules above left these open:
   server's own definition, as a harness that takes local servers only
   does. The other reading, no shared server at all, would take servers
   away from a harness without saying so.
-- **What sync removes without `--force`.** Only what swe wrote: a
-  `/mcp/<name>` URL for a server the harness now reaches through the
-  entry, and the entry itself once it should not be there. A harness's
-  own definition of a shared server (its command, say) is a conflict
-  like any other: kept and counted as skipped, or removed with
-  `--force`.
+- **What sync removes without `--force`.** Only what swe wrote for a
+  server the harness now reaches through the entry: its `/mcp/<name>`
+  URL, or the hub's own definition unchanged (written before the
+  gateway was on, or while the harness was disconnected), and the entry
+  itself once it should not be there. A definition the harness changed
+  (other arguments, say) is a conflict like any other: kept and counted
+  as skipped, or removed with `--force`. So a plain sync, and the one
+  `swe setup` runs, leave no second road to a server beside the entry.
 - **A conflict falls back to one entry per server.** A harness that
   holds its own server named `warp-gate` keeps it, is reported, and has
   its shared servers written as `/mcp/<name>` URLs, so it still reaches
@@ -181,13 +183,35 @@ As built in G27 (2026-12-05). The rules above left these open:
   mode.** Every connected harness reaches every service (Q1). The
   Per harness view should say so for a shared server.
 - **`connect` and `disconnect` sync one harness at a time**, the entry
-  and the shared servers only, with `--force`, and adopt nothing. A
-  harness whose file cannot be written gets its switch put back. A
-  disconnect leaves out a copy whose key has no value and names it.
-  They refuse a harness that takes local servers only.
-- **The name is reserved everywhere.** `swe mcp add`, `rename`, `enable`
-  and `disable` refuse `warp-gate`; adoption and `discover` never pull
-  the entry into the hub.
+  and the shared servers only, without `--force`, and adopt nothing. A
+  definition the harness changed therefore stays through both, counted
+  as skipped. A harness whose file cannot be written gets its switch
+  put back. A connect that leaves the harness without the entry (its
+  own or the hub's server sits under the name) is reported as failed;
+  its switch stays on, since that is what was asked. A disconnect
+  leaves out a copy whose key has no value and names it. Both refuse a
+  harness that takes local servers only.
+- **The name is reserved everywhere.** `swe mcp add` (and the web
+  page's Add, through `add_server`), `enable` and `disable` refuse
+  `warp-gate`, and `rename` refuses it as the new name. `rename
+  warp-gate <new>` and `remove warp-gate` move or delete only a server
+  that merely has the name: the gateway's own entry stays, and so does
+  the off list under the name, which is the entry's switch. Adoption
+  and `discover` never pull the entry into the hub.
+- **A shared server behind the entry is held.** `discover` does not call
+  it orphaned while some harness holds the entry, so `--prune` cannot
+  delete it from the hub. `swe mcp enable <shared server> --for=<h>` for
+  a connected harness only clears the mark: restoring an entry beside
+  the gateway's would show the tools twice.
+- **Going back to `per_server` writes fresh entries.** Keys a user added
+  to a `/mcp/<name>` entry by hand (a timeout, say) went with the entry
+  when the harness connected, and are not restored.
+- **Owed to the web page (G30).** Its per-row sync has its own writer
+  (`webapp/pages/mcp.py::_write`), which does not know the gateway: in
+  `single` mode it shows a connected harness as missing a shared server
+  and can write that server's own definition beside the entry. The next
+  hub sync takes an unchanged copy out again. G30 should hide those
+  targets.
 - **Sync report fields.** Each target row gains `gateway_entry`,
   `gateway_services` and `gateway_removed`; `via_gateway` keeps its
   meaning. See [docs/json-contracts.md](../json-contracts.md).

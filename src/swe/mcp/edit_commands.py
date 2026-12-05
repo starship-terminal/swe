@@ -304,6 +304,16 @@ def cmd_rename(args):
     held = {t: cli.get_tool_servers(t) for t in harnesses}
     hub = cli.get_hub_servers()
     holders = [t for t in harnesses if old in held[t]]
+    reserved = old == gateway_defaults.GATE_NAME
+    if reserved:
+        # Only a server that merely has the gateway's name moves. The
+        # entry a hub sync writes stays where it is, under its name.
+        holders = [t for t in holders if not gateway_defaults.is_single_entry(
+            cli.get_mcp_handler(t).parse(held[t][old])
+            if isinstance(held[t][old], dict) else None)]
+        if old not in hub and not holders:
+            print(cli.RESERVED_GATE_NAME, file=refusal)
+            return 1
     if old not in hub and not holders:
         print(f"{old} is not in the hub or any harness.", file=refusal)
         return 1
@@ -360,7 +370,9 @@ def cmd_rename(args):
     if in_hub:
         cli.save_hub_servers(_renamed_keys(hub, old, new))
     state = cli._swe_state()
-    if rename_state(state, old, new):
+    # The off list under the gateway's name is its switch per harness
+    # (connect, disconnect): it stays with the name.
+    if not reserved and rename_state(state, old, new):
         if in_hub:
             # A kept copy of a shared server is its gateway URL: it must
             # follow the name too, or `enable` restores /mcp/<old>.
