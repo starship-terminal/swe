@@ -361,6 +361,14 @@ class TestChanges(GateHome, unittest.TestCase):
     def change(self, **change):
         return {"change": change}
 
+    def hold_gateway_urls(self):
+        """claude and cursor hold notion as the gateway URL an earlier share
+        wrote, so turning it off has a real write to make in each."""
+        url = {"url": f"http://127.0.0.1:{self.port}/mcp/notion"}
+        self.claude.write_text(json.dumps({"mcpServers": {"notion": url,
+                                                          "linear": {"command": "node", "args": ["/srv/linear.js"]}}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"notion": url}}))
+
     def preview(self, **change):
         return self.post("gateway_preview", self.change(**change))
 
@@ -473,6 +481,7 @@ class TestChanges(GateHome, unittest.TestCase):
 
     def test_a_failed_sync_leaves_the_hub_switch_and_names_the_harnesses(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
+        self.hold_gateway_urls()
         plan = self.preview(kind="service", id="notion", on=False)
         real = mcp_cli.get_tool_saver
 
@@ -594,6 +603,7 @@ class TestChanges(GateHome, unittest.TestCase):
 
     def test_a_service_sync_that_failed_can_be_run_again_for_that_service_alone(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
+        self.hold_gateway_urls()
         change = {"kind": "service", "id": "notion", "on": False}
         plan = self.preview(**change)
         real = mcp_cli.get_tool_saver
@@ -605,7 +615,7 @@ class TestChanges(GateHome, unittest.TestCase):
         with patch.object(mcp_cli, "get_tool_saver", side_effect=saver):
             reply = self.apply(plan, **change)
         self.assertEqual([f["harness"] for f in reply["failed"]], ["cursor", "codex"])
-        self.assertEqual(self.entry_of(self.cursor)["notion"]["command"], "npx")  # it stopped there
+        self.assertIn("url", self.entry_of(self.cursor)["notion"])  # it stopped there
         # What the page owes is that service's sync: the hub as it is, no assumption.
         seen = []
         real_sync = mcp_cli._sync
