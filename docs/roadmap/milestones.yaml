@@ -470,6 +470,23 @@
   tier: implement-hard
   est_runtime: 45m
 
+- id: G33
+  title: "mcp sync: gateway entries carry the access token"
+  status: done
+  depends_on: [G27]
+  owns:
+    - "src/swe/mcp/cli.py"
+    - "src/swe/mcp/gateway.py"
+    - "src/swe/mcp/formats.py"
+    - "src/swe/init/account_mcp.py"
+    - "tests/test_mcp_gateway_token.py"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_token"
+    - "the token never shows in what sync prints or reports, on every combination of token state, held entry, mode and flags"
+  tier: implement-hard
+  est_runtime: 60m
+
 - id: G34
   title: "Session options: model, effort and plan mode visible and changeable while a session runs (hub and client core)"
   status: done

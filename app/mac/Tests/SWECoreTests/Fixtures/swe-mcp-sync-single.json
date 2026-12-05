@@ -27,6 +27,7 @@
           "api",
           "notes"
         ],
+        "gateway_header": null,
         "disabled": []
       },
       {
@@ -42,6 +43,7 @@
         "gateway_entry": "unsupported",
         "gateway_services": [],
         "gateway_removed": [],
+        "gateway_header": null,
         "disabled": []
       },
       {
@@ -58,6 +60,7 @@
         "gateway_entry": "off",
         "gateway_services": [],
         "gateway_removed": [],
+        "gateway_header": null,
         "disabled": []
       },
       {
@@ -77,6 +80,7 @@
           "notes"
         ],
         "gateway_removed": [],
+        "gateway_header": null,
         "disabled": []
       }
     ],
