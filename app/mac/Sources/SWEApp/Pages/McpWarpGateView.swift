@@ -16,8 +16,14 @@ enum McpPageView: String, CaseIterable {
         }
     }
 
-    static var stored: McpPageView {
-        UserDefaults.standard.string(forKey: defaultsKey).flatMap(McpPageView.init) ?? .perHarness
+    /// The view the page opens on: the last one used, and Per harness
+    /// the first time or for a value this build does not know.
+    static func stored(in defaults: UserDefaults = .standard) -> McpPageView {
+        defaults.string(forKey: defaultsKey).flatMap(McpPageView.init) ?? .perHarness
+    }
+
+    func store(in defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.defaultsKey)
     }
 }
 
@@ -50,18 +56,22 @@ struct McpWarpGateView: View {
         WarpGateBoardView(
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
+            applying: model.isWriting, syncOwed: model.syncOwed,
             reachedAtURL: reachedAtURL, query: $query, category: $category,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
+                finishSync: { change = .finishSync },
                 retry: { Task { await model.load(swe: app.swe) } },
                 connect: { connecting = true },
                 addCustom: addCustomService,
                 showPerHarness: showPerHarness))
-        .task(id: app.swePath) { await model.load(swe: app.swe) }
+        // The page reads the model when it appears, for both views.
         .cardSheet(isPresented: $connecting) {
             WarpGateConnectSheet(model: model) { change = .useSingleEntry }
         }
-        .cardSheet(item: $change) { WarpGateChangeSheet(change: $0, model: model) }
+        // Modal: once confirm is pressed the sheet stays until the change
+        // and its sync are over, so their result is never lost.
+        .cardSheet(item: $change, modal: true) { WarpGateChangeSheet(change: $0, model: model) }
     }
 }
 
@@ -72,6 +82,8 @@ struct WarpGateBoardView: View {
     struct Actions {
         /// The strip's switch was flipped to this.
         var setOn: (Bool) -> Void = { _ in }
+        /// Opens the preview of the sync an earlier change still owes.
+        var finishSync: () -> Void = {}
         var retry: () -> Void = {}
         var connect: () -> Void = {}
         var addCustom: () -> Void = {}
@@ -88,6 +100,10 @@ struct WarpGateBoardView: View {
     var services: WarpGateServices?
     var loading: Bool
     var servicesError: String?
+    /// A change is being made: the strip's switch waits for it.
+    var applying = false
+    /// A change's sync did not finish: the strip offers to finish it.
+    var syncOwed = false
     /// Hub servers reached at a URL: see `WarpGateBoard.make`.
     var reachedAtURL: Set<String> = []
     @Binding var query: String
@@ -117,7 +133,7 @@ struct WarpGateBoardView: View {
         VStack(alignment: .leading, spacing: 16) {
             WarpGateStrip(phase: phase, status: status,
                           connected: services.map { $0.connectedSummary(enabled: status?.enabled ?? false) },
-                          actions: actions)
+                          applying: applying, syncOwed: syncOwed, actions: actions)
             switch phase {
             case .notInstalled, .failed:
                 // Nothing to list: the strip says why.
@@ -130,6 +146,7 @@ struct WarpGateBoardView: View {
         }
         .animation(motion, value: phase)
         .animation(motion, value: board)
+        .animation(motion, value: servicesError)
     }
 
     @ViewBuilder private var listing: some View {
@@ -178,14 +195,15 @@ struct WarpGateBoardView: View {
                 category = nil
             }
         } else {
-            EmptyCard(text: "No services yet. Add a custom service to put one behind the gate.",
-                      icon: "square.grid.2x2")
+            EmptyCard(text: "No services in the hub or the catalogue yet.", icon: "square.grid.2x2")
         }
     }
 
     private var invitation: some View {
         Card {
-            Label("No services are on yet. Turn one on from the catalogue below.",
+            Label(actions.open == nil
+                  ? "No services are on yet. The catalogue below lists what can be."
+                  : "No services are on yet. Turn one on from the catalogue below.",
                   systemImage: "square.grid.2x2")
                 .font(Theme.bodySmall).foregroundStyle(Theme.textSecondary)
         }
@@ -317,6 +335,10 @@ struct WarpGateStrip: View {
     var status: WarpGateStatus?
     /// "2 connected"; nil until the services are read.
     var connected: String?
+    /// A change is being made and synced.
+    var applying = false
+    /// A change's sync did not finish.
+    var syncOwed = false
     var actions: WarpGateBoardView.Actions
 
     private var endpoint: String {
@@ -338,7 +360,7 @@ struct WarpGateStrip: View {
                 Toggle("Warp-Gate", isOn: Binding(get: { phase.switchOn }, set: { actions.setOn($0) }))
                     .labelsHidden()
                     .toggleStyle(AccentSwitchStyle())
-                    .disabled(!switchable)
+                    .disabled(!switchable || applying)
                 Text("Warp-Gate").font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
                 WarpGateCode(endpoint)
                     .accessibilityLabel("Endpoint \(endpoint)")
@@ -351,6 +373,18 @@ struct WarpGateStrip: View {
                     .disabled(!switchable || connected == nil)
             }
             note
+            if syncOwed {
+                HStack(spacing: 8) {
+                    StateArrow(kind: .yellow)
+                    Text("The last sync did not finish, so some harness files still hold the old entries.")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Button("Finish the sync") { actions.finishSync() }
+                        .buttonStyle(.plain)
+                        .font(Theme.caption).foregroundStyle(Theme.link)
+                        .disabled(applying)
+                }
+                .transition(.opacity)
+            }
         }
     }
 
@@ -588,6 +622,9 @@ struct WarpGateChangeBody: View {
     var cancel: () -> Void
     var confirm: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(change.title).font(Theme.sectionTitle).tracking(-0.5).foregroundStyle(Theme.textPrimary)
@@ -625,6 +662,9 @@ struct WarpGateChangeBody: View {
             }
         }
         .sheetScaffold()
+        .animation(motion, value: lines)
+        .animation(motion, value: previewError)
+        .animation(motion, value: failure)
     }
 }
 
@@ -638,25 +678,44 @@ struct WarpGateConnectSheet: View {
     /// Opens the preview for "Use one entry per harness".
     var useSingleEntry: () -> Void
 
-    @State private var busy: String?
     @State private var failure: String?
 
+    private var enabled: Bool { model.status?.enabled ?? false }
+
+    /// With the gateway on, the mode change rewrites harness files, so
+    /// its preview comes first. With it off only the setting changes: no
+    /// sync follows, so there is nothing to preview and none is promised.
+    private func chooseSingleEntry() {
+        guard !WarpGateChange.useSingleEntry.needsPreview(gatewayEnabled: enabled) else {
+            useSingleEntry()
+            return
+        }
+        Task {
+            failure = nil
+            do {
+                try await model.apply(.useSingleEntry, swe: app.swe)
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
     var body: some View {
+        // What is running comes from the model, so a sheet closed and
+        // opened again mid-write still shows it and still waits.
         WarpGateConnectBody(
             endpoint: model.services?.endpoint ?? model.status?.endpoint ?? WarpGate.endpoint(port: WarpGate.defaultPort),
             rows: model.services?.connected ?? [],
-            enabled: model.status?.enabled ?? false,
+            enabled: enabled,
             mode: model.services?.mode ?? model.status?.mode ?? WarpGate.perServer,
-            busy: busy, failure: failure,
-            useSingleEntry: useSingleEntry,
+            busy: model.connecting, switching: model.applying, failure: failure,
+            useSingleEntry: chooseSingleEntry,
             setConnected: { harness, on in Task { await set(harness, on) } },
             done: { dismiss() })
     }
 
     private func set(_ harness: String, _ on: Bool) async {
-        busy = harness
         failure = nil
-        defer { busy = nil }
         do {
             try await model.connect(harness, on: on, swe: app.swe)
         } catch {
@@ -674,6 +733,8 @@ struct WarpGateConnectBody: View {
     var mode: String
     /// The harness a connect or disconnect is running for.
     var busy: String?
+    /// The mode is being set.
+    var switching = false
     var failure: String?
     var useSingleEntry: () -> Void
     var setConnected: (String, Bool) -> Void
@@ -716,26 +777,41 @@ struct WarpGateConnectBody: View {
         .sheetScaffold()
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: rows)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: busy)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: failure)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: mode)
     }
 
     /// Before single mode there is no entry to connect: one control that
-    /// switches to it, after its preview.
-    @ViewBuilder private var modeControl: some View {
-        Strip {
+    /// switches to it. With the gateway on that rewrites harness files,
+    /// so its preview comes first; with it off only the setting changes.
+    private var modeWords: (title: String, note: String) {
+        if mode == WarpGate.single {
+            return ("Warp-Gate is off",
+                    "Turn Warp-Gate on and these harnesses connect on the sync that follows.")
+        }
+        if enabled {
+            return ("One entry per shared server today",
+                    "Each harness holds an entry for every shared server. Switching shows what changes first.")
+        }
+        return ("One entry per shared server is the setting",
+                "Warp-Gate is off, so switching changes only the setting. Harness files change when you turn Warp-Gate on, after its preview.")
+    }
+
+    private var modeControl: some View {
+        let (title, note) = modeWords
+        return Strip {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(mode == WarpGate.single ? "Warp-Gate is off" : "One entry per shared server today")
-                        .font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
-                    Text(mode == WarpGate.single
-                         ? "Turn Warp-Gate on and these harnesses connect on the sync that follows."
-                         : "Each harness holds an entry for every shared server. Switching shows what changes first.")
-                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    Text(title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
+                    Text(note).font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 if mode != WarpGate.single {
+                    if switching { ProgressView().controlSize(.small) }
                     Button("Use one entry per harness", action: useSingleEntry)
                         .primaryButton()
+                        .disabled(switching || busy != nil)
                 }
             }
         }
@@ -759,12 +835,12 @@ struct WarpGateConnectBody: View {
                     }
                     Button("Disconnect") { setConnected(row.harness, false) }
                         .secondaryButton()
-                        .disabled(busy != nil)
+                        .disabled(busy != nil || switching)
                         .accessibilityLabel("Disconnect \(name)")
                 case .canConnect:
                     Button("Connect") { setConnected(row.harness, true) }
                         .secondaryButton()
-                        .disabled(busy != nil)
+                        .disabled(busy != nil || switching)
                         .accessibilityLabel("Connect \(name)")
                 case .wouldConnect:
                     Text("Would connect").font(Theme.caption).foregroundStyle(Theme.textSecondary)

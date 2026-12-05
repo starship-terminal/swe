@@ -40,11 +40,13 @@ public struct McpInventory: SnapshotValue {
     /// The list without the gateway's own `warp-gate` entry. In `single`
     /// mode `swe mcp list` shows that entry as a row with `in_hub` false;
     /// it is not a server, and `swe mcp enable` and `disable` refuse the
-    /// name, so the grid leaves it to the Warp-Gate view. A hub server
-    /// that merely has the name stays.
+    /// name, so the grid leaves it to the Warp-Gate view. A server that
+    /// merely has the name stays: the hub's, or a harness's own under
+    /// another definition, which sync reports as a conflict. Columns are
+    /// still worked out from the whole list (`activeHarnesses` on this
+    /// value's source): a harness that holds only the entry is using MCP.
     public var withoutGatewayEntry: McpInventory {
-        McpInventory(harnesses: harnesses,
-                     servers: servers.filter { !($0.name == WarpGate.entryName && !$0.inHub) })
+        McpInventory(harnesses: harnesses, servers: servers.filter { !$0.isGatewayEntry })
     }
 
     /// Harnesses that configure at least one server. One with none is not
@@ -113,6 +115,13 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
     /// Reached at a URL (http, sse) rather than launched with a command on
     /// this machine; the MCP page's Remote group.
     public var isRemote: Bool { transport == "http" || transport == "sse" }
+
+    /// The gateway's one entry as `swe mcp list` shows it in a harness:
+    /// named `warp-gate`, not in the hub, at a loopback `/mcp` address.
+    public var isGatewayEntry: Bool {
+        name == WarpGate.entryName && !inHub
+            && url?.wholeMatch(of: /http:\/\/127\.0\.0\.1:\d+\/mcp\/?/) != nil
+    }
 
     /// Whether the definition a sync copies from `source` is at a URL: a
     /// server can be local in one harness and remote in another. The hub

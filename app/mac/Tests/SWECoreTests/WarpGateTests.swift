@@ -2,6 +2,56 @@ import Foundation
 import Testing
 @testable import SWECore
 
+/// Parks every call until `release()`, so a test can act while one is in
+/// flight; `started()` returns once the first call has arrived.
+final class ParkedRunner: CommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [[String]] = []
+    private var parked: [CheckedContinuation<Void, Never>] = []
+    private var watchers: [CheckedContinuation<Void, Never>] = []
+    private var open = false
+
+    var calls: [[String]] { lock.withLock { log } }
+
+    func run(_ arguments: [String]) async throws -> CommandResult {
+        let watching = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            log.append(arguments)
+            defer { watchers = [] }
+            return watchers
+        }
+        watching.forEach { $0.resume() }
+        await withCheckedContinuation { continuation in
+            let through = lock.withLock { () -> Bool in
+                if open { return true }
+                parked.append(continuation)
+                return false
+            }
+            if through { continuation.resume() }
+        }
+        return CommandResult(status: 1, stdout: Data(), stderr: "released")
+    }
+
+    func started() async {
+        await withCheckedContinuation { continuation in
+            let already = lock.withLock { () -> Bool in
+                if !log.isEmpty { return true }
+                watchers.append(continuation)
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            open = true
+            defer { parked = [] }
+            return parked
+        }
+        waiting.forEach { $0.resume() }
+    }
+}
+
 /// The Warp-Gate view's model: the `swe mcp gateway … --json` documents it
 /// decodes (the fixtures swe's own tests hold byte for byte) and the rules
 /// that turn them into the view's regions and states.
@@ -158,7 +208,7 @@ import Testing
         let runner = FakeRunner(try reply("swe-mcp-sync-single"))
         let report = try await SweClient(runner: runner).gatewaySync(dryRun: true,
                                                                     assuming: ["--assume-gateway=on"])
-        #expect(runner.calls == [["mcp", "sync", "swe", "--all", "--force", "--dry-run",
+        #expect(runner.calls == [["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run",
                                   "--assume-gateway=on", "--no-interactive", "--json"]])
         #expect(report.dryRun)
         #expect(report.targets.contains { $0.gatewayEntry != nil })
@@ -166,7 +216,10 @@ import Testing
         let done = try await SweClient(runner: real).gatewaySync(dryRun: false,
                                                                 assuming: ["--assume-gateway=on"])
         // The assumption is a dry run's only: a real sync never takes it.
-        #expect(real.calls == [["mcp", "sync", "swe", "--all", "--force", "--no-interactive", "--json"]])
+        // Neither run adopts: the preview does not show adoption, so
+        // confirm must not do it.
+        #expect(real.calls == [["mcp", "sync", "swe", "--all", "--force", "--no-adopt",
+                                "--no-interactive", "--json"]])
         #expect(done.targets.allSatisfy { $0.gatewayRemoved.isEmpty || $0.gatewayEntry != nil })
     }
 
@@ -413,7 +466,8 @@ import Testing
         #expect(WarpGateChange.turnOn.assumption == "--assume-gateway=on")
         #expect(WarpGateChange.turnOff.assumption == "--assume-gateway=off")
         #expect(WarpGateChange.useSingleEntry.assumption == "--assume-mode=single")
-        #expect(Set([WarpGateChange.turnOn, .turnOff, .useSingleEntry].map(\.id)).count == 3)
+        #expect(WarpGateChange.finishSync.assumption == nil)
+        #expect(Set([WarpGateChange.turnOn, .turnOff, .useSingleEntry, .finishSync].map(\.id)).count == 4)
     }
 
     // MARK: The model
@@ -484,18 +538,20 @@ import Testing
 
         _ = try await model.preview(.turnOn, swe: swe)
         // a preview changes nothing: one dry run, with the assumption
-        #expect(runner.calls == [["mcp", "sync", "swe", "--all", "--force", "--dry-run",
+        #expect(runner.calls == [["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run",
                                   "--assume-gateway=on", "--no-interactive", "--json"]])
+        #expect(!model.applying)
 
         let report = try await model.apply(.turnOn, swe: swe)
         #expect(report?.targets.first?.gatewayEntry == "added")
         #expect(Array(runner.calls.dropFirst()) == [
             ["mcp", "gateway", "install", "--json"],
-            ["mcp", "sync", "swe", "--all", "--force", "--no-interactive", "--json"],
+            ["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--no-interactive", "--json"],
             ["mcp", "gateway", "status", "--json"],
             ["mcp", "gateway", "services", "--json"],
         ])
         #expect(model.phase == .on)
+        #expect(!model.applying)
     }
 
     @Test func aChangeWithNoSyncDueRunsNone() async throws {
@@ -530,14 +586,128 @@ import Testing
         #expect(runner.calls.last == ["mcp", "gateway", "services", "--json"])
     }
 
-    /// A refused install leaves everything as it was: no sync follows.
-    @Test func aRefusedInstallRunsNoSync() async throws {
-        let runner = ScriptedRunner([(["mcp", "gateway", "install"], refusal("warp-gate is not on PATH."))])
+    /// The gateway was turned off and the sync after it failed. A second
+    /// "Turn off" finds it already off, and swe names no sync; the app
+    /// still owes the first one and must run it before saying it worked.
+    @Test func aRetryAfterAFailedSyncStillRunsTheSyncItOwes() async throws {
+        let off = Self.statusOn.replacing(#""enabled": true"#, with: #""enabled": false"#)
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(off)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+            (["mcp", "gateway", "uninstall"],
+             envelope(#"{"enabled": false, "port": 8478, "mode": "single", "sync": "swe mcp sync swe --all --force"}"#)),
+            (["mcp", "sync"], refusal("Not syncing: no value for MCP_API_KEY (used by api).")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await #expect(throws: SweError.self) { try await model.apply(.turnOff, swe: swe) }
+        #expect(model.syncOwed)
+
+        // the second try: uninstall has nothing left to do and says so
+        runner.set(["mcp", "gateway", "uninstall"],
+                   envelope(#"{"enabled": false, "port": 8478, "mode": "single", "sync": null}"#))
+        await #expect(throws: SweError.self) { try await model.apply(.turnOff, swe: swe) }
+        #expect(model.syncOwed)
+        #expect(runner.calls.filter { $0.starts(with: ["mcp", "sync"]) }.count == 2)
+
+        // once the sync goes through nothing is owed, by either road
+        runner.set(["mcp", "sync"], envelope(Self.syncReport))
+        let report = try await model.apply(.finishSync, swe: swe)
+        #expect(report?.targets.first?.name == "cursor")
+        #expect(!model.syncOwed)
+        #expect(runner.calls.filter { $0.starts(with: ["mcp", "sync"]) }.last
+                == ["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--no-interactive", "--json"])
+        // and a later change with no sync named runs none
+        let before = runner.calls.count
+        #expect(try await model.apply(.turnOff, swe: swe) == nil)
+        #expect(!runner.calls.dropFirst(before).contains { $0.starts(with: ["mcp", "sync"]) })
+    }
+
+    /// One write at a time, whatever sheet asks: a second change or a
+    /// connect while one runs is refused and runs nothing.
+    @Test func aSecondWriteWaitsForTheFirst() async throws {
+        let held = ParkedRunner()
+        let model = WarpGateModel()
+        let swe = SweClient(runner: held)
+        let first = Task { try await model.connect("cursor", on: true, swe: swe) }
+        await held.started()
+        #expect(model.connecting == "cursor")
+        #expect(model.isWriting)
+        await #expect(throws: WarpGateFailure.self) { try await model.apply(.turnOn, swe: swe) }
+        await #expect(throws: WarpGateFailure.self) { try await model.connect("codex", on: true, swe: swe) }
+        #expect(held.calls == [["mcp", "gateway", "connect", "cursor", "--json"]])
+        held.release()
+        _ = try? await first.value
+        #expect(!model.isWriting)
+        #expect(model.connecting == nil)
+    }
+
+    /// A refused install runs no sync. The state is still read again: an
+    /// install that failed halfway may have changed the settings.
+    @Test func aRefusedInstallRunsNoSyncAndReadsTheStateAgain() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "install"], refusal("warp-gate is not on PATH.")),
+            (["mcp", "gateway", "status"], envelope(Self.statusMissing)),
+        ])
         let model = WarpGateModel()
         await #expect(throws: SweError.self) {
             try await model.apply(.turnOn, swe: SweClient(runner: runner))
         }
-        #expect(runner.calls == [["mcp", "gateway", "install", "--json"]])
+        #expect(runner.calls == [["mcp", "gateway", "install", "--json"],
+                                 ["mcp", "gateway", "status", "--json"]])
+        #expect(model.phase == .notInstalled)
+        #expect(!model.applying)
+    }
+
+    /// With the gateway off the mode is only a setting, so there is no
+    /// sync to preview and none may be promised.
+    @Test func onlyAChangeThatSyncsHasAPreview() {
+        for enabled in [false, true] {
+            #expect(WarpGateChange.turnOn.needsPreview(gatewayEnabled: enabled))
+            #expect(WarpGateChange.turnOff.needsPreview(gatewayEnabled: enabled))
+            #expect(WarpGateChange.finishSync.needsPreview(gatewayEnabled: enabled))
+            #expect(WarpGateChange.useSingleEntry.needsPreview(gatewayEnabled: enabled) == enabled)
+        }
+    }
+
+    /// The last list keeps its cards up after a failed read, but it no
+    /// longer says whether the port answers: the fresh status does.
+    @Test func aStaleListDoesNotOutvoteAFreshStatus() async throws {
+        let down = Self.statusOn.replacing(#""reachable": true"#, with: #""reachable": false"#)
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        #expect(model.phase == .on)
+        runner.set(["mcp", "gateway", "status"], envelope(down))
+        runner.set(["mcp", "gateway", "services"], refusal("warp-gate services did not finish in 60s"))
+        await model.load(swe: swe)
+        #expect(model.services?.reachable == true)
+        #expect(model.phase == .notAnswering(port: 8478))
+    }
+
+    @Test func aReadUnderAMinuteOldIsKeptAndAFailedOneIsNot() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.loadIfStale(swe: swe)
+        #expect(runner.calls.count == 2)
+        await model.loadIfStale(swe: swe)
+        #expect(runner.calls.count == 2)
+        await model.loadIfStale(swe: swe, now: Date().addingTimeInterval(61))
+        #expect(runner.calls.count == 4)
+        // a read that failed is tried again at once
+        runner.set(["mcp", "gateway", "services"], refusal("no"))
+        await model.load(swe: swe)
+        let before = runner.calls.count
+        await model.loadIfStale(swe: swe)
+        #expect(runner.calls.count == before + 2)
     }
 
     @Test func connectingReadsTheStateAgainAndThrowsWhatFailed() async throws {
@@ -571,18 +741,37 @@ import Testing
     // MARK: The Per harness grid
 
     @Test func theGridLeavesTheGatewaysOwnEntryToTheWarpGateView() throws {
-        func server(_ name: String, inHub: Bool) throws -> McpServer {
+        func server(_ name: String, inHub: Bool, harnesses: [String] = ["cursor"],
+                    definition: String = #""transport": "http", "url": "http://127.0.0.1:8478/mcp""#) throws -> McpServer {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try decoder.decode(McpServer.self, from: Data(#"""
-                {"name": "\#(name)", "transport": "http", "harnesses": ["cursor"], "in_hub": \#(inHub)}
+                {"name": "\#(name)", \#(definition), "harnesses": \#(harnesses), "in_hub": \#(inHub)}
                 """#.utf8))
         }
         let entry = try server("warp-gate", inHub: false)
-        let own = try server("warp-gate", inHub: true)
         let api = try server("api", inHub: true)
+        #expect(entry.isGatewayEntry)
         #expect(McpInventory(harnesses: ["cursor"], servers: [entry, api]).withoutGatewayEntry.servers == [api])
-        // a hub server that merely has the name is a server like any other
-        #expect(McpInventory(harnesses: ["cursor"], servers: [own, api]).withoutGatewayEntry.servers == [own, api])
+        // A server that merely has the name is a server like any other:
+        // the hub's, or a harness's own under another definition, which
+        // sync reports as a conflict and the grid must still show.
+        let hubs = try server("warp-gate", inHub: true)
+        let own = try server("warp-gate", inHub: false,
+                             definition: #""transport": "stdio", "command": "node", "args": ["/srv/my-gate.js"]"#)
+        let elsewhere = try server("warp-gate", inHub: false,
+                                   definition: #""transport": "http", "url": "https://gate.example.com/mcp""#)
+        let perServer = try server("warp-gate", inHub: false,
+                                   definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp/api""#)
+        for kept in [hubs, own, elsewhere, perServer] {
+            #expect(!kept.isGatewayEntry)
+            #expect(McpInventory(harnesses: ["cursor"], servers: [kept, api]).withoutGatewayEntry.servers == [kept, api])
+        }
+        // A harness that holds only the entry still counts as using MCP:
+        // the page works its columns out from the whole list.
+        let hubOnly = try server("api", inHub: true, harnesses: [])
+        let whole = McpInventory(harnesses: ["cursor", "codex"], servers: [entry, hubOnly])
+        #expect(whole.activeHarnesses == ["cursor"])
+        #expect(whole.withoutGatewayEntry.activeHarnesses.isEmpty)
     }
 }

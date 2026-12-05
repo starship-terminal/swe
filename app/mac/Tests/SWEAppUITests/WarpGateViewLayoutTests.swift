@@ -215,6 +215,9 @@ enum OffscreenRender {
             ("connect-sheet-per-server", AnyView(WarpGateConnectBody(
                 endpoint: perServer.endpoint, rows: perServer.connected, enabled: true, mode: perServer.mode,
                 busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("connect-sheet-gateway-off", AnyView(WarpGateConnectBody(
+                endpoint: perServer.endpoint, rows: perServer.connected, enabled: false, mode: perServer.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
             ("connect-sheet-failed", AnyView(WarpGateConnectBody(
                 endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
                 busy: "opencode", failure: "Cursor: its own server sits under the name warp-gate",
@@ -230,7 +233,7 @@ enum OffscreenRender {
                 failure: "Not syncing: no value for MCP_LINEAR_API_KEY (used by dv__linear).",
                 cancel: {}, confirm: {}))),
         ]
-        for (name, sheet) in Self.snapshots == nil ? Array(sheets.prefix(2)) : sheets {
+        for (name, sheet) in Self.snapshots == nil ? Array(sheets.prefix(3)) : sheets {
             let result = try await OffscreenRender.run(name, size: size, snapshots: Self.snapshots) {
                 sheet.background(Theme.dialog)
             }
@@ -239,11 +242,20 @@ enum OffscreenRender {
         }
     }
 
-    /// The choice of view is one of the two, and an unknown stored value
-    /// opens on Per harness, as the first run does.
-    @Test func theViewSwitchOpensOnPerHarnessTheFirstTime() {
+    /// The page opens on the last view used, and on Per harness the
+    /// first time or for a stored value this build does not know.
+    @Test func thePageOpensOnTheLastViewUsed() throws {
+        let suite = "swe.tests.mcp-page-view.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         #expect(McpPageView.allCases.map(\.title) == ["Per harness", "Warp-Gate"])
-        #expect(McpPageView(rawValue: "warpGate") == .warpGate)
-        #expect(McpPageView(rawValue: "something else") == nil)
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
+        McpPageView.warpGate.store(in: defaults)
+        #expect(defaults.string(forKey: "mcpServersView") == "warpGate")
+        #expect(McpPageView.stored(in: defaults) == .warpGate)
+        McpPageView.perHarness.store(in: defaults)
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
+        defaults.set("something else", forKey: McpPageView.defaultsKey)
+        #expect(McpPageView.stored(in: defaults) == .perHarness)
     }
 }
