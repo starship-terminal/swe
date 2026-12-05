@@ -952,7 +952,10 @@ class TestGateScript(unittest.TestCase):
             "process.stdout.write(JSON.stringify(out));\n")
         # The gate script first (it defines mcpGate), then the page, as the bundle orders them.
         src = prelude + "const gateExports = (() => {\n" + gate_src + "\n})();\n" + mcp_js.read_text(encoding="utf-8") + "\n" + body
-        done = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=30)
+        # Two page scripts are too long for node's -e on Linux (one argument is capped at 128 KB).
+        script = temp_dir(self) / "page.js"
+        script.write_text(src, encoding="utf-8")
+        done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {"harness": True, "gateway": False, "mcpAt": 0})
 
