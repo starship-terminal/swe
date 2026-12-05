@@ -360,13 +360,17 @@ so the Per harness view says so:
   not hold the entry (switched off and synced, or not synced yet) may be
   given a copy;
 - the `warp-gate` row `swe mcp list` shows for the entry itself
-  (`gate_entry: true`: not in the hub and defined as the loopback `/mcp`
-  URL; a harness's own server of that name is an ordinary row) says "Warp-Gate's one entry", and a
-  click opens Connect harnesses on the Warp-Gate view instead of a sheet
-  with a Sync (422 `reserved_name` if one is asked for).
+  (`gate_entry: true`: not in the hub, and every harness holding it has
+  the loopback `/mcp` URL) says "Warp-Gate's one entry", and a click opens
+  Connect harnesses on the Warp-Gate view instead of a sheet with a Sync.
+  It is decided per harness: where one harness holds the entry and
+  another a server of its own under that name, the row is an ordinary one
+  (`gate_in` lists the harnesses holding the entry), the second harness's
+  server is synced like any other, and a harness holding the entry is
+  never a source or target (422 `reserved_name`).
 
 Each server row of `GET /v1/app/mcp` gains `via_gate` (the harnesses that
-reach it through the entry) and `gate_entry`, and the payload gains
+reach it through the entry), `gate_entry` and `gate_in`, and the payload gains
 `gateway: {"enabled", "mode", "connected": [harness]}`.
 
 ### Payload
@@ -450,25 +454,31 @@ above after the write.
   `--assume-shared=NAME` or `--assume-unshared=NAME` (G32), so it names
   the files the sync that follows will write and nothing, the hub
   included, is written. The sync runs on one harness at a time. `kind:
-  service` previews only the harnesses that hold the server: in
-  `per_server` mode (gateway on) each is swapped between its own entry and
-  its gateway URL (`--force`); in `single` mode only turning a service on
-  syncs, to take out a copy a harness already holds, which would show the
-  tools twice beside the warp-gate entry (no `--force`, so a copy the
-  harness changed stays). With the gateway off, or in `single` mode with no
-  copy to take out or when turning off, it answers `sync: false` and a note
-  that no harness file changes, and apply changes the hub alone. A `mode` change
+  service` with the gateway on previews and runs `--only=NAME --force`
+  on every harness, in either mode: in `per_server` mode each harness is
+  swapped between its own entry and its gateway URL; in `single` mode
+  turning a service off gives each connected harness its own copy (the
+  one entry no longer reaches it) and turning it on takes out the copies
+  the entry now covers. With the gateway off it answers `sync: false` and
+  a note that no harness file changes, and apply changes the hub alone. A `mode` change
   with the gateway off answers the same (`swe mcp gateway mode` names no sync
   then): the mode is saved alone and the note says files change when
   Warp-Gate is turned on. `kind: sync` is the sync a failed change still
-  owes, from the hub as it is and with no warp-gate command; the strip
-  offers it as **Finish the sync** after a sync that stopped part way (a
-  second uninstall of a gateway already off names no sync, so repeating the
-  change would not run it). Apply recomputes the preview, refuses with 409
-  `plan_changed` when it differs from the fingerprint, then runs
+  owes, from the hub as it is and with no warp-gate command and no
+  `--assume-*` (`id` names a service: its `--only=NAME` sync, otherwise the
+  full one); the strip offers it as **Finish the sync** after a sync that
+  stopped part way (a second uninstall of a gateway already off names no
+  sync, so repeating the change would not run it). Apply recomputes the
+  preview, refuses with 409 `plan_changed` when it differs from the
+  fingerprint and with 409 `plan_failed` when the preview's own dry run
+  stopped (nothing is changed), then runs
   `swe mcp gateway install`, `uninstall`, `mode <value>` or `share` /
   `unshare`, then the sync (`swe mcp sync swe --all --force` for the first
-  three). A refusal before anything changes is a 409; a sync that fails
+  three; `swe mcp sync swe --all --only=NAME --force` for a service). Between the command and
+  the sync it checks the hub reads as the preview assumed (the gateway
+  on or off, its mode and port, which services are shared); if not it
+  stops before the sync with `error` and every harness in `failed`. A
+  refusal before anything changes is a 409; a sync that fails
   after the change is a 200 with `error` and `failed`: `[{"harness",
   "error"}]` naming each harness whose file did not take it, since the hub
   did change. `install` and `uninstall` answer 409 `not_installed` when
