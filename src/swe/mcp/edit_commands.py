@@ -372,9 +372,12 @@ def cmd_rename(args):
     state = cli._swe_state()
     # The off list under the gateway's name is its switch per harness
     # (connect, disconnect): it stays with the name, unless the hub held a
-    # server of that name, whose marks and records follow it like any
-    # renamed server's.
-    if (in_hub or not reserved) and rename_state(state, old, new):
+    # server of its own under that name, whose marks and records follow
+    # it like any renamed server's. A hub entry holding the gateway's own
+    # definition was the entry, so its marks were the switch.
+    own_server = in_hub and not gateway_defaults.is_single_entry(
+        cli.normalize_server(hub[old]) if isinstance(hub[old], dict) else None)
+    if (own_server or not reserved) and rename_state(state, old, new):
         if in_hub:
             # A kept copy of a shared server is its gateway URL: it must
             # follow the name too, or `enable` restores /mcp/<old>.

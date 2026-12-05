@@ -602,6 +602,14 @@ class SingleModeConflictTest(SingleModeCase):
         result = self.run_mcp("rename", "warp-gate", "mygate")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.hub_data()["swe"]["disabled"], {"cursor": ["mygate"]})
+        # A hub entry holding the gateway's own definition was the entry
+        # itself: the mark under the name was the connect switch and stays.
+        self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
+        self.switch_off("codex", "warp-gate")
+        result = self.run_mcp("rename", "warp-gate", "othergate")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.hub_data()["swe"]["disabled"],
+                         {"cursor": ["mygate"], "codex": ["warp-gate"]})
 
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
