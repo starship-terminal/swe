@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A service added in the web app's Warp-Gate view reaches the harnesses.** A catalogue Add, or Add custom service, now opens the preview of that service's sync and owes it until it runs ("Finish the sync" on the strip), as on the Mac. Before, the service sat in the hub and no harness got it, and the catalogue notice told you to turn on a service that was already on.
+
 - **Codex gets a URL server's headers.** Codex reads them from `http_headers`; swe wrote `headers`, which Codex does not read. Sync now writes `http_headers` for Codex and reads both, so an entry written before is understood.
 
 - **A forced `swe mcp sync` no longer reports entries it did not change as updated.** With `--force`, every server a harness already held was listed under `updated` and counted in "N updated", whether or not its definition differed, so a dry run could not tell a rewrite from a no-op. Now only an entry whose definition changes is an update. A forced sync that changes nothing says "nothing changed" and leaves the harness file untouched. Without `--force` nothing changes: an entry the harness holds is still left as it is and listed as skipped.
