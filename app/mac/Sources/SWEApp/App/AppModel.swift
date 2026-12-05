@@ -526,6 +526,9 @@ final class AppModel {
     let serviceNotify: ServiceStatusNotifier
     /// The MCP servers page's "Server folders" section.
     let mcpRepo = McpServerRepoModel()
+    /// The MCP servers page's Warp-Gate view: the gateway's status and
+    /// the last service list read, kept while the app runs.
+    let warpGate = WarpGateModel()
     /// The Settings > General Updates card's build and release state.
     let updates: UpdatesModel
     let plugins: PluginsModel

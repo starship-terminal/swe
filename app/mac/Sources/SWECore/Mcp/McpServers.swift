@@ -37,6 +37,16 @@ public struct McpInventory: SnapshotValue {
         McpInventory(harnesses: harnesses, servers: servers.map(\.saved))
     }
 
+    /// The list without the gateway's own `warp-gate` entry. In `single`
+    /// mode `swe mcp list` shows that entry as a row with `in_hub` false;
+    /// it is not a server, and `swe mcp enable` and `disable` refuse the
+    /// name, so the grid leaves it to the Warp-Gate view. A hub server
+    /// that merely has the name stays.
+    public var withoutGatewayEntry: McpInventory {
+        McpInventory(harnesses: harnesses,
+                     servers: servers.filter { !($0.name == WarpGate.entryName && !$0.inHub) })
+    }
+
     /// Harnesses that configure at least one server. One with none is not
     /// using MCP, so it gets no column and does not make every server look
     /// out of sync; it can still be a sync target.
@@ -500,14 +510,44 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
         public let updated: [String]
         public let skipped: [String]
         public let pruned: [String]
+        /// What a hub sync did with the one `warp-gate` entry here:
+        /// `added`, `updated`, `kept`, `removed`, `conflict`,
+        /// `unsupported`, `off`, or nil when the run had nothing to say.
+        public let gatewayEntry: String?
+        /// The hub servers this harness reaches through that entry.
+        public let gatewayServices: [String]
+        /// Entries taken out because the entry now serves them.
+        public let gatewayRemoved: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved
+        }
 
         public init(name: String, added: [String] = [], updated: [String] = [],
-                    skipped: [String] = [], pruned: [String] = []) {
+                    skipped: [String] = [], pruned: [String] = [], gatewayEntry: String? = nil,
+                    gatewayServices: [String] = [], gatewayRemoved: [String] = []) {
             self.name = name
             self.added = added
             self.updated = updated
             self.skipped = skipped
             self.pruned = pruned
+            self.gatewayEntry = gatewayEntry
+            self.gatewayServices = gatewayServices
+            self.gatewayRemoved = gatewayRemoved
+        }
+
+        /// The three gateway fields came with the single-entry sync; a
+        /// report from an swe before it reads as "nothing to say".
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(name: try c.decode(String.self, forKey: .name),
+                      added: try c.decode([String].self, forKey: .added),
+                      updated: try c.decode([String].self, forKey: .updated),
+                      skipped: try c.decode([String].self, forKey: .skipped),
+                      pruned: try c.decode([String].self, forKey: .pruned),
+                      gatewayEntry: try c.decodeIfPresent(String.self, forKey: .gatewayEntry),
+                      gatewayServices: try c.decodeIfPresent([String].self, forKey: .gatewayServices) ?? [],
+                      gatewayRemoved: try c.decodeIfPresent([String].self, forKey: .gatewayRemoved) ?? [])
         }
     }
 
