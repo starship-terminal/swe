@@ -21,9 +21,12 @@ servers in mcp.json:
 ``warp-gate uninstall``, so sync never points a harness at a gateway
 that isn't installed. ``mode`` says what sync writes: ``per_server`` is
 one ``/mcp/<name>`` entry per shared server, ``single`` is one entry
-named ``warp-gate`` at ``/mcp``. warp-gate keeps more keys there
-(``idle_minutes``, ``token``, ``services``); swe reads only these three
-and must never drop the rest when it saves. Logic only: callers print.
+named ``warp-gate`` at ``/mcp``. ``token: true`` means warp-gate wants
+``Authorization: Bearer <token>`` on every request, the token being the
+contents of warp-gate's token file, so sync writes that header into
+every gateway entry. warp-gate keeps more keys there (``idle_minutes``,
+``services``); swe reads only these four and must never drop the rest
+when it saves. Logic only: callers print.
 
 Hub entries carry a second swe-side flag, ``type``: a free-form label
 (``swe mcp set-type``) grouping servers ("dev", "research", ...). It is
@@ -34,6 +37,11 @@ any other ``type``.
 """
 
 from __future__ import annotations
+
+import os
+import stat
+import string
+from pathlib import Path
 
 GATEWAY_KEY = "gateway"
 SHARED_KEY = "shared"
@@ -56,6 +64,17 @@ MODES = (DEFAULT_MODE, "single")
 # at. swe reserves the name: it is never a hub server.
 GATE_NAME = "warp-gate"
 SINGLE_PATH = "/mcp"
+TOKEN_KEY = "token"
+# warp-gate's state dir and its access token file (warp-gate's G10):
+# ``$WARP_GATE_HOME/token``, else ``~/.warp-gate/token``. swe only reads it.
+STATE_DIR_ENV = "WARP_GATE_HOME"
+TOKEN_FILE = "token"
+AUTH_HEADER = "Authorization"
+# What warp-gate accepts as a token file: one token of 32 characters or
+# more, the file no bigger than 4096 bytes.
+_TOKEN_MIN = 32
+_TOKEN_FILE_MAX = 4096
+_TOKEN_CHARS = frozenset(string.ascii_letters + string.digits + string.punctuation)
 
 # Names that point at a server holding per-session state. Sharing one
 # would hand every session the same browser or REPL, so ``share`` refuses
@@ -76,6 +95,101 @@ def settings_of(hub_data: dict | None) -> dict:
     mode = raw.get(MODE_KEY)
     return {"enabled": raw.get("enabled") is True, "port": port,
             "mode": mode if isinstance(mode, str) and mode in MODES else DEFAULT_MODE}
+
+
+def token_on(hub_data: dict | None) -> bool:
+    """Whether mcp.json's ``gateway.token`` asks for the access token:
+    only the JSON value ``true`` turns it on, as in warp-gate."""
+    raw = (hub_data or {}).get(GATEWAY_KEY)
+    return isinstance(raw, dict) and raw.get(TOKEN_KEY) is True
+
+
+def token_path(home: Path | None = None) -> Path:
+    """warp-gate's access token file: ``$WARP_GATE_HOME/token``, else
+    ``<home>/.warp-gate/token`` (``home`` defaults to the user's). There is
+    no variable for the file alone."""
+    state = os.environ.get(STATE_DIR_ENV)
+    base = Path(state).expanduser() if state else (home or Path.home()) / ".warp-gate"
+    return base / TOKEN_FILE
+
+
+def read_token(path: Path | None = None) -> str | None:
+    """The token warp-gate checks, or None when the file is missing,
+    unreadable, too big, or holds no single token of 32 characters or
+    more. The value is a secret: never print it or put it in a message."""
+    path = path or token_path()
+    try:
+        # Non-blocking, so a FIFO at the path cannot hang the run; only a
+        # regular file counts, read at most one byte past the limit.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, _TOKEN_FILE_MAX + 1)
+        if len(raw) > _TOKEN_FILE_MAX:
+            return None
+        text = raw.decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+    token = text.strip()
+    if len(token) < _TOKEN_MIN or any(ch not in _TOKEN_CHARS for ch in token):
+        return None
+    return token
+
+
+def auth_header(token: str) -> dict:
+    return {AUTH_HEADER: f"Bearer {token}"}
+
+
+def with_token(canonical: dict, token: str | None) -> dict:
+    """A gateway entry with its ``Authorization`` header set to ``token``.
+    Every other header stays. With no token the entry comes back as it
+    is: swe does not take out a header it cannot tell it wrote."""
+    out = dict(canonical)
+    if not token:
+        return out
+    headers = {k: v for k, v in (out.get("headers") or {}).items()
+               if k.lower() != AUTH_HEADER.lower()}
+    if token:
+        headers.update(auth_header(token))
+    if headers:
+        out["headers"] = headers
+    else:
+        out.pop("headers", None)
+    return out
+
+
+def strip_token(canonical: dict) -> dict:
+    """``canonical`` without an ``Authorization`` header. For a copy of a
+    gateway entry that is kept somewhere else (a switched-off server's
+    stash, an adoption): the token belongs in harness files only, and
+    sync writes it again."""
+    out = dict(canonical)
+    for key in ("headers", "http_headers"):
+        value = out.get(key)
+        if isinstance(value, dict):
+            kept = {k: v for k, v in value.items() if k.lower() != AUTH_HEADER.lower()}
+            if kept:
+                out[key] = kept
+            else:
+                out.pop(key)
+    return out
+
+
+def token_of(canonical) -> str | None:
+    """The bearer token a harness's gateway entry sends, or None."""
+    if not isinstance(canonical, dict):
+        return None
+    for key, value in (canonical.get("headers") or {}).items():
+        if key.lower() == AUTH_HEADER.lower() and isinstance(value, str):
+            scheme, _, token = value.partition(" ")
+            if scheme.lower() == "bearer" and token:
+                return token
+    return None
 
 
 def is_shared(server) -> bool:
@@ -136,9 +250,10 @@ def url_for(name: str, port: int) -> str:
     return f"http://{HOST}:{port}{PATH_PREFIX}{name}"
 
 
-def entry_for(name: str, port: int) -> dict:
-    """The canonical definition sync writes for a server on the gateway."""
-    return {"url": url_for(name, port)}
+def entry_for(name: str, port: int, token: str | None = None) -> dict:
+    """The canonical definition sync writes for a server on the gateway,
+    with the access token's header when the gateway asks for one."""
+    return with_token({"url": url_for(name, port)}, token)
 
 
 def _loopback_path(canonical) -> str | None:
@@ -170,9 +285,10 @@ def single_url(port: int) -> str:
     return f"http://{HOST}:{port}{SINGLE_PATH}"
 
 
-def single_entry(port: int) -> dict:
-    """The canonical definition of the one ``warp-gate`` entry."""
-    return {"url": single_url(port)}
+def single_entry(port: int, token: str | None = None) -> dict:
+    """The canonical definition of the one ``warp-gate`` entry, with the
+    access token's header when the gateway asks for one."""
+    return with_token({"url": single_url(port)}, token)
 
 
 def is_single_entry(canonical) -> bool:

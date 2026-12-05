@@ -299,6 +299,55 @@ What each control runs:
 | A service's On switch, gateway off | none: the hub flag alone | `gateway share\|unshare NAME` |
 | Finish the sync (after a sync that stopped part way) | the same sync with no `--assume-*` flag: `--only=NAME` for a service, the full one otherwise | the sync for real |
 
+## The access token (G33)
+
+warp-gate's G10 adds an access token: with `gateway.token: true` in
+`~/.swe/mcp.json` (the JSON value `true` only) it refuses every request
+that does not send `Authorization: Bearer <token>`. The token sits in
+warp-gate's token file, `$WARP_GATE_HOME/token`, else
+`~/.warp-gate/token`; `warp-gate token on` writes it.
+
+A hub sync with the gateway on and the token on:
+
+- reads the token file once. A file that is missing, unreadable, over
+  4096 bytes, or that holds no single token of 32 characters or more
+  stops the run before any write: exit 1 and "Not syncing:
+  gateway.token is on, but <path> holds no usable token. Run: warp-gate
+  token on". The value is never printed, logged or put in the report.
+- writes the header into the `warp-gate` entry (`single` mode) and every
+  `/mcp/<name>` entry (`per_server` mode), in each harness's own
+  spelling: `headers` for most, `http_headers` for Codex, which does
+  not read a `headers` table. Any other header the harness holds on
+  swe's own entry stays.
+- rewrites an entry whose header is missing or holds another token (the
+  token turned on, or rotated) without `--force`, when it sits at the
+  gateway's own URL: the entry is swe's own. One at another loopback
+  port stays a conflict. For Codex only `http_headers` counts as sent.
+- reports `gateway_header` per harness: `written` when every gateway
+  entry it holds sends the token, `stale` when one the run did not
+  rewrite (a narrowed run) still sends another or none, `unsupported`
+  when its config has no place for a header, and null with the token
+  off or no gateway entry. `stale` and `unsupported` each print a line.
+
+The token stays in harness files. Switching off a server whose entry
+sits at the gateway's URL (`swe mcp disable`) keeps no copy of it:
+enable syncs it from the hub again, and does the same for a copy kept
+before G33 at that URL. An entry at another port keeps its copy like
+any other. A `/mcp/<name>` entry with no hub server is refused by
+`disable`, which names the `swe mcp remove` to run. A `/mcp/<name>` entry left behind
+is never adopted into the hub or offered by `discover`, and is not
+counted in `gateway_header`. A token file that is not a regular file
+(a FIFO, a folder) reads as no token, without waiting.
+
+With the token off, sync leaves a header the harness holds where it is:
+it cannot tell a header it wrote from one the user added. Account homes
+(`swe init` linking an account's MCP file) render gateway entries the
+same way, and leave a shared server out, with the reason, when the
+token is on and the file holds no usable token. There swe records each
+entry it writes by digest, so it knows the header is its own: with the
+token off a recorded entry is written again without it. The gateway being off
+needs no token.
+
 ## The page
 
 The Mac app builds it first (G28, G29). The web app follows (G30) with
@@ -528,6 +577,7 @@ As built in G30 (2026-12-05). The rules above left these open:
 | G29 | Mac app: service sheet and add sheet | G28 | standard |
 | G30 | Web app: Warp-Gate view | G26, G27 | standard |
 | G32 | Sync preview of a gateway change (`--assume-*`) | G27 | hard: it is in the sync path |
+| G33 | Sync writes the access token's header | G27, warp-gate G10 | hard: it is in the sync path and handles a secret |
 
 Both views wait for G27 as well as G26: their Connect controls and the
 mode switch do nothing until the single-entry sync exists.

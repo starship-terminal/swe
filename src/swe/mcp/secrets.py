@@ -593,41 +593,42 @@ def shield_credentials(server: dict, home: Path | None = None) -> tuple[dict | N
                         shielded[key] = new_value
         out["env"] = shielded
 
-    headers = out.get("headers")
-    if isinstance(headers, dict):
-        shielded = dict(headers)
-        for key, value in headers.items():
-            if not isinstance(value, str) or not value or _REF_ONLY_RE.fullmatch(value):
-                continue
-            scheme = _SCHEME_VALUE_RE.fullmatch(value)
-            if scheme:
-                token = scheme.group(1)
-                if not _REF_RE.search(token):
-                    ref = stash(str(key), token)
-                    if ref is not None:
-                        shielded[key] = f"{value[: -len(token)]}{ref}"
-                else:
-                    new_token = shield_embedded(str(key), token)
-                    if new_token is None:
-                        blocked.append(
-                            f"{key}: credential literal mixed with a "
-                            "${NAME} reference cannot be stored safely")
-                    elif new_token != token:
-                        shielded[key] = f"{value[: -len(token)]}{new_token}"
-            elif _SECRET_FLAG_RE.search(str(key)):
-                if not _REF_RE.search(value):
-                    ref = stash(str(key), value)
-                    if ref is not None:
-                        shielded[key] = ref
-                else:
-                    new_value = shield_embedded(str(key), value)
-                    if new_value is None:
-                        blocked.append(
-                            f"{key}: credential literal mixed with a "
-                            "${NAME} reference cannot be stored safely")
-                    elif new_value != value:
-                        shielded[key] = new_value
-        out["headers"] = shielded
+    for header_key in ("headers", "http_headers"):  # Codex spells it http_headers
+        headers = out.get(header_key)
+        if isinstance(headers, dict):
+            shielded = dict(headers)
+            for key, value in headers.items():
+                if not isinstance(value, str) or not value or _REF_ONLY_RE.fullmatch(value):
+                    continue
+                scheme = _SCHEME_VALUE_RE.fullmatch(value)
+                if scheme:
+                    token = scheme.group(1)
+                    if not _REF_RE.search(token):
+                        ref = stash(str(key), token)
+                        if ref is not None:
+                            shielded[key] = f"{value[: -len(token)]}{ref}"
+                    else:
+                        new_token = shield_embedded(str(key), token)
+                        if new_token is None:
+                            blocked.append(
+                                f"{key}: credential literal mixed with a "
+                                "${NAME} reference cannot be stored safely")
+                        elif new_token != token:
+                            shielded[key] = f"{value[: -len(token)]}{new_token}"
+                elif _SECRET_FLAG_RE.search(str(key)):
+                    if not _REF_RE.search(value):
+                        ref = stash(str(key), value)
+                        if ref is not None:
+                            shielded[key] = ref
+                    else:
+                        new_value = shield_embedded(str(key), value)
+                        if new_value is None:
+                            blocked.append(
+                                f"{key}: credential literal mixed with a "
+                                "${NAME} reference cannot be stored safely")
+                        elif new_value != value:
+                            shielded[key] = new_value
+            out[header_key] = shielded
 
     url = out.get("url")
     if isinstance(url, str) and url and not _REF_ONLY_RE.fullmatch(url):

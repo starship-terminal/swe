@@ -135,7 +135,7 @@ MCP_CONFIG_MAP = {
         "path": Path.home() / ".codex" / "config.toml",
         "key": "mcp_servers",
         "label": "Codex",
-        "format": "standard",
+        "format": "codex",
         "io_type": "toml_region",
     },
     "droid": {
@@ -964,6 +964,13 @@ def adopt_harness_servers(mcp_tools: dict, *, dry_run: bool = False,
                 # settings, and the name is never a hub server.
                 continue
             if name not in hub and name not in donors:
+                raw_entry = servers[name]
+                if isinstance(raw_entry, dict) and gateway_defaults.is_gateway_entry(
+                        name, get_mcp_handler(tool).parse(raw_entry)):
+                    # A /mcp/<name> URL left behind: it may carry the
+                    # gateway's token. Another harness's own copy of the
+                    # server can still be the donor.
+                    continue
                 donors[name] = tool
     if not donors:
         return []
@@ -1087,8 +1094,15 @@ def convert_server_for_target(cfg: dict, source_tool: str, target_tool: str) -> 
 # claude's ``disabled``/``autoApprove``, timeouts) that must survive an
 # overwrite, because emit stamps its own defaults for some of them.
 _CANONICAL_SERVER_KEYS = frozenset(
-    {"command", "args", "env", "environment", "url", "headers"}
+    {"command", "args", "env", "environment", "url", "headers", "http_headers"}
 )
+
+
+def _sent_token(target: str, raw) -> str | None:
+    """The bearer token ``target``'s entry really sends, never printed."""
+    if not isinstance(raw, dict):
+        return None
+    return gateway_defaults.token_of({"headers": get_mcp_handler(target).sent_headers(raw)})
 
 
 def _merge_format_keys(existing: dict, converted: dict) -> dict:
@@ -1609,19 +1623,28 @@ def _gate_plan(target: str, target_servers: dict, gateway: dict,
     if not selected:
         return plan
     if wanted:
-        want = gateway_defaults.single_entry(gateway["port"])
+        # ``bearer`` is the access token when the gateway asks for one
+        # (``gateway.token``), read by the caller; never printed.
+        bearer = gateway.get("bearer")
+        want = gateway_defaults.single_entry(gateway["port"], bearer)
         if held is None:
             plan.update(action="added", in_place=True,
                         entry=convert_server_for_target(want, HUB_LABEL, target))
         elif not ours:
             plan.update(action="conflict", in_place=False)
-        elif canonical.get("url") != want["url"]:
-            # A port change. The entry is swe's own, so no --force is asked.
-            # Only the URL moves: headers on the entry stay with it.
+        elif (canonical.get("url") != want["url"]
+              or (bearer and _sent_token(target, held) != bearer)):
+            # A port change, or the token turned on or rotated. The entry
+            # is swe's own, so no --force is asked. It is written as sync
+            # writes it (an http transport at the gateway's URL); the
+            # headers on it stay, and only Authorization follows the token.
+            # With the token off the headers are left as the harness has them.
+            desired = dict(gateway_defaults.single_entry(gateway["port"]))
+            if canonical.get("headers"):
+                desired["headers"] = dict(canonical["headers"])
+            desired = gateway_defaults.with_token(desired, bearer)
             moved = _merge_format_keys(
-                held, convert_server_for_target(want, HUB_LABEL, target))
-            if "headers" in held and "headers" not in moved:
-                moved["headers"] = held["headers"]
+                held, convert_server_for_target(desired, HUB_LABEL, target))
             plan.update(action="updated", in_place=True, entry=moved)
         else:
             plan.update(action="kept", in_place=True)
@@ -1810,7 +1833,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # /mcp/<name> URL each, or in ``single`` mode the one warp-gate entry.
     hub_source = is_hub(source)
     gate_name = gateway_defaults.GATE_NAME
-    gateway = (gateway_defaults.settings_of(load_json(MCP_SOURCE_FILE))
+    hub_data = load_json(MCP_SOURCE_FILE) if hub_source else None
+    gateway = (gateway_defaults.settings_of(hub_data)
                if hub_source else {"enabled": False, "port": 0, "mode": "per_server"})
     if assumed:
         # A preview of a change not made yet (--assume-*, dry runs only):
@@ -1832,6 +1856,18 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             source_servers[name] = {k: v for k, v in source_servers[name].items()
                                     if k != gateway_defaults.SHARED_KEY}
     single_mode = gateway["enabled"] and gateway["mode"] == "single"
+    # The access token (warp-gate's G10): with ``gateway.token`` on, every
+    # gateway entry sync writes carries ``Authorization: Bearer <token>``,
+    # read from warp-gate's token file. Without a usable file no entry
+    # could reach the gateway, so the run stops before writing anything.
+    # The value never leaves this dict: not printed, not in the report.
+    gateway["bearer"] = None
+    if hub_source and gateway["enabled"] and gateway_defaults.token_on(hub_data):
+        gateway["bearer"] = gateway_defaults.read_token()
+        if gateway["bearer"] is None:
+            print(f"Not syncing: gateway.token is on, but {gateway_defaults.token_path()} "
+                  "holds no usable token. Run: warp-gate token on")
+            return 1
     # The warp-gate entry is not a hub server, but a hub sync can be asked
     # for it or told to skip it like one: ``--only`` and ``--except`` match
     # its name too. A hub that holds its own server by that name keeps it:
@@ -2078,6 +2114,21 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             if gate_off and n in gate_services and isinstance(target_servers.get(n), dict)
             and gateway_defaults.is_gateway_entry(n, target_handler.parse(target_servers[n]))
         }
+        # A /mcp/<name> URL this run writes again, whose Authorization
+        # header is not the one the gateway asks for now (the token turned
+        # on or rotated): swe's own entry, so it is rewritten without a
+        # --force. Left, the harness would be refused by the gateway.
+        if (gateway["bearer"] and not gate_off and not gate["in_place"]
+                and takes_remote(target)):
+            # Only at the gateway's own URL: an entry at another loopback
+            # port is not known to be swe's, so it stays a conflict.
+            stale_urls |= {
+                n for n in target_selected
+                if n in gate_services and isinstance(target_servers.get(n), dict)
+                and target_handler.parse(target_servers[n]).get("url")
+                == gateway_defaults.url_for(n, gateway["port"])
+                and _sent_token(target, target_servers[n]) != gateway["bearer"]
+            }
         if target_cfg.get("unverified") and not target_cfg["path"].exists():
             print(
                 f"\n  {c('yellow', 'Note')}: {c('cyan', target)} has no verified MCP "
@@ -2155,6 +2206,15 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 on_gateway = False
             if on_gateway:
                 server = gateway_defaults.entry_for(name, gateway["port"])
+                held_entry = target_servers.get(name)
+                held_entry = (target_handler.parse(held_entry)
+                              if isinstance(held_entry, dict) else None)
+                if (held_entry and held_entry.get("headers")
+                        and held_entry.get("url") == server["url"]):
+                    # Headers on swe's own entry belong to the harness: they
+                    # stay. Only the Authorization header follows the token.
+                    server["headers"] = dict(held_entry["headers"])
+                server = gateway_defaults.with_token(server, gateway["bearer"])
             if not remote_ok and server_type(server) == "http":
                 unsupported.append(name)
                 continue
@@ -2214,6 +2274,36 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 pruned.append(name)
 
         connected = gate["in_place"] and gate["wanted"]
+        # With the token on, what the gateway entries this harness holds
+        # after the run send: "written" (every one sends the token),
+        # "stale" (one this run did not rewrite still sends another or
+        # none: a narrowed run, or a definition kept without --force), or
+        # "unsupported" (the harness's config has no place for a header,
+        # so the gateway refuses it). None with the token off or no entry.
+        gateway_header = None
+        if gateway["bearer"]:
+            # Only the entries sync settles: the warp-gate entry, and the
+            # /mcp/<name> entries of shared servers this harness takes. An
+            # orphan URL or a switched-off server's is not swe's to fix.
+            settled = {gate_name} | (set(gate_services) - set(disabled.get(target, [])))
+            held_gate_entries = [
+                entry for n, entry in target_servers.items()
+                if n in settled and isinstance(entry, dict)
+                and (gateway_defaults.is_gateway_entry(n, target_handler.parse(entry))
+                     or (n == gate_name
+                         and gateway_defaults.is_single_entry(target_handler.parse(entry))))
+            ]
+            if held_gate_entries:
+                probe = convert_server_for_target(
+                    gateway_defaults.single_entry(gateway["port"], gateway["bearer"]),
+                    HUB_LABEL, target)
+                if _sent_token(target, probe) != gateway["bearer"]:
+                    gateway_header = "unsupported"
+                elif all(_sent_token(target, e) == gateway["bearer"]
+                         for e in held_gate_entries):
+                    gateway_header = "written"
+                else:
+                    gateway_header = "stale"
         if report is not None:
             report["targets"].append({"name": target, "added": added,
                                       "updated": updated, "skipped": skipped,
@@ -2222,6 +2312,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                                       "gateway_entry": gate["action"],
                                       "gateway_services": list(gate_services) if connected else [],
                                       "gateway_removed": gateway_removed,
+                                      "gateway_header": gateway_header,
                                       "disabled": held_off})
 
         gate_changed = gate["action"] in ("added", "updated", "removed")
@@ -2276,6 +2367,12 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             parts.append(f"{count} per-server entr{'y' if count == 1 else 'ies'} "
                          f"{'would be removed' if dry_run else 'removed'} "
                          f"({', '.join(gateway_removed)}): reached through {gate_name}")
+        if gateway_header == "unsupported":
+            parts.append(f"{label} cannot hold the access token's header: the gateway will "
+                         "refuse it while gateway.token is on")
+        elif gateway_header == "stale":
+            parts.append("a gateway entry this run left as it was does not send the current "
+                         "access token: run swe mcp sync swe --all")
         if held_off:
             parts.append(f"{len(held_off)} left off (disabled: {', '.join(held_off)})")
         if unsupported:
@@ -3712,7 +3809,8 @@ def cmd_disable(args):
     # be recoverable, so nothing leaves a file until the hub and the
     # per-harness raw copies are proven storable.
     holding: dict[str, dict] = {}
-    shielded_raws: dict[str, dict] = {}
+    shielded_raws: dict[str, dict | None] = {}
+    gateway_port = gateway_defaults.settings_of(load_json(MCP_SOURCE_FILE))["port"]
     for target in targets:
         servers = get_tool_servers(target)
         if name not in servers:
@@ -3724,7 +3822,26 @@ def cmd_disable(args):
             if not json_view:
                 print(f"  {target}: cannot write {target}'s config — skipped")
             continue
-        shielded_raw = _shielded_copy(dict(servers[name]))
+        raw = dict(servers[name])
+        held_url = get_mcp_handler(target).parse(raw).get("url")
+        if name not in get_hub_servers() and gateway_defaults.is_gateway_entry(
+                name, get_mcp_handler(target).parse(raw)):
+            # A /mcp/<name> URL left behind: no hub server to keep it as,
+            # and its copy may carry the gateway's access token.
+            print(f"  {target}: {name} is a gateway entry with no hub server behind it "
+                  f"— remove it with: swe mcp remove {name} --from={target}", file=refusal)
+            continue
+        if name in get_hub_servers() and held_url == gateway_defaults.url_for(
+                name, gateway_port):
+            # swe's own /mcp/<name> entry at the gateway's URL: no copy is
+            # kept (it may carry the gateway's access token, which stays
+            # in harness files). Enable syncs it from the hub again, with
+            # the token current then. An entry at another port is not
+            # known to be swe's, so it keeps its copy like any other.
+            holding[target] = servers
+            shielded_raws[target] = None
+            continue
+        shielded_raw = _shielded_copy(raw)
         if shielded_raw is None:
             print(f"  {target}: {name} holds a credential the secrets file "
                   f"cannot store — left alone", file=refusal)
@@ -3855,6 +3972,15 @@ def cmd_enable(args):
             _mark_enabled(target, name)
             return None
         raw = (defs_.get(target) or {}).get(name)
+        if (raw is not None and isinstance(raw, dict) and gate_settings["enabled"]
+                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings)
+                and get_mcp_handler(target).parse(raw).get("url")
+                == gateway_defaults.url_for(name, gate_settings["port"])):
+            # A copy of swe's own /mcp/<name> entry kept before G33, with
+            # no Authorization header. The sync below writes it as the
+            # gateway asks for it now. One at another port is restored as
+            # kept: it is not known to be swe's.
+            raw = None
         if raw is not None:
             # The harness's own copy, kept verbatim: per-format keys and
             # this harness's variant survive the toggle.

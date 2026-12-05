@@ -468,3 +468,20 @@
     - "a dry run with --assume-* says what a plain dry run says after the change, on all 13,824 combinations"
   tier: implement-hard
   est_runtime: 45m
+
+- id: G33
+  title: "mcp sync: gateway entries carry the access token"
+  status: done
+  depends_on: [G27]
+  owns:
+    - "src/swe/mcp/cli.py"
+    - "src/swe/mcp/gateway.py"
+    - "src/swe/mcp/formats.py"
+    - "src/swe/init/account_mcp.py"
+    - "tests/test_mcp_gateway_token.py"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_token"
+    - "the token never shows in what sync prints or reports, on every combination of token state, held entry, mode and flags"
+  tier: implement-hard
+  est_runtime: 60m
