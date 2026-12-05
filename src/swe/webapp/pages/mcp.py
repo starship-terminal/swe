@@ -68,9 +68,6 @@ from swe.mcp import gateway_commands
 from swe.mcp.secrets import _SECRET_FLAG_RE
 from swe.webapp.pages import CONFIG_LOCK, PageError, _mcp_gate, tilde
 
-# The name swe keeps for the gateway's one entry in every harness config.
-_GATE_NAME = "warp-gate"
-
 # A health probe HEADs each URL with its own five-second timeout; the whole
 # check gets this long before a server still being probed reads "unknown".
 HEALTH_DEADLINE_S = 30.0
@@ -99,7 +96,7 @@ def get(ctx, args: dict) -> dict:
                           home=ctx.home)
     servers = [page_row(row) for row, _ in pairs]
     _add_secrets(servers)
-    gateway = _add_gateway(servers)
+    gateway = _add_gateway(servers, [row for row, _ in pairs])
     return {
         "harnesses": harnesses,
         "servers": servers,
@@ -112,7 +109,7 @@ def get(ctx, args: dict) -> dict:
     }
 
 
-def _add_gateway(servers: list[dict]) -> dict:
+def _add_gateway(servers: list[dict], raw_rows: list[dict]) -> dict:
     """``via_gate`` on each shared server's row: the harnesses that reach it
     through the one ``warp-gate`` entry (``gateway.mode: single``), which
     hold no copy of it and are never missing it. And ``gateway``: the
@@ -129,9 +126,9 @@ def _add_gateway(servers: list[dict]) -> dict:
         reach = _mcp_gate.single_reach(settings, hub=hub)
     except (OSError, ValueError):
         settings, hub, reach = {"enabled": False, "port": gw.DEFAULT_PORT, "mode": gw.DEFAULT_MODE}, {}, set()
-    for row in servers:
+    for row, raw in zip(servers, raw_rows):
         row["via_gate"] = _mcp_gate.via_gate(row["name"], hub, settings, reach)
-        row["gate_entry"] = row["name"] == gw.GATE_NAME and not row.get("in_hub")
+        row["gate_entry"] = _mcp_gate.is_gate_entry(raw)
     return {"enabled": settings["enabled"], "mode": settings["mode"], "connected": sorted(reach)}
 
 
@@ -663,7 +660,7 @@ def _plan(request: dict) -> dict:
         raise PageError(422, "comma_name",
                         "swe can't sync a server whose name has a comma on its own. "
                         "Use swe mcp sync on the hub.")
-    if name == _GATE_NAME and not row.get("in_hub"):
+    if _mcp_gate.is_gate_entry(row):
         raise PageError(422, "reserved_name",
                         f"{name} is the gateway's own entry, not a server. "
                         "Turn it on or off per harness with Connect on the Warp-Gate view.")

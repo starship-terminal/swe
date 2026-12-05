@@ -44,7 +44,9 @@ function mcpSaveHidden() {
   try { localStorage.setItem(MCP_HIDDEN_KEY, JSON.stringify([...mcpPage.hidden].sort())); } catch { /* private window */ }
 }
 
-const mcpOnPage = () => currentRoute() === "mcp";
+/* On the page and showing this view: a read or write that lands after the
+ * switch moved to Warp-Gate must not paint over it. */
+const mcpOnPage = () => currentRoute() === "mcp" && !(globalThis.mcpGate && mcpGate.view() === "gateway");
 
 const MCP_SVG = {
   health: '<path d="M2 12h3l2-5 3 10 3-12 3 9 2-2h4"/>',
@@ -523,7 +525,12 @@ function mcpRequest(s, st) {
 
 /* app.js's apiPost: JSON with its authHeaders (the bearer when one
  * is stored, and the pair header an owner's tailnet device signs in with). */
-const mcpPost = (action, body) => apiPost(`/v1/app/mcp/${action}`, body);
+const mcpPost = async (action, body) => {
+  const reply = await apiPost(`/v1/app/mcp/${action}`, body);
+  // A write changes what the Warp-Gate view last read.
+  if (reply.status === 200 && action !== "preview" && action !== "secret_value" && globalThis.mcpGate) mcpGate.invalidate();
+  return reply;
+};
 
 /* The list a sync answered with becomes the page's, keeping the health
  * the old list had (the write does not probe). */
@@ -1046,6 +1053,8 @@ globalThis.mcpShared = {
     return renderMcp();
   },
   commandWords: mcpCommandWords,
+  /* The Warp-Gate view wrote something: this view reads again next time. */
+  invalidate() { mcpPage.at = 0; },
 };
 
 /* ----------------------------------------------------------- add server */

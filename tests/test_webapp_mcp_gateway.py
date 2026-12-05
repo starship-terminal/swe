@@ -185,6 +185,13 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual([(s["id"], s["why_not"]) for s in d["not_through"]], [("web", "url")])
         self.assertEqual([s["id"] for s in d["services"]], ["notion"])
 
+    def test_a_url_entry_reads_as_url_even_when_warp_gate_gives_another_reason(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
+        self.write_hub(servers, self.hub_data()["gateway"])
+        self.services(svc("web", gateable=False, why_not="oauth"))
+        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]], [("web", "url")])
+
     def test_no_secret_value_is_in_the_payload(self):
         self.services(svc("notion", on=True, keys=[{"name": "NOTION_TOKEN", "saved": True}]))
         for payload in (self.get(), mcp.get(self.ctx, {})):
@@ -382,8 +389,9 @@ class TestChanges(GateHome, unittest.TestCase):
         self.assertNotIn("shared", self.hub_data()["mcpServers"]["linear"])
         self.assertEqual(self.entry_of(self.claude)["linear"]["command"], "node")
 
-    def test_a_service_switch_in_single_mode_runs_no_sync(self):
+    def test_a_service_switch_in_single_mode_changes_no_file_when_no_harness_holds_it(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+        self.claude.write_text(json.dumps({"mcpServers": {}}))
         plan = self.preview(kind="service", id="linear", on=True)
         self.assertFalse(plan["sync"])
         self.assertIn("No harness file changes", plan["note"])
@@ -622,7 +630,12 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        self.cursor.write_text(json.dumps({"mcpServers": {}}))
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        # claude and cursor hold the one entry; codex has not been synced.
+        self.claude.write_text(json.dumps({"mcpServers": {
+            "notion": {"command": "npx", "args": ["notion-mcp"], "env": {"NOTION_TOKEN": NOTION_TOKEN}},
+            "warp-gate": entry}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
         self.codex.write_text('model = "o3"\n')
 
     def notion(self):
@@ -630,14 +643,18 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
 
     def test_connected_harnesses_reach_a_shared_server_through_the_entry(self):
         row = self.notion()
-        self.assertEqual(row["via_gate"], ["claude", "codex", "cursor"])
+        self.assertEqual(row["via_gate"], ["claude", "cursor"])
         self.assertEqual(mcp.get(self.ctx, {})["gateway"],
-                         {"enabled": True, "mode": "single", "connected": ["claude", "codex", "cursor"]})
+                         {"enabled": True, "mode": "single", "connected": ["claude", "cursor"]})
         self.assertEqual(next(s for s in mcp.get(self.ctx, {})["servers"] if s["name"] == "linear")["via_gate"], [])
 
-    def test_a_switched_off_harness_is_not_reached_through_the_entry(self):
-        mcp_cli._mark_disabled("cursor", "warp-gate", None)
-        self.assertEqual(self.notion()["via_gate"], ["claude", "codex"])
+    def test_a_harness_that_does_not_hold_the_entry_is_not_reached_through_it(self):
+        """Not synced yet (codex), or holding a server of its own under the
+        name (cursor here): the grid does not claim a connection that is
+        not in the file, and a copy may still be written there."""
+        self.assertNotIn("codex", self.notion()["via_gate"])
+        self.cursor.write_text(json.dumps({"mcpServers": {"warp-gate": {"command": "my-own"}}}))
+        self.assertEqual(self.notion()["via_gate"], ["claude"])
 
     def test_per_server_mode_and_a_gateway_that_is_off_hide_nothing(self):
         for gateway in ({"enabled": True, "port": self.port, "mode": "per_server"},
@@ -647,7 +664,8 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
 
     def test_targets_leave_out_the_harnesses_behind_the_entry(self):
         row = self.notion()
-        self.assertEqual(mcp.sync_targets(row, "swe", ["claude", "cursor", "codex"], row["via_gate"]), ([], []))
+        self.assertEqual(mcp.sync_targets(row, "swe", ["claude", "cursor", "codex"], row["via_gate"]),
+                         (["codex"], []))
         self.assertEqual(mcp.sync_targets(row, "swe", ["claude", "cursor", "codex"]),
                          (["cursor", "codex"], ["claude"]))
 
@@ -674,8 +692,9 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
         self.assertIn("warp-gate entry", error)
         self.assertEqual(self.snapshot(), before)
 
-    def test_a_switched_off_harness_may_be_given_its_own_copy(self):
+    def test_a_harness_that_no_longer_holds_the_entry_may_be_given_its_own_copy(self):
         mcp_cli._mark_disabled("cursor", "warp-gate", None)
+        self.cursor.write_text(json.dumps({"mcpServers": {}}))  # a disconnect has synced it
         request = {"server": "notion", "source": "swe", "targets": ["cursor"], "replace": []}
         plan = self.post("preview", request)
         self.post("sync", {**request, "fingerprint": plan["fingerprint"]})
@@ -691,7 +710,91 @@ class TestPerRowSyncAndTheGateEntry(GateHome, unittest.TestCase):
         with self.assertRaises(PageError) as caught:
             self.post("preview", {"server": "warp-gate", "source": "claude", "targets": ["cursor"], "replace": []})
         self.assertEqual((caught.exception.status, caught.exception.code), (422, "reserved_name"))
-        self.assertNotIn("warp-gate", self.entry_of(self.cursor))
+        self.assertEqual(self.entry_of(self.cursor), {"warp-gate": {"url": f"http://127.0.0.1:{self.port}/mcp"}})
+
+
+    def test_a_harnesss_own_server_named_warp_gate_keeps_its_row_and_its_sync(self):
+        self.claude.write_text(json.dumps({"mcpServers": {"warp-gate": {"command": "my-own", "args": ["x"]}}}))
+        row = next(s for s in mcp.get(self.ctx, {})["servers"] if s["name"] == "warp-gate")
+        self.assertFalse(row["gate_entry"])
+        plan = self.post("preview", {"server": "warp-gate", "source": "claude", "targets": ["codex"], "replace": []})
+        self.assertEqual(plan["harnesses"][0]["harness"], "codex")
+
+
+class TestChangesFromWhatTheFilesHold(GateHome, unittest.TestCase):
+    MODE = "per_server"
+    ENABLED = False
+
+    def test_an_edit_to_a_harness_after_the_preview_is_a_different_plan(self):
+        """The sync writes the hub's definition over the harness's own, so
+        the fingerprint covers what each file held, not only the names the
+        report lists."""
+        change = {"kind": "install"}
+        plan = self.post("gateway_preview", {"change": change})
+        claude = json.loads(self.claude.read_text())
+        claude["mcpServers"]["notion"]["args"] = ["notion-mcp", "--my-edit"]
+        self.claude.write_text(json.dumps(claude))
+        before = self.snapshot()
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": change, "fingerprint": plan["fingerprint"]})
+        self.assertEqual(caught.exception.code, "plan_changed")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_new_secret_value_after_the_preview_is_a_different_plan(self):
+        change = {"kind": "install"}
+        plan = self.post("gateway_preview", {"change": change})
+        self.set_secret("NOTION_TOKEN", "ntn_changed_value_00000000")
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": change, "fingerprint": plan["fingerprint"]})
+        self.assertEqual(caught.exception.code, "plan_changed")
+
+    def test_the_preview_does_not_send_the_hashes(self):
+        plan = self.post("gateway_preview", {"change": {"kind": "install"}})
+        self.assertNotIn("state", plan)
+
+    def test_a_failure_names_the_harness_it_stopped_at_and_the_ones_it_never_reached(self):
+        change = {"kind": "install"}
+        plan = self.post("gateway_preview", {"change": change})
+        real = mcp_cli.get_tool_saver
+
+        def saver(tool):
+            if tool == "cursor":
+                return lambda servers, path: (_ for _ in ()).throw(OSError("read-only"))
+            return real(tool)
+        with patch.object(mcp_cli, "get_tool_saver", side_effect=saver):
+            reply = self.post("gateway_apply", {"change": change, "fingerprint": plan["fingerprint"]})
+        names = [f["harness"] for f in reply["failed"]]
+        self.assertEqual(names[0], "cursor")
+        self.assertNotIn("claude", names)  # it took its write
+
+
+class TestSharingWhereACopyIsHeld(GateHome, unittest.TestCase):
+    """In single mode an unshared service can already sit in a harness as
+    its own entry: turning it on has to take that out, or the harness
+    reaches it twice."""
+
+    def test_turning_a_service_on_syncs_the_harnesses_that_hold_a_copy(self):
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        self.claude.write_text(json.dumps({"mcpServers": {
+            "warp-gate": entry, "linear": {"command": "node", "args": ["/srv/linear.js"]}}}))
+        change = {"kind": "service", "id": "linear", "on": True}
+        plan = self.post("gateway_preview", {"change": change})
+        self.assertTrue(plan["sync"])
+        claude = next(r for r in plan["harnesses"] if r["harness"] == "claude")
+        self.assertIn("linear", claude["removed"])
+        self.post("gateway_apply", {"change": change, "fingerprint": plan["fingerprint"]})
+        self.assertTrue(self.hub_data()["mcpServers"]["linear"]["shared"])
+        self.assertNotIn("linear", self.entry_of(self.claude))
+
+    def test_with_no_copy_held_nothing_is_synced_and_turning_off_never_is(self):
+        on = self.post("gateway_preview", {"change": {"kind": "service", "id": "linear", "on": True}})
+        self.assertTrue(on["sync"])  # claude holds linear in GateHome
+        self.claude.write_text(json.dumps({"mcpServers": {}}))
+        again = self.post("gateway_preview", {"change": {"kind": "service", "id": "linear", "on": True}})
+        self.assertFalse(again["sync"])
+        off = self.post("gateway_preview", {"change": {"kind": "service", "id": "notion", "on": False}})
+        self.assertFalse(off["sync"])
 
 
 class TestGateRoutes(GateHome, HubBase):
@@ -802,6 +905,29 @@ class TestGateScript(unittest.TestCase):
           gate.query = "zzz"; out.push(n(gateFiltered(d)));
           process.stdout.write(JSON.stringify(out));""")
         self.assertEqual(got, [5, 3, 1, 0])
+
+    def test_a_read_that_lands_after_the_switch_does_not_paint_and_writes_invalidate_the_other_view(self):
+        from tests.test_webapp import app_js_function
+        mcp_js = Path(__file__).resolve().parents[1] / "src/swe/webapp/static/pages/mcp.js"
+        gate_src = self.PAGE.read_text(encoding="utf-8")
+        prelude = (
+            "const store = {};\n"
+            "globalThis.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };\n"
+            "globalThis.window = { addEventListener() {} };\n"
+            "globalThis.location = { hash: '#/mcp' };\n"
+            "function registerPage() {}\n" + app_js_function("currentRoute") + "\n")
+        body = (
+            "const out = {};\n"
+            "out.harness = mcpOnPage();\n"
+            "store['swe.mcpView'] = 'gateway';\n"
+            "out.gateway = mcpOnPage();\n"
+            "mcpPage.at = 123; mcpShared.invalidate(); out.mcpAt = mcpPage.at;\n"
+            "process.stdout.write(JSON.stringify(out));\n")
+        # The gate script first (it defines mcpGate), then the page, as the bundle orders them.
+        src = prelude + "const gateExports = (() => {\n" + gate_src + "\n})();\n" + mcp_js.read_text(encoding="utf-8") + "\n" + body
+        done = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), {"harness": True, "gateway": False, "mcpAt": 0})
 
 
 if __name__ == "__main__":

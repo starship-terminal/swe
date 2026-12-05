@@ -159,7 +159,14 @@ function gatePaintBusy() {
   if (btn) btn.classList.add("spinning");
 }
 
-const gatePost = (action, body) => apiPost(`/v1/app/mcp/${action}`, body);
+const gatePost = async (action, body) => {
+  const reply = await apiPost(`/v1/app/mcp/${action}`, body);
+  // A write changes what the Per harness view last read.
+  if (reply.status === 200 && action !== "gateway_preview" && action !== "gateway_tools" && globalThis.mcpShared) {
+    globalThis.mcpShared.invalidate();
+  }
+  return reply;
+};
 
 /* ------------------------------------------------------------- the page */
 
@@ -1151,4 +1158,6 @@ globalThis.mcpGate = {
   view: gateView, switchHtml: gateSwitchHtml, bindSwitch: gateBindSwitch, render: gateRender,
   /* The Per harness view's warp-gate row: its switch is Connect. */
   openConnect() { gate.pendingConnect = true; gateSetView("gateway"); },
+  /* The Per harness view wrote something: this view reads again next time. */
+  invalidate() { gate.at = 0; },
 };

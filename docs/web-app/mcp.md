@@ -345,8 +345,10 @@ shown even when warp-gate is not installed.
 
 ### Per harness view, and the warp-gate entry
 
-In `gateway.mode: single` every connected harness reaches every shared
-server through the one `warp-gate` entry, so the Per harness view says so:
+In `gateway.mode: single` every harness whose file holds the one
+`warp-gate` entry reaches every shared server through it (a harness not
+synced yet, or one with a server of its own under that name, does not),
+so the Per harness view says so:
 
 - a shared server's row has a Warp-Gate tag, and a connected harness's cell
   shows a plug mark in place of a dash and is never counted as missing it;
@@ -354,10 +356,12 @@ server through the one `warp-gate` entry, so the Per harness view says so:
   says that a switch for them does nothing here;
 - `preview` and `sync` refuse a connected harness (422 `via_gateway`) and
   `_write` stops before writing a copy beside the entry, so a shared
-  server's own definition is never written next to it. A harness switched
-  off under the name `warp-gate` is not connected and may be given a copy;
+  server's own definition is never written next to it. A harness that does
+  not hold the entry (switched off and synced, or not synced yet) may be
+  given a copy;
 - the `warp-gate` row `swe mcp list` shows for the entry itself
-  (`gate_entry: true`, not in the hub) says "Warp-Gate's one entry", and a
+  (`gate_entry: true`: not in the hub and defined as the loopback `/mcp`
+  URL; a harness's own server of that name is an ordinary row) says "Warp-Gate's one entry", and a
   click opens Connect harnesses on the Warp-Gate view instead of a sheet
   with a Sync (422 `reserved_name` if one is asked for).
 
@@ -436,16 +440,24 @@ above after the write.
 
 - `gateway_preview` and `gateway_apply` take `{"change": {"kind":
   "install" | "uninstall" | "mode" | "service", "value", "id", "on"}}`;
-  apply also takes the preview's `fingerprint`. A preview is swe's own
+  apply also takes the preview's `fingerprint`, an HMAC over the
+  per-harness plan and over hashes of the hub file, the secrets store and
+  each harness's config, so an edit to any of them after the preview is a
+  new plan (409 `plan_changed`) and a forced sync never overwrites it
+  unseen. A preview is swe's own
   `_sync --dry-run` (with `--force --no-interactive --no-adopt`) given the
   change as `--assume-gateway=on|off`, `--assume-mode=…`,
   `--assume-shared=NAME` or `--assume-unshared=NAME` (G32), so it names
   the files the sync that follows will write and nothing, the hub
-  included, is written. `kind: service` previews only the
-  harnesses that hold the server, and only in `per_server` mode with the
-  gateway on; in `single` mode, or with the gateway off, it answers
-  `sync: false` and a note that no harness file changes, and apply changes
-  the hub alone. Apply recomputes the preview, refuses with 409
+  included, is written. The sync runs on one harness at a time. `kind:
+  service` previews only the harnesses that hold the server: in
+  `per_server` mode (gateway on) each is swapped between its own entry and
+  its gateway URL (`--force`); in `single` mode only turning a service on
+  syncs, to take out a copy a harness already holds, which would show the
+  tools twice beside the warp-gate entry (no `--force`, so a copy the
+  harness changed stays). With the gateway off, or in `single` mode with no
+  copy to take out or when turning off, it answers `sync: false` and a note
+  that no harness file changes, and apply changes the hub alone. Apply recomputes the preview, refuses with 409
   `plan_changed` when it differs from the fingerprint, then runs
   `swe mcp gateway install`, `uninstall`, `mode <value>` or `share` /
   `unshare`, then the sync (`swe mcp sync swe --all --force` for the first

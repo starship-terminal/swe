@@ -51,11 +51,12 @@ KEYS_MAX = 50
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _FINGERPRINT_KEY = secrets.token_bytes(32)
 
-# The full sync that has to follow a mode change, an install or an
-# uninstall (``gateway_commands.SYNC_COMMAND``). It adopts nothing: a page
-# write that pulled other servers into the hub would be a surprise, and
-# the preview runs exactly these arguments.
-FULL_SYNC = ["swe", "--all", "--force", "--no-interactive", "--no-adopt"]
+# The sync that has to follow a mode change, an install or an uninstall
+# (``gateway_commands.SYNC_COMMAND`` is ``swe mcp sync swe --all --force``),
+# run one harness at a time so a failure names the harness it stopped at.
+# It adopts nothing: a page write that pulled other servers into the hub
+# would be a surprise, and the preview runs exactly these arguments.
+FULL_SYNC = ["--force", "--no-interactive", "--no-adopt"]
 
 
 # ------------------------------------------------------------------ helpers
@@ -98,9 +99,10 @@ def _hub_gate_conflict(hub: dict) -> bool:
 def single_reach(settings: dict | None = None, registry: dict | None = None,
                  hub: dict | None = None) -> set[str]:
     """The harnesses that reach every shared server through the one
-    ``warp-gate`` entry: the gateway is on, its mode is ``single``, the
-    harness can hold a URL entry and is not on the off list under the
-    name. Their own copy of a shared server is never written."""
+    ``warp-gate`` entry: the gateway is on, its mode is ``single`` and the
+    harness's file holds the entry now (a harness that has not been synced
+    yet, or holds a server of its own under the name, does not). Their own
+    copy of a shared server is never written."""
     from swe.mcp import cli as mcp_cli
     from swe.mcp import gateway as gw
     from swe.mcp import gateway_commands as gc
@@ -111,7 +113,18 @@ def single_reach(settings: dict | None = None, registry: dict | None = None,
     if _hub_gate_conflict(mcp_cli.get_hub_servers() if hub is None else hub):
         return set()
     rows = gc.connection_rows(registry if registry is not None else _readonly_registry())
-    return {row["harness"] for row in rows if row["supported"] and not row["off"]}
+    return {row["harness"] for row in rows if row["supported"] and row["connected"]}
+
+
+def is_gate_entry(row: dict) -> bool:
+    """Whether an inventory row is the gateway's own entry: named
+    ``warp-gate``, held by no hub server, and defined as a URL at a
+    loopback ``/mcp``. A harness's own server by that name (the conflict
+    sync reports) is an ordinary server."""
+    from swe.mcp import gateway as gw
+
+    return (row.get("name") == gw.GATE_NAME and not row.get("in_hub")
+            and gw.is_single_entry({"url": row.get("url"), "command": row.get("command")}))
 
 
 def via_gate(name: str, hub: dict, settings: dict, reach: set[str]) -> list[str]:
@@ -337,10 +350,13 @@ def _service_row(row: dict, hub: dict, holders: dict) -> dict:
     out["category"] = _category(row.get("category"))
     out["title"] = out["title"] or out["id"]
     entry = hub.get(out["id"])
-    if out["gateable"] is not False and isinstance(entry, dict):
+    if isinstance(entry, dict):
+        # swe's own restriction wins over warp-gate's reason: its share
+        # takes only a stdio server, so an entry with a URL is never gated
+        # from here whatever else warp-gate finds wrong with it.
         if entry.get("url"):
             out["gateable"], out["why_not"] = False, "url"
-        elif not entry.get("command"):
+        elif not entry.get("command") and out["gateable"] is not False:
             out["gateable"], out["why_not"] = False, "invalid"
     out["icon"] = _icon(out["id"])
     out["in_hub"] = out["id"] in hub
@@ -415,11 +431,15 @@ def _assume_flags(change: dict) -> list[str]:
 
 
 def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], list[str], str | None]:
-    """``(sync argv, the harnesses it writes, why none)`` for a change. A
-    service switch syncs only the harnesses that hold that server, and only
-    in ``per_server`` mode with the gateway on: in ``single`` mode every
-    connected harness already reaches it through the entry, and with the
-    gateway off sync writes the same either way."""
+    """``(sync flags, the harnesses it runs on, why none)`` for a change.
+    A mode change, an install or an uninstall syncs every harness. A
+    service switch syncs only the harnesses that hold that server: in
+    ``per_server`` mode, swapping each between its own entry and its
+    gateway URL (``--force``); in ``single`` mode only turning it on, to
+    take out the copy a harness already holds, which would show the tools
+    twice beside the warp-gate entry (without ``--force``: a copy the
+    harness changed stays); with the gateway off sync writes the same
+    either way."""
     from swe.mcp import gateway_commands as gc
     from swe.webapp.pages import mcp as page
 
@@ -429,57 +449,54 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
         return list(FULL_SYNC), names, None
     if not settings["enabled"]:
         return [], [], "The gateway is off, so no harness file changes."
-    if settings["mode"] == "single":
+    single = settings["mode"] == "single"
+    if single and not change["on"]:
         return [], [], ("No harness file changes: every connected harness reaches every "
                         "service through the one warp-gate entry, and warp-gate picks "
                         "this up from the hub within seconds.")
     holders = next((row.get("harnesses") or [] for row, _ in page.inventory()[1]
                     if row["name"] == change["id"]), [])
     if not holders:
-        return [], [], "No harness holds this server, so no harness file changes."
-    argv = ["swe", *holders, f"--only={page.only_pattern(change['id'])}", "--force",
-            "--no-interactive", "--no-adopt"]
-    return argv, list(holders), None
+        return [], [], ("No harness file changes: every connected harness reaches every "
+                        "service through the one warp-gate entry, and warp-gate picks "
+                        "this up from the hub within seconds." if single
+                        else "No harness holds this server, so no harness file changes.")
+    flags = [f"--only={page.only_pattern(change['id'])}", "--no-interactive", "--no-adopt"]
+    return (flags if single else [*flags, "--force"]), list(holders), None
 
 
 def _digest(path) -> str | None:
     """A hash of a config file as it is now (None when there is none), for
-    telling afterwards whether a write reached it. Never kept or sent."""
+    the plan's fingerprint. Never sent."""
     try:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
     except OSError:
         return None
 
 
-def _run_sync(argv: list[str], wanted: list[str], dry_run: bool) -> dict:
-    """``_sync`` in process. When a real run stops part way, ``failed``
-    names each harness it did not update: the report lists a target before
-    its file is written, so a harness counts as updated only when its file
-    changed or the report had nothing to write there."""
+def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
+    """``_sync`` in process, from the hub to one harness at a time, so a
+    run that stops names the harness it stopped at and the ones it never
+    reached (``failed``), and a harness that took its write is never
+    counted as failed. The reports are merged; a preview stops at the
+    first refusal."""
     from swe.mcp import cli as mcp_cli
 
-    def path_of(harness):
-        try:
-            return mcp_cli.get_tool_config(harness)["path"]
-        except (KeyError, TypeError):
-            return None
-
-    before = {h: _digest(path_of(h)) for h in wanted} if not dry_run else {}
-    report = {"source": None, "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
-    args = [*argv, "--dry-run"] if dry_run else list(argv)
-    code, out, err = _capture(mcp_cli._sync, args, report)
-    error = _last_line(out, err) or "swe mcp sync refused." if code else None
-    failed = []
-    if error and not dry_run:
-        rows = {t["name"]: t for t in report["targets"]}
-        for harness in wanted:
-            row = rows.get(harness)
-            writes = row is not None and bool(
-                row.get("added") or row.get("updated") or row.get("pruned")
-                or row.get("gateway_entry") in ("added", "updated", "removed") or row.get("gateway_removed"))
-            if row is None or (writes and _digest(path_of(harness)) == before.get(harness)):
-                failed.append({"harness": harness, "error": error})
-    return {"report": report, "error": error, "failed": failed}
+    merged = {"source": "swe", "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
+    error, failed = None, []
+    for i, harness in enumerate(wanted):
+        report = {"source": None, "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
+        args = [mcp_cli.HUB_LABEL, harness, *flags, *(["--dry-run"] if dry_run else [])]
+        code, out, err = _capture(mcp_cli._sync, args, report)
+        if code:
+            error = _last_line(out, err) or "swe mcp sync refused."
+            if not dry_run:
+                failed = [{"harness": h, "error": error} for h in wanted[i:]]
+            break
+        merged["selected"] = merged["selected"] or report["selected"]
+        merged["targets"] += report["targets"]
+        merged["missing"].update(report.get("missing") or {})
+    return {"report": merged, "error": error, "failed": failed}
 
 
 def _plan_rows(report: dict) -> list[dict]:
@@ -509,24 +526,47 @@ def _plan_rows(report: dict) -> list[dict]:
     return rows
 
 
+def _state_digest(wanted: list[str]) -> dict:
+    """What the plan was made from, as hashes: the hub file, the secrets
+    store and each harness's config. A forced sync writes the hub's
+    definitions over the harnesses' own, so an edit to any of them after
+    the preview is a different plan."""
+    from swe.mcp import cli as mcp_cli
+    from swe.mcp.secrets import load_secrets
+
+    def path_of(harness):
+        try:
+            return mcp_cli.get_tool_config(harness)["path"]
+        except (KeyError, TypeError):
+            return None
+
+    try:
+        secrets_hash = hashlib.sha256(json.dumps(load_secrets(), sort_keys=True).encode("utf-8")).hexdigest()
+    except (OSError, ValueError):
+        secrets_hash = None
+    return {"hub": _digest(mcp_cli.MCP_SOURCE_FILE), "secrets": secrets_hash,
+            "harnesses": {h: _digest(path_of(h)) for h in wanted}}
+
+
 def _fingerprint(change: dict, plan: dict) -> str:
-    material = json.dumps({"change": change, "rows": plan["harnesses"], "error": plan["error"]},
-                          sort_keys=True, default=str)
+    material = json.dumps({"change": change, "rows": plan["harnesses"], "error": plan["error"],
+                           "state": plan.get("state")}, sort_keys=True, default=str)
     return hmac.new(_FINGERPRINT_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _plan(change: dict) -> dict:
     """What the sync after ``change`` would do, from a dry run that assumes
     the change (``_assume_flags``). The write lock is held."""
-    argv, wanted, why = _sync_plan(change)
-    if not argv:
+    flags, wanted, why = _sync_plan(change)
+    if not flags:
         plan = {"sync": False, "note": why, "harnesses": [], "files": [], "error": None}
     else:
-        result = _run_sync([*argv, *_assume_flags(change)], wanted, dry_run=True)
+        result = _run_sync([*flags, *_assume_flags(change)], wanted, dry_run=True)
         rows = _plan_rows(result["report"])
         plan = {"sync": True, "note": None, "harnesses": rows,
                 "files": [r["path"] for r in rows if r["changes"] and r["path"]],
                 "error": result["error"], "missing": result["report"].get("missing") or {}}
+    plan["state"] = _state_digest(wanted)
     plan["change"] = change
     plan["fingerprint"] = _fingerprint(change, plan)
     return plan
@@ -537,7 +577,9 @@ def _preview(ctx, body: dict) -> dict:
     if change["kind"] in ("install", "uninstall"):
         _need_binary()
     with CONFIG_LOCK:
-        return _plan(change)
+        plan = _plan(change)
+    # The state it was made from stays on the hub: only its fingerprint leaves.
+    return {k: v for k, v in plan.items() if k != "state"}
 
 
 def _need_binary() -> None:
@@ -562,6 +604,9 @@ def _apply(ctx, body: dict) -> dict:
         if not hmac.compare_digest(fingerprint.encode("utf-8"), plan["fingerprint"].encode("utf-8")):
             raise PageError(409, "plan_changed",
                             "The configs changed since the preview. Preview again before applying.")
+        # Which harnesses the sync runs on is settled before the change, from
+        # the files as the preview saw them.
+        flags, wanted, why = _sync_plan(change)
         kind = change["kind"]
         if kind == "service":
             code, _, err = _capture_cli(["share" if change["on"] else "unshare", change["id"]])
@@ -575,11 +620,10 @@ def _apply(ctx, body: dict) -> dict:
             code, data, err = _gateway_cli([kind])
             if code or data is None:
                 raise _refuse(f"{kind}_refused", err)
-        argv, wanted, why = _sync_plan(change)
         result = {"report": None, "error": None, "failed": []}
-        if argv:
-            result = _run_sync(argv, wanted, dry_run=False)
-    return {"change": change, "sync": bool(argv), "note": why,
+        if flags:
+            result = _run_sync(flags, wanted, dry_run=False)
+    return {"change": change, "sync": bool(flags), "note": why,
             "harnesses": _plan_rows(result["report"]) if result["report"] else [],
             "error": result["error"], "failed": result["failed"]}
 
