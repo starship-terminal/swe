@@ -771,7 +771,127 @@ class WarpGateCommandsTest(unittest.TestCase):
     # -- a warp-gate that is missing, old or broken -----------------------
 
     COMMANDS = (("services",), ("tools", "pd__notion"), ("set", "pd__notion", "--expose=listed"),
-                ("mode",), ("mode", "single"), ("install",), ("uninstall",))
+                ("mode",), ("mode", "single"), ("install",), ("uninstall",),
+                ("add", "so__hn"), ("update", "pd__notion"))
+
+    # -- add / update -----------------------------------------------------
+
+    def test_add_passes_the_catalogue_id_on_and_names_the_sync(self):
+        code, out, err = self.run_cmd("add", "so__hn", "--json")
+        self.assertEqual(code, 0, out + err)
+        data = json.loads(out)["data"]
+        self.assertEqual(data, {
+            "id": "so__hn", "source": "builtin", "on": True,
+            "keys": [{"name": "MCP_HN_TOKEN", "saved": False}],
+            "dir": "/srv/checkouts/mcp-hn",
+            "sync": "swe mcp sync swe --all --only=so__hn --force"})
+        self.assertEqual(self.calls(), [["add", "so__hn", "--json", self.manifest_arg()]])
+        # warp-gate wrote the entry; swe wrote nothing of its own.
+        self.assertIs(self.hub_data()["mcpServers"]["so__hn"]["shared"], True)
+        # Its progress lines stay off stdout, which holds one document.
+        self.assertIn("cloning", err)
+        code, out, _ = self.run_cmd("add", "so__reddit", "--force", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls()[-1],
+                         ["add", "so__reddit", "--force", "--json", self.manifest_arg()])
+
+    def test_a_failed_add_exits_1_with_the_step_and_the_log_and_no_document(self):
+        before = self.hub.read_text()
+        said = ("add so__hn: the build failed (npm install, exit 1). The hub is as it was. "
+                "Log: ~/.warp-gate/logs/add-so__hn.log\n")
+        self.reply("add", stderr=said, code=1)
+        code, out, err = self.run_cmd("add", "so__hn", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the build failed", err)
+        self.assertIn("~/.warp-gate/logs/add-so__hn.log", err)
+        self.assertEqual(self.hub.read_text(), before)
+        # A document beside a failing status is still a failure.
+        self.reply("add", stdout=json.dumps({"schema": 1, "data": {"id": "so__hn"}}), code=1)
+        code, out, err = self.run_cmd("add", "so__hn", "--json")
+        self.assertEqual((code, out), (1, ""))
+
+    def test_add_takes_one_catalogue_id_and_nothing_of_the_custom_form(self):
+        before = self.hub.read_text()
+        for args in ((), ("a", "b"), ("so__hn", "--off"), ("--name=mine", "--command=node"),
+                     ("so__hn", "--key=K")):
+            code, out, err = self.run_cmd("add", *args, "--json")
+            self.assertEqual((code, out), (1, ""), args)
+            self.assertIn("swe mcp gateway add <catalogue id> [--force] [--json]", err, args)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.hub.read_text(), before)
+
+    def test_update_passes_the_result_on(self):
+        code, out, err = self.run_cmd("update", "pd__notion", "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(out)["data"], {
+            "id": "pd__notion", "dir": "/srv/checkouts/mcp-notion", "ref": "main",
+            "commit": "0a1b2c3d4e5f", "previous": "f5e4d3c2b1a0", "changed": True,
+            "restarted": True, "tools": 3, "error": None})
+        self.assertEqual(self.calls(), [["update", "pd__notion", "--json", self.manifest_arg()]])
+        self.reply("update", stderr="pd__notion: local changes in its checkout\n", code=1)
+        code, out, err = self.run_cmd("update", "pd__notion", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("local changes in its checkout", err)
+        for args in ((), ("a", "b"), ("pd__notion", "--port=1")):
+            code, out, err = self.run_cmd("update", *args, "--json")
+            self.assertEqual((code, out), (1, ""), args)
+            self.assertIn("swe mcp gateway update <id> [--json]", err, args)
+
+    def test_add_and_update_get_the_build_timeout_and_a_live_terminal(self):
+        from swe.mcp import gateway_commands as gc
+
+        seen = []
+        real = subprocess.run
+
+        def run(cmd, **kwargs):
+            seen.append((cmd[1], kwargs["timeout"], "capture_output" in kwargs))
+            return real(cmd, **kwargs)
+
+        with patch.object(gc.subprocess, "run", side_effect=run):
+            self.run_cmd("add", "so__hn", "--json")
+            self.run_cmd("update", "pd__notion", "--json")
+            # Without --json the output is warp-gate's own, as it comes:
+            # a clone and a build take minutes.
+            code, _, _ = self.run_cmd("add", "so__x")
+            self.assertEqual(code, 0)
+            self.reply("update", code=1)
+            code, _, _ = self.run_cmd("update", "pd__notion")
+            self.assertEqual(code, 1)
+        self.assertEqual(seen, [("add", 1800, True), ("update", 1800, True),
+                                ("add", 1800, False), ("update", 1800, False)])
+
+    # -- share --json -----------------------------------------------------
+
+    def test_share_and_unshare_json_name_what_changed_and_the_sync(self):
+        self.set_gateway(enabled=True)
+        code, out, err = self.run_cmd("share", "api", "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(out)["data"], {
+            "action": "share", "changed": ["api"],
+            "sync": "swe mcp sync swe --all --only=api --force"})
+        self.assertIs(self.hub_data()["mcpServers"]["api"]["shared"], True)
+        code, out, _ = self.run_cmd("share", "api", "--json")
+        self.assertEqual(json.loads(out)["data"],
+                         {"action": "share", "changed": [], "sync": None})
+        # With the gateway off no harness file is behind.
+        self.set_gateway(enabled=False)
+        code, out, _ = self.run_cmd("unshare", "api", "--json")
+        self.assertEqual(json.loads(out)["data"],
+                         {"action": "unshare", "changed": ["api"], "sync": None})
+        self.assertNotIn("shared", self.hub_data()["mcpServers"]["api"])
+        # A stateful-looking server is still refused without --force.
+        code, out, err = self.run_cmd("share", "dv__playwright", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("keeps state per session", err)
+        # A refusal prints no document.
+        code, out, err = self.run_cmd("share", "ghost", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not in the hub: ghost", err)
+        code, out, err = self.run_cmd("share", "--json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("swe mcp gateway share <server...> [--json]", err)
+        # share never runs warp-gate.
+        self.assertEqual(self.calls(), [])
 
     def test_each_command_says_so_and_exits_1_when_warp_gate_is_not_on_path(self):
         before = self.hub.read_text()
@@ -1007,10 +1127,22 @@ class GatewayEndToEndTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNone(json.loads(result.stdout)["data"]["binary"])
 
+    def test_add_update_and_share(self):
+        data = self.check_fixture("swe-mcp-gateway-add.json", "add", "so__hn")
+        self.assertEqual((data["id"], data["on"], data["sync"]),
+                         ("so__hn", True, "swe mcp sync swe --all --only=so__hn --force"))
+        self.assertIn("so__hn", json.loads(self.hub.read_text())["mcpServers"])
+        data = self.check_fixture("swe-mcp-gateway-update.json", "update", "so__hn")
+        self.assertEqual((data["changed"], data["restarted"], data["tools"]), (True, True, 3))
+        data = self.check_fixture("swe-mcp-gateway-share.json", "unshare", "pd__notion")
+        self.assertEqual(data, {"action": "unshare", "changed": ["pd__notion"],
+                                "sync": "swe mcp sync swe --all --only=pd__notion --force"})
+
     def test_help_names_every_command(self):
         result = self.run_mcp("gateway", "help")
         self.assertEqual(result.returncode, 0)
         for verb in ("services", "tools <id>", "set <id> --expose=on_demand|listed",
+                     "add <catalogue id>", "update <id>",
                      "mode [per_server|single]", "install", "uninstall"):
             self.assertIn(f"swe mcp gateway {verb}", result.stdout)
 

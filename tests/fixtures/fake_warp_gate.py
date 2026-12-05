@@ -14,7 +14,10 @@ for this file on a throwaway PATH. It never touches launchd or a port.
   ``.txt``; a file named ``tools.json`` is one .gitignore drops);
 - ``mode``, ``set``, ``install`` and ``uninstall`` edit the ``gateway``
   key of the ``--manifest`` file the way warp-gate does: only the key
-  they mean to change.
+  they mean to change;
+- ``add <id>`` writes the hub entry a pulled built-in service gets
+  (its progress on stderr, the result alone on stdout), and ``update
+  <id>`` answers as a checkout that moved to a new commit.
 """
 
 import json
@@ -23,7 +26,8 @@ import pathlib
 import sys
 
 CAPTURED = pathlib.Path(__file__).resolve().parent / "warp_gate"
-KNOWN = ("services", "tools", "set", "mode", "install", "uninstall")
+KNOWN = ("services", "tools", "set", "mode", "install", "uninstall", "add", "update")
+CHECKOUTS = "/srv/checkouts"
 
 
 def main(argv: list[str]) -> int:
@@ -77,6 +81,34 @@ def main(argv: list[str]) -> int:
         edit_gateway(lambda g: g.setdefault("services", {}).setdefault(plain[0], {})
                      .__setitem__("expose", expose))
         print(f"{plain[0]}: {expose}")
+        return 0
+    if sub == "add":
+        name = plain[0]
+        folder = f"{CHECKOUTS}/mcp-{name.split('__')[-1]}"
+        key = f"MCP_{name.split('__')[-1].upper()}_TOKEN"
+        data = json.loads(manifest.read_text())
+        data.setdefault("mcpServers", {})[name] = {
+            "command": "uv", "args": ["--directory", folder, "run", "serve"],
+            "env": {key: "${" + key + "}"}, "shared": True}
+        manifest.write_text(json.dumps(data, indent=2) + "\n")
+        sys.stderr.write(f"cloning starship-terminal/mcp-{name.split('__')[-1]}\nbuilding\n")
+        result = {"id": name, "source": "builtin", "on": True,
+                  "keys": [{"name": key, "saved": False}], "dir": folder}
+        if as_json:
+            print(json.dumps({"schema": 1, "data": result}, indent=2))
+        else:
+            print(f"added {name}: on\n  needs {key}: warp-gate secret set {key}")
+        return 0
+    if sub == "update":
+        name = plain[0]
+        result = {"id": name, "dir": f"{CHECKOUTS}/mcp-{name.split('__')[-1]}", "ref": "main",
+                  "commit": "0a1b2c3d4e5f", "previous": "f5e4d3c2b1a0", "changed": True,
+                  "restarted": True, "tools": 3, "error": None}
+        sys.stderr.write("fetching\nbuilding\n")
+        if as_json:
+            print(json.dumps({"schema": 1, "data": result}, indent=2))
+        else:
+            print(f"updated {name}: f5e4d3c2b1a0 -> 0a1b2c3d4e5f, restarted, 3 tools")
         return 0
     if sub == "install":
         gateway = edit_gateway(lambda g: g.update(enabled=True, port=g.get("port", 8478)))

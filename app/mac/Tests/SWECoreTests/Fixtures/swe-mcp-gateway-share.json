@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "data": {
+    "action": "unshare",
+    "changed": [
+      "pd__notion"
+    ],
+    "sync": "swe mcp sync swe --all --only=pd__notion --force"
+  }
+}

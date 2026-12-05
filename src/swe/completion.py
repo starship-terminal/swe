@@ -526,6 +526,14 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
     ],
     "mcp gateway share": [
         ("--force", "Share a server that looks stateful anyway"),
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway unshare": [
+        ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway add": [
+        ("--force", "Add a service that looks stateful anyway"),
+        ("--json", "Machine-readable output"),
     ],
     "mcp gateway services": [
         ("--json", "Machine-readable output"),
@@ -725,6 +733,9 @@ _NESTED_FLAGS: dict[str, dict[str, str]] = {
         "info": "mcp info", "tools": "mcp tools",
         "gateway": "mcp gateway status", "gateway status": "mcp gateway status",
         "gateway share": "mcp gateway share",
+        "gateway unshare": "mcp gateway unshare",
+        "gateway add": "mcp gateway add",
+        "gateway update": "mcp gateway install",
         "gateway services": "mcp gateway services",
         "gateway tools": "mcp gateway tools",
         "gateway set": "mcp gateway set",
@@ -895,6 +906,8 @@ _NESTED_SUBCOMMANDS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("services", "Every service behind warp-gate, and the connected harnesses"),
         ("tools", "One service's tools"),
         ("set", "Reach a service on demand, or list its tools everywhere"),
+        ("add", "Add a built-in service: pull its code, build it, turn it on"),
+        ("update", "Pull a built-in service's code again, rebuild, restart it"),
         ("mode", "Print or set what sync writes: per_server or single"),
         ("install", "Run warp-gate under launchd and turn the gateway on"),
         ("uninstall", "Stop warp-gate and turn the gateway off"),
@@ -1222,7 +1235,7 @@ def get_completions(words: list[str]) -> list[tuple[str, str]]:
         if rest[1] == "mode":
             from swe.mcp.gateway import MODES
             return _filter_by_prefix([(m, "what sync writes") for m in MODES], partial)
-        if rest[1] in ("tools", "set"):
+        if rest[1] in ("tools", "set", "update"):
             return _mcp_all_server_completions(partial)
     # `swe mcp gateway connect|disconnect <harness...>` — every positional
     # is a harness; ones already typed are not offered again.

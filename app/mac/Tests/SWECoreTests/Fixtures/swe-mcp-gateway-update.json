@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "data": {
+    "id": "so__hn",
+    "dir": "/srv/checkouts/mcp-hn",
+    "ref": "main",
+    "commit": "0a1b2c3d4e5f",
+    "previous": "f5e4d3c2b1a0",
+    "changed": true,
+    "restarted": true,
+    "tools": 3,
+    "error": null
+  }
+}
