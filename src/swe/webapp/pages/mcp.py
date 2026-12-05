@@ -37,6 +37,10 @@ server refers to.
 <name> --from=<places>`` (``remove_places`` + ``remove_server``) for the
 places the confirm named, each of which must still hold the server.
 
+``GET /v1/app/mcp?view=gateway`` is the Warp-Gate view's data and the
+``gateway_*`` POSTs its writes (``_mcp_gate``): swe's own ``swe mcp gateway``
+functions in process, never a second copy of their logic.
+
 ``POST /v1/app/mcp/add`` is the page's Add server, the Mac app's
 ``McpAddServerSheet``: ``swe mcp add`` in process (``add_plan`` +
 ``add_server``). A variable marked secret is stored with ``set_secret``
@@ -60,8 +64,12 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from swe.mcp import gateway_commands
 from swe.mcp.secrets import _SECRET_FLAG_RE
-from swe.webapp.pages import CONFIG_LOCK, PageError, tilde
+from swe.webapp.pages import CONFIG_LOCK, PageError, _mcp_gate, tilde
+
+# The name swe keeps for the gateway's one entry in every harness config.
+_GATE_NAME = "warp-gate"
 
 # A health probe HEADs each URL with its own five-second timeout; the whole
 # check gets this long before a server still being probed reads "unknown".
@@ -73,6 +81,8 @@ GIT_TIMEOUT_S = 5.0
 
 
 def get(ctx, args: dict) -> dict:
+    if str(args.get("view", "")) == "gateway":
+        return _mcp_gate.gate_payload(ctx)
     health = str(args.get("health", "")) in {"1", "true"}
     harnesses: list[str] = []
     pairs: list[tuple[dict, object]] = []
@@ -89,15 +99,40 @@ def get(ctx, args: dict) -> dict:
                           home=ctx.home)
     servers = [page_row(row) for row, _ in pairs]
     _add_secrets(servers)
+    gateway = _add_gateway(servers)
     return {
         "harnesses": harnesses,
         "servers": servers,
+        "gateway": gateway,
         "caps": _caps(harnesses),
         "health": bool(health and pairs),
         "error": error,
         "folders": folders,
         "machine": (ctx.machine or {}).get("name"),
     }
+
+
+def _add_gateway(servers: list[dict]) -> dict:
+    """``via_gate`` on each shared server's row: the harnesses that reach it
+    through the one ``warp-gate`` entry (``gateway.mode: single``), which
+    hold no copy of it and are never missing it. And ``gateway``: the
+    settings the Per harness view words its notes from. A ``warp-gate``
+    row no hub server owns is the entry itself (``entry``), whose switch is
+    Connect on the Warp-Gate view."""
+    from swe.mcp import cli as mcp_cli
+    from swe.mcp import gateway as gw
+    from swe.mcp import gateway_commands as gc
+
+    try:
+        settings = gc.current_settings()
+        hub = mcp_cli.get_hub_servers()
+        reach = _mcp_gate.single_reach(settings, hub=hub)
+    except (OSError, ValueError):
+        settings, hub, reach = {"enabled": False, "port": gw.DEFAULT_PORT, "mode": gw.DEFAULT_MODE}, {}, set()
+    for row in servers:
+        row["via_gate"] = _mcp_gate.via_gate(row["name"], hub, settings, reach)
+        row["gate_entry"] = row["name"] == gw.GATE_NAME and not row.get("in_hub")
+    return {"enabled": settings["enabled"], "mode": settings["mode"], "connected": sorted(reach)}
 
 
 def _caps(harnesses: list[str]) -> dict:
@@ -168,7 +203,7 @@ def probe_all(pairs: list[tuple[dict, object]],
 # McpModel.sync/targets/sources): one server, copied from one source to the
 # harnesses picked, through the same ``_sync`` that ``swe mcp sync`` runs.
 
-ACTIONS = ("preview", "sync", "remove", "secret_set", "secret_value", "add")
+ACTIONS = ("preview", "sync", "remove", "secret_set", "secret_value", "add", *_mcp_gate.ACTIONS)
 # The hub's name as a sync source or remove place. Pages from before the
 # rename send "quiver"; every request names it through hub_place, so the
 # rest of this module only ever sees "swe".
@@ -197,6 +232,8 @@ _FINGERPRINT_KEY = secrets.token_bytes(32)
 def post(ctx, action: str, body: dict) -> dict:
     if action not in ACTIONS:
         raise PageError(404, "unknown_action", f"unknown MCP action: {action}")
+    if action in _mcp_gate.ACTIONS:
+        return _mcp_gate.post(ctx, action, body)
     if action == "remove":
         return _remove(ctx, body)
     if action == "add":
@@ -574,12 +611,17 @@ def source_is_remote(row: dict, source: str) -> bool:
     return row.get("transport") in ("http", "sse")
 
 
-def sync_targets(row: dict, source: str, harnesses: list[str]) -> tuple[list[str], list[str]]:
+def sync_targets(row: dict, source: str, harnesses: list[str],
+                 via_gate: tuple | list = ()) -> tuple[list[str], list[str]]:
     """McpModel.targets: ``(missing, differing)``. Missing lacks the server;
     differing has its own definition, which a sync would replace. The hub
-    is no column, so from it every harness with the server differs."""
+    is no column, so from it every harness with the server differs.
+    ``via_gate`` are the harnesses that reach a shared server through the
+    one ``warp-gate`` entry: its own definition is never offered there, as
+    a copy beside the entry would show its tools twice."""
     from swe.mcp.cli import takes_remote
 
+    harnesses = [h for h in harnesses if h not in via_gate]
     if source_is_remote(row, source):
         # A config that launches local servers only can't take a URL one.
         harnesses = [h for h in harnesses if takes_remote(h)]
@@ -621,9 +663,16 @@ def _plan(request: dict) -> dict:
         raise PageError(422, "comma_name",
                         "swe can't sync a server whose name has a comma on its own. "
                         "Use swe mcp sync on the hub.")
+    if name == _GATE_NAME and not row.get("in_hub"):
+        raise PageError(422, "reserved_name",
+                        f"{name} is the gateway's own entry, not a server. "
+                        "Turn it on or off per harness with Connect on the Warp-Gate view.")
     if source not in sources(row):
         raise PageError(422, "bad_source", f"{name} can't be copied from {source}.")
-    missing, differing = sync_targets(row, source, harnesses)
+    hub = mcp_cli.get_hub_servers()
+    settings = gateway_commands.current_settings()
+    through = _mcp_gate.via_gate(name, hub, settings, _mcp_gate.single_reach(settings, hub=hub))
+    missing, differing = sync_targets(row, source, harnesses, through)
     remote = source_is_remote(row, source)
     plan_targets = []
     for target in request["targets"]:
@@ -633,6 +682,10 @@ def _plan(request: dict) -> dict:
             raise PageError(422, "local_only",
                             f"{mcp_cli.get_tool_config(target).get('label', target)} {mcp_cli.LOCAL_ONLY_NOTE}.")
         replacing = target in request["replace"]
+        if target in through:
+            raise PageError(422, "via_gateway",
+                            f"{mcp_cli.get_tool_config(target).get('label', target)} reaches {name} "
+                            "through the warp-gate entry, so its own copy is not written beside it.")
         if target in missing and not replacing:
             action = "add"
         elif target in differing and replacing:
@@ -682,6 +735,7 @@ def _plan(request: dict) -> dict:
     }, sort_keys=True, default=str)
     fingerprint = hmac.new(_FINGERPRINT_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
     return {"server": name, "source": source, "row": row, "entries": entries,
+            "via_gate": through,
             "source_described": _describe(shown_src, source, store),
             "store": store, "fingerprint": fingerprint}
 
@@ -743,6 +797,10 @@ def _write(plan: dict) -> tuple[dict, str | None]:
     entries = sorted(plan["entries"], key=lambda e: e["action"] != "add")
     for entry in entries:
         target = entry["harness"]
+        if target in plan.get("via_gate", ()):
+            # Never a copy of a shared server beside the warp-gate entry.
+            return report, (f"{target} reaches {name} through the warp-gate entry, "
+                            "so its own copy was not written. Preview again.")
         try:
             servers = mcp_cli.get_tool_servers(target)
             if servers.get(name) != entry["before"]:

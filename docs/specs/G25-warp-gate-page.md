@@ -257,7 +257,9 @@ As built in G27 (2026-12-05). The rules above left these open:
   `single` mode it shows a connected harness as missing a shared server
   and can write that server's own definition beside the entry. The next
   hub sync takes an unchanged copy out again. G30 should hide those
-  targets.
+  targets. Done in G30: `_plan` leaves the connected harnesses out of a
+  shared server's targets and refuses one named (422 `via_gateway`), and
+  `_write` stops before writing a copy beside the entry.
 - **Sync report fields.** Each target row gains `gateway_entry`,
   `gateway_services` and `gateway_removed`; `via_gateway` keeps its
   meaning. See [docs/json-contracts.md](../json-contracts.md).
