@@ -414,11 +414,15 @@
 
 - id: G30
   title: "Web app: Warp-Gate view"
-  status: todo
+  status: done
   depends_on: [G26, G27]
   owns:
     - "src/swe/webapp/static/pages/mcp.js"
     - "src/swe/webapp/static/pages/mcp.css"
+    - "src/swe/webapp/static/pages/mcp-gate.js"
+    - "src/swe/webapp/static/pages/mcp-gate.css"
+    - "src/swe/webapp/pages/mcp.py"
+    - "src/swe/webapp/pages/_mcp_gate.py"
     - "src/swe/webapp/api.py"
     - "docs/web-app/mcp.md"
   questions: []
