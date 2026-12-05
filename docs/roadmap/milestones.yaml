@@ -382,12 +382,15 @@
 
 - id: G28
   title: "Mac app: Warp-Gate view and connect sheet"
-  status: todo
-  depends_on: [G26, G27]
+  status: done
+  depends_on: [G26, G27, G32]
   owns:
     - "app/mac/Sources/SWECore/Mcp/WarpGate.swift"
     - "app/mac/Sources/SWEApp/Pages/McpWarpGateView.swift"
     - "app/mac/Sources/SWEApp/Pages/McpServersPage.swift"
+    - "app/mac/Sources/SWEApp/Components/CatalogueRow.swift"
+    - "app/mac/Tests/SWECoreTests/WarpGateTests.swift"
+    - "app/mac/Tests/SWEAppUITests/WarpGateViewLayoutTests.swift"
   questions: []
   verify:
     - "swift test"
