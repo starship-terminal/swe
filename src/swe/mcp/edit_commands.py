@@ -292,6 +292,9 @@ def cmd_rename(args):
         print("A name is letters, digits, . _ @ - and can't start with _ . @ -.",
               file=refusal)
         return 1
+    if new == gateway_defaults.GATE_NAME:
+        print(cli.RESERVED_GATE_NAME, file=refusal)
+        return 1
     if old == new:
         print(f"{old} already has that name.", file=refusal)
         return 1

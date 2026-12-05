@@ -504,6 +504,113 @@ def _install(args: list[str], verb: str) -> int:
     return 0
 
 
+# -- connect / disconnect -------------------------------------------------
+
+
+def _connect(args: list[str], connect: bool) -> int:
+    """Turn the one ``warp-gate`` entry on or off for the named harnesses.
+
+    The switch is the per-harness off list, under the name ``warp-gate``.
+    While the gateway is on and its mode is ``single`` each harness is then
+    synced, the entry and the shared servers only: a connected harness
+    gets the entry and loses its own entries for the servers behind it; a
+    disconnected one loses the entry and gets its own copy of each. In any
+    other mode no file holds the entry, so only the list changes.
+    """
+    import io
+    from contextlib import redirect_stdout
+
+    from swe.console import strip_ansi
+    from swe.mcp import cli as mcp_cli
+
+    args, json_view = take_json_flag(list(args))
+    verb = "connect" if connect else "disconnect"
+    names = [a for a in args if not a.startswith("-")]
+    if not names or len(names) != len(args):
+        return _usage(f"swe mcp gateway {verb} <harness...> [--json]", json_view)
+    registry = mcp_cli.load_registry()
+    harnesses: list[str] = []
+    for name in names:
+        harness = mcp_cli.resolve_tool_arg(registry, name)
+        if not harness or mcp_cli._unsafe_registry_name(harness):
+            return _refuse(f"Unknown harness: {name}", json_view)
+        if mcp_cli.is_hub(harness):
+            return _refuse(f"{mcp_cli.HUB_LABEL} is the hub, not a harness to {verb}", json_view)
+        if not mcp_cli.takes_remote(harness):
+            label = mcp_cli.get_tool_config(harness).get("label", harness)
+            return _refuse(f"{harness} cannot hold the {gw.GATE_NAME} entry: {label} takes "
+                           f"{LOCAL_ONLY}", json_view)
+        if harness not in harnesses:
+            harnesses.append(harness)
+
+    settings = current_settings()
+    live = settings["enabled"] and settings["mode"] == "single"
+    was_off = mcp_cli.disabled_map()
+    shared = [name for name, server in sorted(mcp_cli.get_hub_servers().items())
+              if gw.runs_on_gateway(server, settings)]
+    # fnmatch reads [, * and ? in a name as a pattern.
+    only = ",".join(n.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+                    for n in [gw.GATE_NAME, *shared])
+    synced: list[str] = []
+    failed: list[dict] = []
+    targets: list[dict] = []
+    out = error_stream(json_view)
+    for harness in harnesses:
+        if connect:
+            mcp_cli._mark_enabled(harness, gw.GATE_NAME)
+        else:
+            mcp_cli._mark_disabled(harness, gw.GATE_NAME, None)
+        if not live:
+            continue
+        report = {"source": None, "dry_run": False, "selected": [], "targets": [], "missing": {}}
+        said = io.StringIO()
+        try:
+            with redirect_stdout(said):
+                code = mcp_cli._sync([mcp_cli.HUB_LABEL, harness, f"--only={only}", "--force",
+                                      "--no-interactive", "--no-adopt"], report, skip_missing=True)
+            error = strip_ansi(said.getvalue()).strip() if code else None
+        except (CorruptConfigurationError, OSError) as exc:
+            error = str(exc)
+        if error is None:
+            out.write(said.getvalue())
+            targets += [{**row, "missing": report.get("missing") or {}}
+                        for row in report["targets"]]
+            if connect and any(row.get("gateway_entry") == "conflict"
+                               for row in report["targets"]):
+                # Synced, and still not connected: the harness holds its
+                # own server under the name, which sync leaves alone.
+                error = (f"it has its own server named {gw.GATE_NAME}, which stays: "
+                         "rename or remove it there, then connect again")
+                failed.append({"harness": harness, "error": error})
+                print(c("red", f"{harness}: not connected: {error}"), file=sys.stderr)
+            else:
+                synced.append(harness)
+            continue
+        # Nothing was written for this harness: put its switch back, so the
+        # list never says something its file does not.
+        if gw.GATE_NAME in was_off.get(harness, []):
+            mcp_cli._mark_disabled(harness, gw.GATE_NAME, None)
+        else:
+            mcp_cli._mark_enabled(harness, gw.GATE_NAME)
+        failed.append({"harness": harness, "error": error})
+        print(c("red", f"{harness}: not synced, so left as it was: {error}"), file=sys.stderr)
+
+    rows = [row for row in connection_rows() if row["harness"] in harnesses]
+    if json_view:
+        emit({"action": verb, "enabled": settings["enabled"], "mode": settings["mode"],
+              "harnesses": rows, "synced": synced, "failed": failed, "targets": targets})
+    elif not live:
+        state = "connect" if connect else "stay out"
+        why = ("the gateway is off" if not settings["enabled"]
+               else "the mode is per_server, which has no single entry")
+        print(f"{', '.join(harnesses)}: will {state} once the gateway is on in single mode")
+        print(c("dim", f"  no file changed: {why}"))
+    else:
+        for harness in synced:
+            print(f"{c('green', '✓')} {harness} {'connected' if connect else 'disconnected'}")
+    return 1 if failed else 0
+
+
 def cmd_gateway(args: list[str]) -> int:
     from swe.mcp.cli import MCP_HELP
 
@@ -522,6 +629,8 @@ def cmd_gateway(args: list[str]) -> int:
         "mode": _mode,
         "install": lambda a: _install(a, "install"),
         "uninstall": lambda a: _install(a, "uninstall"),
+        "connect": lambda a: _connect(a, True),
+        "disconnect": lambda a: _connect(a, False),
     }
     if sub not in handlers:
         print(f"Unknown gateway command: {sub}")

@@ -147,6 +147,51 @@ When warp-gate's access token is on, sync also writes the
 per-server gateway entry. That part is built with warp-gate's G10, not in
 G27.
 
+As built in G27 (2026-12-05). The rules above left these open:
+
+- **A disconnected harness runs its own copies.** A harness on the off
+  list gets no `warp-gate` entry and, for each shared server, the
+  server's own definition, as a harness that takes local servers only
+  does. The other reading, no shared server at all, would take servers
+  away from a harness without saying so.
+- **What sync removes without `--force`.** Only what swe wrote: a
+  `/mcp/<name>` URL for a server the harness now reaches through the
+  entry, and the entry itself once it should not be there. A harness's
+  own definition of a shared server (its command, say) is a conflict
+  like any other: kept and counted as skipped, or removed with
+  `--force`.
+- **A conflict falls back to one entry per server.** A harness that
+  holds its own server named `warp-gate` keeps it, is reported, and has
+  its shared servers written as `/mcp/<name>` URLs, so it still reaches
+  them. A hub server by that name stops the entry for the whole run and
+  syncs as the server it is; the run says to rename it. A hub server by
+  that name with the gateway's own definition is taken as the entry.
+- **The name is selectable.** `--only` and `--except` match `warp-gate`
+  like a server name. A run that leaves it out leaves the entry as it
+  is, and writes no `/mcp/<name>` URL beside an entry already in place.
+  A run that settles the entry clears every per-server gateway URL in
+  that harness, selected or not, because either one beside the entry
+  shows a server's tools twice.
+- **A key with no value no longer stops a `single` sync** for a server
+  every target reaches through the entry: no harness is handed its
+  definition. It still stops a run that has to hand the definition to a
+  harness (a local-only or disconnected one), and `per_server` mode is
+  unchanged.
+- **The per-harness switch of a shared server says nothing in `single`
+  mode.** Every connected harness reaches every service (Q1). The
+  Per harness view should say so for a shared server.
+- **`connect` and `disconnect` sync one harness at a time**, the entry
+  and the shared servers only, with `--force`, and adopt nothing. A
+  harness whose file cannot be written gets its switch put back. A
+  disconnect leaves out a copy whose key has no value and names it.
+  They refuse a harness that takes local servers only.
+- **The name is reserved everywhere.** `swe mcp add`, `rename`, `enable`
+  and `disable` refuse `warp-gate`; adoption and `discover` never pull
+  the entry into the hub.
+- **Sync report fields.** Each target row gains `gateway_entry`,
+  `gateway_services` and `gateway_removed`; `via_gateway` keeps its
+  meaning. See [docs/json-contracts.md](../json-contracts.md).
+
 ## The page
 
 The Mac app builds it first (G28, G29). The web app follows (G30) with

@@ -727,6 +727,8 @@ _NESTED_FLAGS: dict[str, dict[str, str]] = {
         "gateway mode": "mcp gateway mode",
         "gateway install": "mcp gateway install",
         "gateway uninstall": "mcp gateway install",
+        "gateway connect": "mcp gateway install",
+        "gateway disconnect": "mcp gateway install",
     },
     "gh": {
         "pr": "gh", "prs": "gh", "pulls": "gh",
@@ -892,6 +894,8 @@ _NESTED_SUBCOMMANDS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("mode", "Print or set what sync writes: per_server or single"),
         ("install", "Run warp-gate under launchd and turn the gateway on"),
         ("uninstall", "Stop warp-gate and turn the gateway off"),
+        ("connect", "Give harnesses the one warp-gate entry, and sync them"),
+        ("disconnect", "Take the warp-gate entry away from harnesses, and sync them"),
     ],
     ("plugins", "marketplace"): [
         ("add", "Register a plugin marketplace"),
@@ -1216,6 +1220,11 @@ def get_completions(words: list[str]) -> list[tuple[str, str]]:
             return _filter_by_prefix([(m, "what sync writes") for m in MODES], partial)
         if rest[1] in ("tools", "set"):
             return _mcp_all_server_completions(partial)
+    # `swe mcp gateway connect|disconnect <harness...>` — every positional
+    # is a harness; ones already typed are not offered again.
+    if (cmd == "mcp" and len(rest) >= 2 and rest[0] == "gateway"
+            and rest[1] in ("connect", "disconnect")):
+        return _tool_completions(partial, exclude=set(rest[2:]))
 
     # `swe providers info <name>` — provider names from the registry.
     ptargets = _NESTED_PROVIDER_TARGETS.get(cmd)

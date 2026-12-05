@@ -194,6 +194,10 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
 
     findings: list[McpFinding] = []
     for name, meta in sorted(by_name.items()):
+        if name == gateway.GATE_NAME and name not in source:
+            # The gateway's one entry, which sync writes from the gateway
+            # settings: never a server to pull into the hub.
+            continue
         tools = tuple(sorted(meta["tools"]))
         if name not in source:
             status = "new"
