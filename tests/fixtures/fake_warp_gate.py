@@ -10,7 +10,8 @@ for this file on a throwaway PATH. It never touches launchd or a port.
   ``{"stdout": ..., "stderr": ..., "code": ...}`` and wins over everything
   below, so a test can make any command fail or print anything;
 - ``services`` and ``tools`` print the real warp-gate output captured
-  under ``tests/fixtures/warp_gate/``;
+  under ``tests/fixtures/warp_gate/`` (``<command>-output.json`` and
+  ``.txt``; a file named ``tools.json`` is one .gitignore drops);
 - ``mode``, ``set``, ``install`` and ``uninstall`` edit the ``gateway``
   key of the ``--manifest`` file the way warp-gate does: only the key
   they mean to change.
@@ -59,7 +60,8 @@ def main(argv: list[str]) -> int:
         if sub == "tools" and plain[0] == "ghost":
             sys.stderr.write("not in the manifest: ghost\n")
             return 1
-        sys.stdout.write((CAPTURED / f"{sub}.{'json' if as_json else 'txt'}").read_text())
+        sys.stdout.write(
+            (CAPTURED / f"{sub}-output.{'json' if as_json else 'txt'}").read_text())
         return 0
     if sub == "mode":
         stored = json.loads(manifest.read_text()).get("gateway") or {}

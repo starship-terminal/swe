@@ -535,7 +535,7 @@ class WarpGateCommandsTest(unittest.TestCase):
         document = json.loads(out)
         self.assertEqual(document["schema"], 1)
         got = document["data"]
-        captured = json.loads((CAPTURED / "services.json").read_text())["data"]
+        captured = json.loads((CAPTURED / "services-output.json").read_text())["data"]
         self.assertEqual({k: v for k, v in got.items() if k != "connected"}, captured)
         self.assertEqual(got["connected"], [
             {"harness": "claude", "connected": True, "supported": True,
@@ -572,8 +572,8 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.hub.write_text(json.dumps(data))
         code, out, _ = self.run_cmd("services")
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith((CAPTURED / "services.txt").read_text()))
-        tail = out[len((CAPTURED / "services.txt").read_text()):]
+        self.assertTrue(out.startswith((CAPTURED / "services-output.txt").read_text()))
+        tail = out[len((CAPTURED / "services-output.txt").read_text()):]
         self.assertIn("Harnesses", tail)
         self.assertRegex(tail, r"claude +\S*connected")
         self.assertRegex(tail, r"claude-desktop +\S*cannot connect: local servers only")
@@ -592,11 +592,11 @@ class WarpGateCommandsTest(unittest.TestCase):
     def test_tools_json_is_warp_gates_data(self):
         code, out, err = self.run_cmd("tools", "pd__notion", "--json")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(json.loads(out), json.loads((CAPTURED / "tools.json").read_text()))
+        self.assertEqual(json.loads(out), json.loads((CAPTURED / "tools-output.json").read_text()))
         code, out, _ = self.run_cmd("tools", "--refresh", "pd__notion", "--schemas", "--json")
         self.assertEqual(code, 0)
         code, out, _ = self.run_cmd("tools", "pd__notion")
-        self.assertEqual((code, out), (0, (CAPTURED / "tools.txt").read_text()))
+        self.assertEqual((code, out), (0, (CAPTURED / "tools-output.txt").read_text()))
         self.assertEqual(self.calls(), [
             ["tools", "pd__notion", "--json", self.manifest_arg()],
             ["tools", "pd__notion", "--json", "--refresh", "--schemas", self.manifest_arg()],
@@ -935,7 +935,7 @@ class GatewayEndToEndTest(unittest.TestCase):
 
     def test_services(self):
         data = self.check_fixture("swe-mcp-gateway-services.json", "services")
-        captured = json.loads((CAPTURED / "services.json").read_text())["data"]
+        captured = json.loads((CAPTURED / "services-output.json").read_text())["data"]
         self.assertEqual({k: v for k, v in data.items() if k != "connected"}, captured)
         self.assertEqual({row["harness"]: (row["connected"], row["supported"], row["off"])
                           for row in data["connected"]},
