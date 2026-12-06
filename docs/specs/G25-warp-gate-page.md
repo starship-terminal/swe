@@ -293,11 +293,11 @@ What each control runs:
 
 | Control | Preview | On confirm |
 |---|---|---|
-| Strip switch on / off | `swe mcp sync swe --all --force --dry-run --assume-gateway=on\|off` | `gateway install\|uninstall`, then the sync its `sync` field names |
+| Strip switch on / off | `swe mcp sync swe --all --gateway-only --dry-run --assume-gateway=on\|off`, which also reports the full sync's catch-up apart | `gateway install\|uninstall`, then `--gateway-only` for real, or the full `--force` sync when the catch-up box is ticked |
 | Use one entry per harness (or per service) | `swe mcp sync swe --all --gateway-only --dry-run --assume-mode=single` (or `per_server`), which also reports the full sync's catch-up apart | `gateway mode single\|per_server`, then `--gateway-only` for real, or the full `--force` sync when the catch-up box is ticked (see "Turning one entry per harness on or off") |
-| A service's On switch, gateway on, either mode | `swe mcp sync swe --all --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
+| A service's On switch, gateway on, either mode | `swe mcp sync swe --all --gateway-only --only=NAME --dry-run --assume-shared=NAME` (or `--assume-unshared`), with the catch-up apart | `gateway share\|unshare NAME`, then the same sync for real, or `--only=NAME --force` when the box is ticked |
 | A service's On switch, gateway off | none: the hub flag alone | `gateway share\|unshare NAME` |
-| Finish the sync (after a sync that stopped part way) | the same sync with no `--assume-*` flag: `--only=NAME` for a service, the full one otherwise | the sync for real |
+| Finish the sync (after a sync that stopped part way) | the same sync with no `--assume-*` flag: `--only=NAME` for a service, every server otherwise; `--gateway-only` unless the box was ticked, and the full sync for a service just added | the sync for real |
 
 ## The access token (G33)
 
@@ -413,8 +413,10 @@ the harness files in line, because those two commands only change the hub
 flag and print a hint:
 
 - With the gateway on, in either mode, the switch previews and then runs
-  `swe mcp sync swe --all --only=NAME --force`, with `--assume-shared=NAME`
-  or `--assume-unshared=NAME` in the preview. In `per_server` mode every
+  `swe mcp sync swe --all --gateway-only --only=NAME`, with
+  `--assume-shared=NAME` or `--assume-unshared=NAME` in the preview, and
+  offers the full `--only=NAME --force` sync as the catch-up box (see
+  "The strip's switch and a service's On switch"). In `per_server` mode every
   harness swaps between its gateway URL and its own command; without it a
   service turned off would leave harnesses pointing at a URL warp-gate no
   longer serves. In `single` mode warp-gate stops serving a service that is
@@ -500,9 +502,32 @@ What changes animates (the count in the title, rows, the section, the
 checkbox's detail), within reduced motion. No all caps; the design
 tokens and components of the change sheet.
 
-The strip's switch (install and uninstall) and a service's On switch
-keep the full or narrowed sync they ran before; giving them the same
-split is a follow-up.
+### The strip's switch and a service's On switch
+
+Approved by Kai from a mockup on 2026-12-06: the same split. Each
+previews and runs the gateway-only sync (`--gateway-only`, with
+`--only=NAME` for a service) and offers the rest under "Also out of
+sync (not changed unless ticked)", the one unticked box with the mode
+dialog's words ("Add 1 hub server missing from 3 harnesses" and the
+names under it for a single service too). The sheet keeps its title,
+rows and buttons; its lead ends "Nothing else in their configs
+changes." With the box ticked confirm runs the full sync, narrowed the
+same way, in one apply.
+
+A run narrowed with `--only` keeps the `warp-gate` entry (G27), and
+settles the named server's road in each harness that keeps it: where
+the entry no longer reaches the server (turned off in `single` mode,
+or the gateway off), the harness gets the server's own definition. A
+run that is not narrowed cannot tell a server the entry reached until
+now from one the harness was never given, and leaves both to the full
+sync. `tests/test_mcp_gateway_scoped.py` (`ScopedMatrixTest`) holds
+both runs, over 2,304 combinations of what a harness holds, the hub,
+the change and a missing key, to six rules: the preview is the dry run
+after the change, catch-up included; nothing but the gateway's entries
+changes; no `${NAME}` with no value is written; a narrowed run keeps
+the entry and never leaves the server out of reach; swe writes no
+second road; and the full sync afterwards changes exactly the
+catch-up.
 
 ### Add custom service sheet
 

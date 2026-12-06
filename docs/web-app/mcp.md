@@ -349,7 +349,12 @@ shown even when warp-gate is not installed.
   when `gateway_apply` gets `catch_up: true` (refused with 409
   `catch_up_failed` when the catch-up's own dry run would stop). A mode
   change that does not finish owes `{kind: "sync", scope: "gateway"}`, its
-  own scoped sync. The words come from `gateModeRow`, `gateModeTitle`,
+  own scoped sync. The strip's switch and a service's switch keep their
+  own sheet (title, "These N files change", buttons), with rows from the
+  same gateway-only preview (`--only=NAME` for a service), a lead ending
+  "Nothing else in their configs changes." and the same box under the
+  rows (`gateCatchUpHtml`); a ticked box runs the full sync narrowed the
+  same way. The words come from `gateModeRow`, `gateModeTitle`,
   `gateModeLead` and `gateCatchUp` in `mcp-gate.js`, the same as the Mac's
   `WarpGateModePlan` ([G25](../specs/G25-warp-gate-page.md#turning-one-entry-per-harness-on-or-off)).
 - The **Add custom service** sheet: Display name, Runs as (Command; URL is
@@ -467,13 +472,14 @@ above after the write.
   each harness's config, so an edit to any of them after the preview is a
   new plan (409 `plan_changed`) and a forced sync never overwrites it
   unseen. A preview is swe's own
-  `_sync --dry-run` (with `--force --no-interactive --no-adopt`) given the
+  `_sync --dry-run` (with `--gateway-only --no-interactive`, and the full
+  sync's catch-up reported apart as `catch_up`) given the
   change as `--assume-gateway=on|off`, `--assume-mode=…`,
   `--assume-shared=NAME` or `--assume-unshared=NAME` (G32), so it names
   the files the sync that follows will write and nothing, the hub
   included, is written. The sync runs on one harness at a time. `kind:
-  service` with the gateway on previews and runs `--only=NAME --force`
-  on every harness, in either mode: in `per_server` mode each harness is
+  service` with the gateway on previews and runs `--gateway-only
+  --only=NAME` on every harness, in either mode: in `per_server` mode each harness is
   swapped between its own entry and its gateway URL; in `single` mode
   turning a service off gives each connected harness its own copy (the
   one entry no longer reaches it) and turning it on takes out the copies
@@ -483,21 +489,24 @@ above after the write.
   of its hub entry has no saved value (the copy could not be written): the
   note reads "Off. Not added to your harnesses until you save A, B.", only
   the hub flag changes and no sync is owed; turning it on keeps the
-  preview, which names the key. A `mode` change
+  preview, which hands no harness a copy, so the key does not stop it. A `mode` change
   with the gateway off answers the same (`swe mcp gateway mode` names no sync
   then): the mode is saved alone and the note says files change when
   Warp-Gate is turned on. `kind: sync` is the sync a failed change still
   owes, from the hub as it is and with no warp-gate command and no
-  `--assume-*` (`id` names a service: its `--only=NAME` sync, otherwise the
-  full one); the strip offers it as **Finish the sync** after a sync that
+  `--assume-*` (`id` names a service: its `--only=NAME` sync, otherwise
+  every server's; with `scope: "gateway"` the gateway-only sync, otherwise
+  the full one, which a ticked box or a service just added owes); the strip offers it as **Finish the sync** after a sync that
   stopped part way (a second uninstall of a gateway already off names no
   sync, so repeating the change would not run it). Apply recomputes the
   preview, refuses with 409 `plan_changed` when it differs from the
   fingerprint and with 409 `plan_failed` when the preview's own dry run
   stopped (nothing is changed), then runs
   `swe mcp gateway install`, `uninstall`, `mode <value>` or `share` /
-  `unshare`, then the sync (`swe mcp sync swe --all --force` for the first
-  three; `swe mcp sync swe --all --only=NAME --force` for a service). Between the command and
+  `unshare`, then the sync (`swe mcp sync swe --all --gateway-only` for the
+  first three, with `--only=NAME` for a service; with `catch_up: true` the
+  full `--force` sync narrowed the same way, refused with 422
+  `no_catch_up` where the preview offered none). Between the command and
   the sync it checks the hub reads as the preview assumed (the gateway
   on or off, its mode and port, which services are shared); if not it
   stops before the sync with `error` and every harness in `failed`. A

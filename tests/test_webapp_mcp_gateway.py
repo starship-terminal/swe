@@ -1394,6 +1394,28 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual((got[22]["label"], got[22]["lines"]),
                          ("The full sync would stop: Not syncing: no value for K", []))
 
+    def test_every_change_sheet_offers_the_catch_up_unticked(self):
+        got = self.run_js("""
+          globalThis.Fmt = { mark: (h) => ({ name: h === "codex" ? "Codex" : h }) };
+          const plan = { sync: true, catch_up: { error: null, harnesses: [
+            { harness: "cursor", added: ["sr__github"], updated: [], removed: [] },
+            { harness: "codex", added: ["sr__github"], updated: [], removed: [] }] } };
+          const p = (change, catchUp) => ({ change, plan, catchUp, working: null });
+          process.stdout.write(JSON.stringify([
+            gateCatchUpHtml(p({ kind: "service", id: "sr__github", on: false }, false)),
+            gateCatchUpHtml(p({ kind: "install" }, true)),
+            gateCatchUpHtml({ change: { kind: "sync" }, plan: { sync: true }, catchUp: false, working: null }),
+            GATE_CHANGES.install.lead({ settings: { port: 8478 } }),
+            GATE_CHANGES.uninstall.lead()]));""")
+        self.assertIn("Also out of sync", got[0])
+        self.assertIn("Add 1 hub server missing from 2 harnesses", got[0])
+        self.assertIn("sr__github", got[0])
+        self.assertNotIn("checked", got[0])
+        self.assertIn(" checked", got[1])
+        self.assertEqual(got[2], "")
+        for lead in got[3:]:
+            self.assertTrue(lead.endswith("Nothing else in their configs changes."), lead)
+
     def test_reasons_come_from_the_word_warp_gate_sent(self):
         got = self.run_js("""process.stdout.write(JSON.stringify(
           ["stateful", "url", "manual", "oauth", "some_new_reason", "", null].map(gateWhy)));""")
@@ -1441,26 +1463,29 @@ class TestGateScript(unittest.TestCase):
     def test_the_sync_a_failed_change_leaves_is_that_services_or_the_full_one(self):
         got = self.run_js("""
           const out = [];
-          const step = (change, failed, synced = true) => { gateOwe(change, failed, synced); out.push(gate.owed); };
+          const step = (change, failed, synced = true, ticked = false) => {
+            gateOwe(gateSyncRun(change, ticked), failed, synced); out.push(gate.owed); };
           gate.owed = null;
-          step({ kind: "service", id: "notion", on: false }, true);   // that service's sync
-          step({ kind: "service", id: "notion", on: false }, false);  // a later write of it that works clears it
-          step({ kind: "service", id: "notion", on: true }, true);
-          step({ kind: "service", id: "linear", on: true }, true);    // two services owed: the full sync covers both
-          step({ kind: "service", id: "linear", on: true }, false);   // one service's success leaves the full one owed
-          step({ kind: "sync" }, false);                              // the full sync, finished
-          step({ kind: "install" }, true);
-          step({ kind: "service", id: "notion", on: false }, true);   // the full one already covers it
-          step({ kind: "sync", id: "notion" }, false);                // a service's retry leaves the full one
-          step({ kind: "mode", value: "single" }, false);
-          step({ kind: "install" }, true);
-          step({ kind: "mode", value: "per_server" }, false, false);  // no sync ran: the debt stays
-          step({ kind: "service", id: "notion", on: false }, false, false);
+          step({ kind: "service", id: "notion", on: false }, true);        // that service's gateway entries
+          step({ kind: "service", id: "notion", on: false }, false);       // a later write of it that works clears it
+          step({ kind: "service", id: "notion", on: true }, true, true, true);  // ticked: its full sync
+          step({ kind: "service", id: "notion", on: true }, false);        // its entries alone do not cover that
+          step({ kind: "sync", id: "notion" }, false);                     // its full sync, finished
+          step({ kind: "install" }, true);                                 // every server's gateway entries
+          step({ kind: "mode", value: "single" }, true);                   // the same debt
+          step({ kind: "service", id: "linear", on: true }, true);         // two debts: the full sync covers both
+          step({ kind: "service", id: "linear", on: true }, false);        // one service's success leaves it
+          step({ kind: "sync", scope: "gateway" }, false);                 // and so does the gateway's
+          step({ kind: "sync" }, false);                                   // the full sync, finished
+          step({ kind: "uninstall" }, true, true, true);                   // ticked: the full sync
+          step({ kind: "service", id: "notion", on: false }, true);        // the full one already covers it
+          step({ kind: "mode", value: "per_server" }, false, false);       // no sync ran: the debt stays
           step({ kind: "sync" }, false);
           process.stdout.write(JSON.stringify(out));""")
-        self.assertEqual(got, [{"kind": "sync", "id": "notion"}, None, {"kind": "sync", "id": "notion"},
-                               {"kind": "sync"}, {"kind": "sync"}, None, {"kind": "sync"}, {"kind": "sync"},
-                               {"kind": "sync"}, None, {"kind": "sync"}, {"kind": "sync"}, {"kind": "sync"}, None])
+        own, gw, full = ({"kind": "sync", "id": "notion"}, {"kind": "sync", "scope": "gateway"},
+                         {"kind": "sync"})
+        self.assertEqual(got, [{**own, "scope": "gateway"}, None, own, own, None, gw, gw, full, full,
+                               full, None, full, full, full, None])
         sheet = self.run_js("""
           gate.data = { services: [{ id: "notion", title: "Notion" }], catalogue: [], not_through: [] };
           const own = gateChangeCopy({ kind: "sync", id: "notion" });
@@ -1469,7 +1494,7 @@ class TestGateScript(unittest.TestCase):
           process.stdout.write(JSON.stringify([own.lead({}), on.lead({ settings: { enabled: true } }),
             off.lead({ settings: { enabled: true } }), off.lead({ settings: { enabled: false } })]));""")
         self.assertIn("last change to Notion", sheet[0])
-        self.assertEqual(sheet[2], "Warp-Gate stops serving Notion.")
+        self.assertEqual(sheet[2], "Warp-Gate stops serving Notion. Nothing else in their configs changes.")
         self.assertNotIn("copy", sheet[3])
 
     def test_the_view_opens_on_the_last_one_used_and_on_per_harness_the_first_time(self):

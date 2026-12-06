@@ -536,12 +536,15 @@ const gateService = (id) => (gate.data ? gate.data.services.find((s) => s.id ===
 
 /* Every change that rewrites harness files: the strip's switch, the mode,
  * a service's On switch. The sheet previews the sync that follows, and
- * applying it makes the change and runs that sync. */
+ * applying it makes the change and runs that sync: the gateway's own
+ * entries alone (--gateway-only), and the full sync only when the box
+ * "Also out of sync" is ticked. */
+const GATE_NOTHING_ELSE = "Nothing else in their configs changes.";
 const GATE_CHANGES = {
   install: { title: "Turn Warp-Gate on", go: "Turn on",
-    lead: (d) => `Warp-Gate starts on port ${d.settings.port}. Then swe syncs the harness files below.` },
+    lead: (d) => `Warp-Gate starts on port ${d.settings.port}. Then swe syncs the harness files below. ${GATE_NOTHING_ELSE}` },
   uninstall: { title: "Turn Warp-Gate off", go: "Turn off",
-    lead: () => "Warp-Gate stops. Each shared service goes back into its harnesses as its own entry." },
+    lead: () => `Warp-Gate stops. Each shared service goes back into its harnesses as its own entry. ${GATE_NOTHING_ELSE}` },
   // The mode dialog draws its own title and lead from the preview
   // (gateModePlan); these stand until it is read, and with the gateway off.
   "mode:single": { title: "Turn on Warp-Gate", go: "Turn on", mode: true,
@@ -647,17 +650,22 @@ function gateModeBody(p) {
     return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
       <span class="mcp-gate-mode-what">${what}</span></li>`;
   }).join("");
-  const box = gateCatchUp(plan);
-  const extra = box ? `<section class="mcp-gate-catchup" aria-labelledby="gate-catchup-title">
+  return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>
+    <ul class="mcp-gate-mode-rows">${rows}</ul>${gateCatchUpHtml(p)}
+    ${plan.error ? `<p class="error" role="alert">${esc(plan.error)}</p>` : ""}`;
+}
+
+/* "Also out of sync": the one unticked box, under any sheet whose preview
+ * reports a catch-up (the strip's switch, the mode, a service's switch). */
+function gateCatchUpHtml(p) {
+  const box = gateCatchUp(p.plan);
+  return box ? `<section class="mcp-gate-catchup" aria-labelledby="gate-catchup-title">
       <div class="card-title" id="gate-catchup-title">Also out of sync <span class="caption">(not changed unless ticked)</span></div>
       <label class="mcp-gate-check mcp-gate-catchup-box${box.error ? " disabled" : ""}"><input type="checkbox" id="gate-catchup"${
         p.catchUp && !box.error ? " checked" : ""}${box.error || p.working ? " disabled" : ""}>
-        <span class="mcp-gate-catchup-text"><span${box.error ? ' class="error-text"' : ""}>${esc(box.label)}</span>${box.lines.map((l, i) =>
+        <span class="mcp-gate-catchup-text"><span${box.error ? ' class="error-text"' : ""}>${esc(box.label)}</span>${box.lines.map((l) =>
           `<span class="caption">${esc(l)}</span>`).join("")}</span></label>
     </section>` : "";
-  return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>
-    <ul class="mcp-gate-mode-rows">${rows}</ul>${extra}
-    ${plan.error ? `<p class="error" role="alert">${esc(plan.error)}</p>` : ""}`;
 }
 
 function gateChangeCopy(change) {
@@ -679,10 +687,10 @@ function gateChangeCopy(change) {
     // With the gateway on the switch rewrites harness files in either mode; off, it is the hub flag alone.
     return change.on
       ? { title: `Turn ${name} on`, go: "Turn on", lead: (d) => d.settings.enabled
-        ? `Warp-Gate serves ${name}. Each harness drops its own copy that the gateway now covers.`
+        ? `Warp-Gate serves ${name}. Each harness drops its own copy that the gateway now covers. ${GATE_NOTHING_ELSE}`
         : `${name} is shared through Warp-Gate once it is on.` }
       : { title: `Turn ${name} off`, go: "Turn off", lead: (d) => d.settings.enabled
-        ? `Warp-Gate stops serving ${name}.`
+        ? `Warp-Gate stops serving ${name}. ${GATE_NOTHING_ELSE}`
         : `${name} stops being shared through Warp-Gate.` };
   }
   return GATE_CHANGES[change.kind === "mode" ? `mode:${change.value}` : change.kind];
@@ -723,35 +731,44 @@ async function gateApplyChange() {
     // A sync that stopped part way is still owed, whatever the gateway's
     // settings say now (a second uninstall of a gateway already off names
     // no sync); the strip offers to finish it.
-    // A mode change owes its own sync (the gateway's entries alone), or
-    // the full one when the catch-up box was ticked.
-    const owes = p.change.kind === "mode" && !catchUp ? { kind: "sync", scope: "gateway" } : p.change;
-    gateOwe(owes, !!((data.failed && data.failed.length) || data.error), !!data.sync);
+    gateOwe(gateSyncRun(p.change, catchUp), !!((data.failed && data.failed.length) || data.error), !!data.sync);
     gateAdopt(data.gate);
     gateRepaint();
   }
   gatePaintPlan();
 }
 
-/* What the strip's "Finish the sync" runs: the sync a change left undone.
- * A service's is that service's alone; any other change's is the full one,
- * which also covers a service's. Finishing a service's clears its own debt
- * and leaves a full one standing. A change that ran no sync (a mode change
- * with the gateway off, say) pays nothing back: only a sync that ran clears. */
-function gateOwe(change, failed, synced) {
-  const id = change.id || null;
+/* The sync a change runs, as a "sync" change: a service's alone (id) or
+ * every server's, the gateway's own entries alone (scope "gateway") unless
+ * the box was ticked. A "sync" change is already one. */
+function gateSyncRun(change, catchUp) {
+  if (change.kind === "sync") return catchUp ? (change.id ? { kind: "sync", id: change.id } : { kind: "sync" }) : change;
+  const run = { kind: "sync", ...(change.kind === "service" ? { id: change.id } : {}) };
+  return catchUp ? run : { ...run, scope: "gateway" };
+}
+
+/* Whether running sync `a` also runs all of sync `b`. The full sync covers
+ * any; the full sync of one service covers that service's gateway entries.
+ * The gateway's entries for every server do not cover one service's: a run
+ * narrowed to a service also hands it back where the warp-gate entry no
+ * longer reaches it. */
+function gateCovers(a, b) {
+  if (!a.id && !a.scope) return true;
+  if ((a.id || null) !== (b.id || null)) return false;
+  return !a.scope || a.scope === b.scope;
+}
+
+/* What the strip's "Finish the sync" runs: the sync a change left undone
+ * (gateSyncRun). Owed alone it stays that; two different debts become the
+ * full sync, which covers both. A sync that ran clears a debt it covers. A
+ * change that ran no sync (a mode change with the gateway off, say) pays
+ * nothing back. */
+function gateOwe(run, failed, synced) {
   const owed = gate.owed || null;
-  // A mode change's sync (scope "gateway") is the gateway's entries alone:
-  // owed alone it stays that; with any other debt, the full one covers it.
-  const scoped = change.kind === "sync" && change.scope === "gateway";
   if (failed) {
-    if (scoped) gate.owed = !owed || (owed.scope === "gateway") ? { kind: "sync", scope: "gateway" } : { kind: "sync" };
-    else if (id === null || (owed && owed.id !== id)) gate.owed = { kind: "sync" };
-    else gate.owed = owed && !owed.id ? owed : { kind: "sync", id };
-  } else if (!synced) return;
-  else if (scoped) { if (owed && owed.scope === "gateway") gate.owed = null; }
-  else if (id === null) gate.owed = null;
-  else if (owed && owed.id === id) gate.owed = null;
+    if (!owed || gateCovers(run, owed)) gate.owed = { kind: "sync", ...(run.id ? { id: run.id } : {}), ...(run.scope ? { scope: run.scope } : {}) };
+    else if (!gateCovers(owed, run)) gate.owed = { kind: "sync" };
+  } else if (synced && owed && gateCovers(run, owed)) gate.owed = null;
 }
 
 /* A service just added to the hub is in no harness yet: its own sync is
@@ -858,6 +875,7 @@ function gatePaintPlan() {
         ${shown.length ? `<div class="card-title">${shown.length === 1 ? "This file changes" : `These ${shown.length} files change`}</div>
           <ul class="mcp-plan">${shown.map((r) => gatePlanRowHtml(r, false)).join("")}</ul>` : ""}
         ${same.length ? `<p class="caption">No change in ${esc(same.join(", "))}.</p>` : ""}
+        ${plan.sync ? gateCatchUpHtml(p) : ""}
         ${plan.error ? `<p class="error" role="alert">${esc(plan.error)}</p>` : ""}`;
     }
     if (p.error && !result) body += `<p class="error" role="alert">${esc(p.error)}</p>`;

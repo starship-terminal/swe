@@ -38,7 +38,8 @@ public struct WarpGateModePlan: Equatable, Sendable {
     }
 
     /// What the full sync would also change: the label of the one
-    /// checkbox under "Also out of sync".
+    /// checkbox under "Also out of sync". The strip's switch and a
+    /// service's switch show the same box (`catchUp(_:harnessName:)`).
     public struct CatchUp: Equatable, Sendable {
         /// The first line is the checkbox's label, the rest its detail.
         public let lines: [String]
@@ -195,8 +196,8 @@ public struct WarpGateModePlan: Equatable, Sendable {
 
     /// The checkbox's label, or nil when the full sync would change
     /// nothing more.
-    static func catchUp(_ catchUp: McpSyncReport.CatchUp,
-                        harnessName: (String) -> String) -> CatchUp? {
+    public static func catchUp(_ catchUp: McpSyncReport.CatchUp,
+                               harnessName: (String) -> String = { HarnessMark($0).name }) -> CatchUp? {
         if let error = catchUp.error {
             return CatchUp(lines: ["The full sync would stop: \(error)"], disabled: true)
         }

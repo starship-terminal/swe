@@ -16,7 +16,8 @@ The writes are ``POST /v1/app/mcp/<action>``:
   (G32), which plan from the hub as it will read once the change is made,
   so it says what the sync that follows will write, and its fingerprint (an HMAC keyed per hub process)
   is what ``gateway_apply`` must send back. Apply runs the matching
-  ``swe mcp gateway`` command, then the sync.
+  ``swe mcp gateway`` command, then the sync: the gateway's own entries
+  alone (``--gateway-only``), or the full sync when ``catch_up`` is true.
 - ``gateway_connect`` is ``swe mcp gateway connect`` / ``disconnect``.
 - ``gateway_set``, ``gateway_tools``, ``gateway_add_custom`` and
   ``gateway_add`` are ``set``, ``tools``, ``swe mcp add`` plus ``share``,

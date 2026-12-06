@@ -91,6 +91,30 @@ enum WarpGateSample {
         .init(name: "codex", added: shared, gatewayEntry: "removed"),
     ], gatewayOnly: true, gatewayServices: shared, catchUp: catchUp)
 
+    /// The strip's switch turned off, gateway entries alone, as the
+    /// owner's machine previews it: per-server URLs become copies.
+    static let uninstall = McpSyncReport(source: "swe", dryRun: true, selected: shared, targets: [
+        .init(name: "claude", updated: Array(shared.prefix(5))),
+        .init(name: "claude-desktop", localOnly: true),
+        .init(name: "cursor", updated: Array(shared.prefix(3))),
+        .init(name: "opencode"),
+        .init(name: "codex", updated: Array(shared.prefix(4))),
+    ], gatewayOnly: true, catchUp: catchUp)
+
+    /// GitHub's switch turned off: two harnesses swap its URL for a copy,
+    /// three never had it.
+    static let unshareGithub = McpSyncReport(source: "swe", dryRun: true, selected: ["sr__github"], targets: [
+        .init(name: "claude", updated: ["sr__github"]),
+        .init(name: "claude-desktop", localOnly: true),
+        .init(name: "cursor"),
+        .init(name: "opencode"),
+        .init(name: "codex", updated: ["sr__github"]),
+    ], gatewayOnly: true, catchUp: McpSyncReport.CatchUp(targets: [
+        .init(name: "claude-desktop", added: ["sr__github"]),
+        .init(name: "cursor", added: ["sr__github"]),
+        .init(name: "opencode", added: ["sr__github"]),
+    ]))
+
     static let preview = McpSyncReport(source: "swe", dryRun: true, selected: [], targets: [
         .init(name: "claude", gatewayEntry: "added", gatewayServices: ["dv__github", "dv__linear", "pd__notion"],
               gatewayRemoved: ["dv__github", "dv__linear", "pd__notion"]),
@@ -266,14 +290,29 @@ enum OffscreenRender {
                 change: .turnOff, lines: [], previewError: nil, running: false,
                 failure: "Not syncing: no value for MCP_LINEAR_API_KEY (used by dv__linear).",
                 cancel: {}, confirm: {}))),
+            ("change-sheet-turn-off-catch-up", changeBody(.turnOff, WarpGateSample.uninstall)),
+            ("change-sheet-turn-off-ticked", changeBody(.turnOff, WarpGateSample.uninstall, ticked: true)),
+            ("change-sheet-service-off-catch-up", changeBody(.unshare(service: "sr__github", title: "GitHub"),
+                                                             WarpGateSample.unshareGithub)),
         ]
-        for (name, sheet) in Self.snapshots == nil ? Array(sheets.prefix(3)) : sheets {
+        let checked = Set(["connect-sheet-single", "connect-sheet-per-server", "connect-sheet-gateway-off",
+                           "change-sheet-turn-off-catch-up"])
+        for (name, sheet) in Self.snapshots == nil ? sheets.filter({ checked.contains($0.0) }) : sheets {
             let result = try await OffscreenRender.run(name, size: size, snapshots: Self.snapshots) {
                 sheet.background(Theme.dialog)
             }
             #expect(abs(result.fitting.width - Theme.sheetWidth) <= 1, "\(name): \(result.fitting)")
             #expect(result.fitting.height <= size.height, "\(name): \(result.fitting)")
         }
+    }
+
+    /// A change sheet as `WarpGateChangeSheet` draws it from a preview:
+    /// the gateway-only rows, then the box "Also out of sync".
+    private func changeBody(_ change: WarpGateChange, _ report: McpSyncReport, ticked: Bool = false) -> AnyView {
+        AnyView(WarpGateChangeBody(change: change, lines: WarpGateSyncLine.lines(report), previewError: nil,
+                                   running: false, failure: nil,
+                                   catchUpSection: report.catchUp.flatMap { WarpGateModePlan.catchUp($0) },
+                                   catchUp: .constant(ticked), cancel: {}, confirm: {}))
     }
 
     /// The dialog for turning one entry per harness on or off, in every
