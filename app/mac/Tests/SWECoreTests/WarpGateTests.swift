@@ -201,7 +201,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let changed = try await SweClient(runner: mode).gatewayMode(WarpGate.perServer)
         #expect(mode.calls == [["mcp", "gateway", "mode", "per_server", "--json"]])
         #expect(changed == WarpGateModeResult(mode: "per_server", changed: true,
-                                              sync: "swe mcp sync swe --all --force"))
+                                              sync: "swe mcp sync swe --all --gateway-only"))
     }
 
     @Test func theSyncReportCarriesTheGatewayFields() async throws {
@@ -313,6 +313,54 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(WarpGate.logoID(for: "github") == "github")
         #expect(WarpGate.logoID(for: "fixture__notes") == nil)
         #expect(WarpGate.logoID(for: "") == nil)
+    }
+
+    /// The web app's `_mcp_gate.icon_file` picks in the same order:
+    /// warp-gate's icon, swe's own map, the id, the id after its prefix.
+    @Test func warpGatesIconWinsThenSwesMapThenTheId() {
+        #expect(WarpGate.logoID(for: "pd__notion", icon: "github") == "github")
+        #expect(WarpGate.logoID(for: "rf__youtube", icon: "no-such-logo") == "youtube")
+        #expect(WarpGate.logoID(for: "custom", icon: "../../etc/passwd") == nil)
+        #expect(WarpGate.logoID(for: "custom", icon: "github.svg") == nil)
+        #expect(WarpGate.logoID(for: "so__hn") == "hackernews")
+        #expect(WarpGate.logoID(for: "openaiDeveloperDocs") == "openai")
+        #expect(WarpGate.logoID(for: "codex-computer-use") == "codex")
+        for (server, logo) in WarpGate.serverLogos {
+            #expect(server == server.lowercased())
+            #expect(HarnessIcons.icon(for: logo) != nil, "\(logo) is not bundled")
+        }
+    }
+
+    /// Every hub server that belongs to a real service draws its logo; the
+    /// rest, and the brands Simple Icons has no logo for, keep the letter.
+    @Test func everyHubServerOfARealServiceHasItsLogo() {
+        let expected = [
+            "so__hn": "hackernews", "so__reddit": "reddit", "so__rss": "rss", "so__telegram": "telegram",
+            "so__whatsapp": "whatsapp", "so__x": "x", "rf__youtube": "youtube", "rf__phunt": "producthunt",
+            "pd__gcalendar": "googlecalendar", "pd__gdocs": "googledocs", "pd__gdrive": "googledrive",
+            "pd__gslides": "googleslides", "node_repl": "nodejs", "codex-computer-use": "codex",
+            "openaiDeveloperDocs": "openai", "dv__github": "github", "dv__linear": "linear", "pd__notion": "notion",
+            "sr__brave": "brave", "dv__supabase": "supabase", "dv__sentry": "sentry", "dv__vercel": "vercel",
+            "sr__exa": "exa", "tinyfish": "tinyfish",
+        ]
+        for (server, logo) in expected {
+            #expect(WarpGate.logoID(for: server) == logo, "\(server)")
+        }
+        for server in ["sources", "constellations", "lazyweb", "rf__lazyweb", "openpencil", "paper-design",
+                       "pd__fathom", "dv__playwright", "sr__context7", "trigger"] {
+            #expect(WarpGate.logoID(for: server) == nil, "\(server)")
+        }
+    }
+
+    @Test func servicesAndCatalogueEntriesDecodeWarpGatesIcon() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let list = try decoder.decode(WarpGateServices.self, from: Data(#"""
+            {"services": [{"id": "so__reddit", "icon": "reddit"}, {"id": "mine"}, {"id": "odd", "icon": 7}],
+             "catalogue": [{"id": "rf__phunt", "icon": "producthunt"}]}
+            """#.utf8))
+        #expect(list.services.map(\.icon) == ["reddit", nil, nil])
+        #expect(list.catalogue.map(\.icon) == ["producthunt"])
     }
 
     // MARK: Regions

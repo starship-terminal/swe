@@ -59,6 +59,10 @@ _FINGERPRINT_KEY = secrets.token_bytes(32)
 # It adopts nothing: a page write that pulled other servers into the hub
 # would be a surprise, and the preview runs exactly these arguments.
 FULL_SYNC = ["--force", "--no-interactive", "--no-adopt"]
+# What a mode change runs (``gateway_commands.GATEWAY_SYNC_COMMAND``): the
+# gateway's own entries alone. Its preview also reports the full sync's
+# catch-up apart, which the dialog offers as one unticked box.
+GATE_SYNC = ["--gateway-only", "--no-interactive"]
 
 
 # ------------------------------------------------------------------ helpers
@@ -71,14 +75,40 @@ def _static() -> Path:
     return pages.STATIC.parent
 
 
-def _icon(service_id: str) -> str | None:
-    """The shipped mark for a service (``harness-<name>.svg``, the name
-    being the id after its ``xx__`` prefix), or None: the card then shows
-    the service's first letter."""
-    slug = service_id.split("__", 1)[-1].lower()
-    for name in (f"harness-{slug}-color.svg", f"harness-{slug}.svg"):
-        if re.fullmatch(r"[a-z0-9_.-]+", name) and (_static() / name).is_file():
-            return name
+# Logo ids for hub servers whose id does not name their logo. warp-gate's
+# catalogue names the logo of each built-in service itself (its ``icon``);
+# this covers servers outside it. Keys are lowercase. Keep in step with
+# ``WarpGate.serverLogos`` on the Mac.
+SERVER_LOGOS = {
+    "so__hn": "hackernews",
+    "rf__phunt": "producthunt",
+    "pd__gcalendar": "googlecalendar",
+    "pd__gdocs": "googledocs",
+    "pd__gdrive": "googledrive",
+    "pd__gslides": "googleslides",
+    "node_repl": "nodejs",
+    "codex-computer-use": "codex",
+    "openaideveloperdocs": "openai",
+}
+
+
+def icon_file(service_id: str, icon: object = None) -> str | None:
+    """The shipped logo for an MCP server (``harness-<logo>-color.svg``
+    first, then ``harness-<logo>.svg``), or None: the page then shows the
+    server's first letter. The logo is the first of these the web app
+    ships: warp-gate's ``icon`` for the service, swe's ``SERVER_LOGOS``
+    entry, the id itself, the id after its ``xx__`` prefix
+    (``WarpGate.logoID`` on the Mac)."""
+    sid = str(service_id or "").lower()
+    candidates = [icon.lower() if isinstance(icon, str) else "", SERVER_LOGOS.get(sid, ""), sid]
+    if "__" in sid:
+        candidates.append(sid.rsplit("__", 1)[1])
+    for logo in candidates:
+        if not re.fullmatch(r"[a-z0-9-]+", logo):
+            continue
+        for name in (f"harness-{logo}-color.svg", f"harness-{logo}.svg"):
+            if (_static() / name).is_file():
+                return name
     return None
 
 
@@ -346,7 +376,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     catalogue = [{"id": c["id"], "title": c.get("title") or c["id"],
                   "category": _category(c.get("category")),
                   "addable": bool(c.get("addable")), "why_not": c.get("why_not"),
-                  "icon": _icon(c["id"])}
+                  "icon": icon_file(c["id"], c.get("icon"))}
                  for c in (document or {}).get("catalogue") or []
                  if isinstance(c, dict) and isinstance(c.get("id"), str)]
     catalogue.sort(key=lambda c: c["title"].casefold())
@@ -410,7 +440,7 @@ def _service_row(row: dict, hub: dict, holders: dict) -> dict:
             out["gateable"], out["why_not"] = False, "url"
         elif not entry.get("command") and out["gateable"] is not False:
             out["gateable"], out["why_not"] = False, "invalid"
-    out["icon"] = _icon(out["id"])
+    out["icon"] = icon_file(out["id"], row.get("icon"))
     out["in_hub"] = out["id"] in hub
     out["places"] = ["swe", *holders.get(out["id"], [])] if out["in_hub"] else []
     return out
@@ -468,6 +498,9 @@ def _parse_change(body: dict) -> dict:
     if kind == "sync" and change.get("id") is not None:
         # The sync a failed service change still owes: that service only.
         return {"kind": kind, "id": _service_id(change)}
+    if kind == "sync" and change.get("scope") == "gateway":
+        # The sync a failed mode change still owes: the gateway's entries alone.
+        return {"kind": kind, "scope": "gateway"}
     return {"kind": kind}
 
 
@@ -506,7 +539,10 @@ def _missing_keys(service: str) -> list[str]:
 
 def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], list[str], str | None]:
     """``(sync flags, the harnesses it runs on, why none)`` for a change.
-    A mode change, an install or an uninstall syncs every harness. A
+    A mode change, an install or an uninstall syncs every harness: a mode
+    change the gateway's entries alone (``GATE_SYNC``; ``_apply`` swaps in
+    the full sync when the dialog's catch-up box is ticked), the others the
+    full sync. A
     service switch, with the gateway on, syncs every harness for that one
     service (``--only=NAME --force``), in either mode: in ``per_server``
     mode it swaps each harness between its own entry and its gateway URL;
@@ -515,8 +551,9 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
     it) and turning it on takes out the copies the entry now covers. With
     the gateway off a switch is the hub flag alone: sync writes the same
     either way. So is turning a service off while one of its keys is not
-    saved, since the copy could not be written: the note names the keys. A ``sync`` change is the service's sync again, or the full
-    one, after a failure."""
+    saved, since the copy could not be written: the note names the keys. A
+    ``sync`` change is the service's sync again, a mode change's (``scope:
+    "gateway"``), or the full one, after a failure."""
     from swe.mcp import gateway_commands as gc
 
     settings = settings or gc.current_settings()
@@ -540,6 +577,8 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
         return _service_sync(change["id"]), names, None
     if kind == "sync" and change.get("id"):
         return _service_sync(change["id"]), names, None
+    if kind == "mode" or (kind == "sync" and change.get("scope") == "gateway"):
+        return list(GATE_SYNC), names, None
     return list(FULL_SYNC), names, None
 
 
@@ -561,6 +600,10 @@ def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
     from swe.mcp import cli as mcp_cli
 
     merged = {"source": "swe", "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
+    # A --gateway-only preview also asks what the full sync would change on
+    # top, harness by harness (``catch_up``); the first refusal is its error.
+    catch_up = ({"targets": [], "error": None}
+                if dry_run and "--gateway-only" in flags else None)
     error, failed = None, []
     for i, harness in enumerate(wanted):
         report = {"source": None, "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
@@ -574,6 +617,19 @@ def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
         merged["selected"] = merged["selected"] or report["selected"]
         merged["targets"] += report["targets"]
         merged["missing"].update(report.get("missing") or {})
+        if "gateway_services" in report:
+            merged["gateway_services"] = report["gateway_services"]
+        if catch_up is not None and catch_up["error"] is None:
+            try:
+                more = mcp_cli._catch_up(args, report)
+            except Exception as exc:  # a config that will not parse, say
+                more = {"targets": [], "error": str(exc) or exc.__class__.__name__}
+            if more["error"]:
+                catch_up = {"targets": [], "error": more["error"]}
+            else:
+                catch_up["targets"] += more["targets"]
+    if catch_up is not None:
+        merged["catch_up"] = catch_up
     return {"report": merged, "error": error, "failed": failed}
 
 
@@ -594,6 +650,7 @@ def _plan_rows(report: dict) -> list[dict]:
                        or target.get("gateway_removed"))
         rows.append({
             "harness": name, "path": path, "entry": entry, "changes": changes,
+            "local_only": target.get("local_only") is True,
             "added": target.get("added") or [], "updated": target.get("updated") or [],
             "pruned": target.get("pruned") or [], "skipped": target.get("skipped") or [],
             "unsupported": target.get("unsupported") or [],
@@ -628,7 +685,8 @@ def _state_digest(wanted: list[str]) -> dict:
 
 def _fingerprint(change: dict, plan: dict) -> str:
     material = json.dumps({"change": change, "rows": plan["harnesses"], "error": plan["error"],
-                           "state": plan.get("state")}, sort_keys=True, default=str)
+                           "catch_up": plan.get("catch_up"), "state": plan.get("state")},
+                          sort_keys=True, default=str)
     return hmac.new(_FINGERPRINT_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -644,6 +702,14 @@ def _plan(change: dict) -> dict:
         plan = {"sync": True, "note": None, "harnesses": rows,
                 "files": [r["path"] for r in rows if r["changes"] and r["path"]],
                 "error": result["error"], "missing": result["report"].get("missing") or {}}
+        if "catch_up" in result["report"]:
+            # A mode change: its own sync is the gateway's entries alone,
+            # and the rest a full sync would do is offered apart.
+            catch_up = result["report"]["catch_up"]
+            plan["services"] = result["report"].get("gateway_services") or []
+            plan["catch_up"] = {"error": catch_up["error"], "harnesses": [
+                {"harness": row["name"], "added": row["added"], "updated": row["updated"],
+                 "removed": row["removed"]} for row in catch_up["targets"]]}
     plan["state"] = _state_digest(wanted)
     plan["change"] = change
     plan["fingerprint"] = _fingerprint(change, plan)
@@ -675,6 +741,11 @@ def _apply(ctx, body: dict) -> dict:
     fingerprint = body.get("fingerprint")
     if not isinstance(fingerprint, str) or not fingerprint:
         raise PageError(422, "no_fingerprint", "Apply needs the fingerprint of a preview.")
+    # The mode dialog's box: also run the catch-up its preview listed,
+    # which is the full sync in place of the gateway's entries alone.
+    catch_up = body.get("catch_up", False)
+    if not isinstance(catch_up, bool):
+        raise PageError(422, "bad_catch_up", "catch_up must be true or false")
     if change["kind"] in ("install", "uninstall"):
         _need_binary()
     with CONFIG_LOCK:
@@ -691,6 +762,14 @@ def _apply(ctx, body: dict) -> dict:
         # Which harnesses the sync runs on is settled before the change, from
         # the files as the preview saw them.
         flags, wanted, why = _sync_plan(change)
+        if catch_up:
+            if plan.get("catch_up") is None:
+                raise PageError(422, "no_catch_up", "This change offers no catch-up to run.")
+            if plan["catch_up"]["error"]:
+                raise PageError(409, "catch_up_failed",
+                                f"The full sync would stop: {plan['catch_up']['error']} "
+                                "Nothing was changed.")
+            flags = list(FULL_SYNC)
         before = _settings_now()
         kind = change["kind"]
         if kind == "service":

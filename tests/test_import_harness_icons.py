@@ -36,6 +36,12 @@ class DropBoxSubpathTest(unittest.TestCase):
         d = "M 0 0 H 10 V 10 H 0 Z"
         self.assertEqual(self.mod.drop_box_subpath(d, ["0", "0", "10", "10"]), d)
 
+    def test_a_kept_plate_stays(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+               '<path d="M0 24V0h24v24H0zM7 6l4 8v5h2V9z"/></svg>')
+        self.assertNotIn("M 0 24", self.mod.normalise(svg, mono=True))
+        self.assertIn("M 0 24 V 0 h 24 v 24 H 0 z M 7 6", self.mod.normalise(svg, mono=True, keep_plate=True))
+
     def test_mono_turns_gradients_black(self):
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
                '<path fill="url(#g)" d="M1 1h5v5z"/></svg>')
@@ -90,6 +96,37 @@ class RefusalTest(unittest.TestCase):
         table.write_text("id\tkind\tfile\tsource_url\tlicence\tnotes\na\tmono\ta.svg\thttps://e\tMIT\t\n")
         self.mod.main(str(table))
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["harness-a.svg", "harness-icons.tsv"])
+
+    def test_add_keeps_every_other_icon_and_row_as_it_is(self):
+        table = self.root / "sources.tsv"
+        table.write_text("id\tkind\tfile\tsource_url\tlicence\tnotes\na\tmono\ta.svg\thttps://e\tCC0\tnew\n")
+        self.mod.main(str(table), add=True)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ["harness-a.svg", "harness-icons.tsv", "harness-old.svg"])
+        self.assertEqual((self.out / "harness-old.svg").read_text(), "<svg/>")
+        self.assertEqual((self.out / "harness-icons.tsv").read_text(),
+                         "id\tkind\tsource_url\tlicence\tnotes\n"
+                         "a\tmono\thttps://e\tCC0\tnew\n"
+                         "old\tmono\tx\ty\t\n")
+
+    def test_add_replaces_a_listed_icon_and_its_row(self):
+        # old was mono; listed again as colour, its mono file and row go.
+        (self.root / "c.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">'
+                                         '<path fill="#f00" d="M0 0h4v4z"/></svg>')
+        table = self.root / "sources.tsv"
+        table.write_text("id\tkind\tfile\tsource_url\tlicence\tnotes\nold\tcolor\tc.svg\thttps://n\tMIT\t\n")
+        self.mod.main(str(table), add=True)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["harness-icons.tsv", "harness-old-color.svg"])
+        self.assertEqual((self.out / "harness-icons.tsv").read_text(),
+                         "id\tkind\tsource_url\tlicence\tnotes\nold\tcolor\thttps://n\tMIT\t\n")
+
+    def test_a_bad_row_in_add_changes_nothing(self):
+        before = self.snapshot()
+        table = self.root / "sources.tsv"
+        table.write_text("id\tkind\tfile\tsource_url\tlicence\tnotes\nb\tmono\tmissing.svg\thttps://e\tMIT\t\n")
+        with self.assertRaises(SystemExit):
+            self.mod.main(str(table), add=True)
+        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

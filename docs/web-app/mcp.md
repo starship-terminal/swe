@@ -337,6 +337,21 @@ shown even when warp-gate is not installed.
   say which would connect, and one control at the top, **Use one entry per
   harness**, sets the mode to `single` after showing the sync preview; in
   `single` mode it offers **Use one entry per service** to go back.
+- The mode dialog both controls open ("Turn on Warp-Gate for N harnesses",
+  or "Turn off ..."): a row per harness saying what changes in its file
+  ("Adds warp-gate, removes 5 per-server entries", "Skipped: takes local
+  servers only"), then, only when there is any, "Also out of sync (not
+  changed unless ticked)" with one unticked box summing the catch-up a full
+  sync would do. Its preview is `swe mcp sync --gateway-only --dry-run
+  --assume-mode=...` per harness (`_mcp_gate._run_sync`), which carries the
+  catch-up apart (`plan.catch_up`, `plan.services`, each row's
+  `local_only`); confirm runs `--gateway-only`, or the full `--force` sync
+  when `gateway_apply` gets `catch_up: true` (refused with 409
+  `catch_up_failed` when the catch-up's own dry run would stop). A mode
+  change that does not finish owes `{kind: "sync", scope: "gateway"}`, its
+  own scoped sync. The words come from `gateModeRow`, `gateModeTitle`,
+  `gateModeLead` and `gateCatchUp` in `mcp-gate.js`, the same as the Mac's
+  `WarpGateModePlan` ([G25](../specs/G25-warp-gate-page.md#turning-one-entry-per-harness-on-or-off)).
 - The **Add custom service** sheet: Display name, Runs as (Command; URL is
   disabled, "not supported yet"), Command, Keys it needs (names only) and
   "Keeps state per session, so don't share it". Add writes the hub entry
@@ -413,7 +428,10 @@ only: no file is written and no gateway started.
 
 `services` and `not_through` are warp-gate's rows split on `gateable`;
 every field but `icon`, `in_hub` and `places` is warp-gate's, passed on
-(`docs/json-contracts.md`, `swe mcp gateway services`). `why_not` is
+(`docs/json-contracts.md`, `swe mcp gateway services`). `icon` is the
+shipped logo file: warp-gate's own `icon` id when the web app ships that
+logo, else `_mcp_gate.icon_file`'s map and the id, or null for the first
+letter; each Per harness row carries the same `icon`. `why_not` is
 warp-gate's word (`stateful`, `oauth`, `sse`, `invalid`) and the page words
 it itself (an unknown word shows as itself); a hub entry reached at a URL
 is `url` here whatever warp-gate says, because `swe mcp gateway share`

@@ -221,3 +221,39 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
   .mcp.entering .stack, .mcp-gate-page.entering .stack, .mcp-gate-grid.fresh .mcp-gate-card,
   dialog.mcp-gate-sheet[open], dialog.mcp-gate-sheet[open]::backdrop, .mcp-gate-tool-desc { animation: none; }
 }
+
+/* Turning one entry per harness on or off: a row per harness, then the
+ * catch-up a full sync would also do, as one unticked box. */
+.mcp-gate-sheet .mcp-gate-lead { margin: 0; }
+.mcp-gate-sheet .mcp-gate-lead code { font-size: 12px; }
+.mcp-gate-mode-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; }
+.mcp-gate-mode-row {
+  display: grid; grid-template-columns: 16px minmax(120px, 160px) minmax(0, 1fr); align-items: baseline; gap: 4px 10px;
+  padding: 9px 12px; border-top: 1px solid var(--border); font-size: 13px; animation: mcp-gate-in .18s ease-out both;
+}
+.mcp-gate-mode-row:first-child { border-top: 0; }
+.mcp-gate-mode-row .mcp-mark { align-self: center; }
+.mcp-gate-mode-row .mcp-mark span { display: none; }
+.mcp-gate-mode-row .logo { width: 16px; height: 16px; }
+.mcp-gate-mode-name { font-weight: 500; overflow-wrap: anywhere; }
+.mcp-gate-mode-what { color: var(--text-primary); overflow-wrap: anywhere; }
+.mcp-gate-mode-row.skipped .mcp-gate-mode-name, .mcp-gate-mode-row.skipped .mcp-gate-mode-what { color: var(--text-muted); }
+.mcp-gate-mode-row.same .mcp-gate-mode-what { color: var(--text-muted); }
+.mcp-gate-mode-what code { font-size: 12px; }
+.mcp-gate-mode-row.skipped .mcp-mark { opacity: .6; }
+.mcp-gate-catchup { display: flex; flex-direction: column; gap: 8px; animation: mcp-gate-in .18s ease-out both; }
+.mcp-gate-catchup .card-title .caption { font-weight: 400; }
+.mcp-gate-catchup-box { align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; transition: border-color .15s, background .15s; }
+.mcp-gate-catchup-box:has(input:checked) { border-color: var(--text-primary); background: var(--subtle); }
+.mcp-gate-catchup-box.disabled { cursor: default; }
+.mcp-gate-catchup-box input { margin-top: 2px; flex: none; }
+.mcp-gate-catchup-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.mcp-gate-catchup-text .error-text { color: var(--danger-text); }
+@media (max-width: 520px) {
+  .mcp-gate-mode-row { grid-template-columns: 16px minmax(0, 1fr); }
+  .mcp-gate-mode-what { grid-column: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mcp-gate-mode-row, .mcp-gate-catchup { animation: none; }
+  .mcp-gate-catchup-box { transition: none; }
+}
