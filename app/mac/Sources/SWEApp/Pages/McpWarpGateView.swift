@@ -289,7 +289,7 @@ struct WarpGateBoardView: View {
     /// A hub service that is off. Its sheet holds the On switch, so the
     /// row opens it; with no sheet to open it only says "Off".
     private func availableRow(_ service: WarpGateService) -> some View {
-        CatalogueRow(logo: WarpGate.logoID(for: service.id),
+        CatalogueRow(logo: WarpGate.logoID(for: service.id, icon: service.icon),
                      letter: WarpGateIcon.letter(for: service.title), name: service.title,
                      detail: "In the hub · \(WarpGateCategory.of(service.category).title)",
                      note: actions.open == nil ? "Off" : nil, actionTitle: "Turn on") {
@@ -301,7 +301,7 @@ struct WarpGateBoardView: View {
     /// it, else the reason it cannot be added.
     private func catalogueRow(_ entry: WarpGateCatalogueEntry) -> some View {
         let add = entry.addable ? actions.add : nil
-        return CatalogueRow(logo: WarpGate.logoID(for: entry.id),
+        return CatalogueRow(logo: WarpGate.logoID(for: entry.id, icon: entry.icon),
                             letter: WarpGateIcon.letter(for: entry.title), name: entry.title,
                             detail: WarpGateCategory.of(entry.category).title,
                             note: add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil,
@@ -483,6 +483,8 @@ struct WarpGateIcon: View {
     var id: String
     var title: String
     var size: CGFloat = WarpGateServiceCard.iconSize
+    /// warp-gate's logo id for the service, when it names one.
+    var icon: String?
 
     /// The letter for a service with no logo: the title's first, or for a
     /// title that is the id ("dv__playwright") the first after its prefix.
@@ -494,7 +496,7 @@ struct WarpGateIcon: View {
 
     var body: some View {
         Group {
-            if let logo = WarpGate.logoID(for: id) {
+            if let logo = WarpGate.logoID(for: id, icon: icon) {
                 HarnessIcon(harness: logo, size: size * 0.6)
             } else {
                 Text(Self.letter(for: title))
@@ -541,7 +543,7 @@ struct WarpGateServiceCard: View {
 
     private var face: some View {
         HStack(spacing: 12) {
-            WarpGateIcon(id: service.id, title: service.title)
+            WarpGateIcon(id: service.id, title: service.title, icon: service.icon)
             VStack(alignment: .leading, spacing: 2) {
                 Text(service.title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 detail.lineLimit(1).truncationMode(.tail)
