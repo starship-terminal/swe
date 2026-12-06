@@ -48,6 +48,7 @@ export type {
   RequestItem,
   Resolution,
   SessionState,
+  PlanAt,
   TaskInfo,
   ThinkingItem,
   TimelineItem,

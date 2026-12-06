@@ -2483,7 +2483,9 @@ class TestCodexThreadState(unittest.TestCase):
             {"text": "a", "status": "completed"},
             {"text": "b", "status": "in_progress"},
             {"text": "c", "status": "pending"}]})
-        self.assertEqual(out[1]["data"], {"items": [], "text": "# The plan"})
+        # A finished plan item carries text only: it keeps the steps (G20).
+        self.assertEqual(out[1]["data"], {"items": out[0]["data"]["items"],
+                                          "text": "# The plan"})
         self.assertEqual(out[2]["data"], {
             "input_tokens": 10, "output_tokens": 2, "cache_read_tokens": 4,
             "context_tokens": 12, "context_window": 1000})

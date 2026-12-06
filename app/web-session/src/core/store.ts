@@ -133,6 +133,8 @@ export interface SessionStoreState {
   interrupt(): Promise<ActionResult>;
   /** Restore the files to a checkpoint. Needs a live connection. */
   restore(checkpointId: string): Promise<ActionResult>;
+  /** Stop one running subagent or background task (G20): `stop_task` through `POST .../command`, one fresh command id. Needs a live connection. */
+  stopTask(taskId: string): Promise<ActionResult>;
   /**
    * Change `model`, `effort` or `plan_mode` while the session runs (G34): `set_option` through
    * `POST .../command` with a fresh command id. The shown value changes only when the hub says so; until then the
@@ -847,6 +849,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           code: typeof code === "string" ? code : "",
         };
       },
+
+      stopTask: (taskId) => gated((commandId) => post("command", { op: "stop_task", task_id: taskId, command_id: commandId })),
 
       queueAction: (op, queuedId, text) =>
         gated((commandId) =>

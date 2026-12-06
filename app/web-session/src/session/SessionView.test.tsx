@@ -63,7 +63,7 @@ describe("the recorded session, drawn", () => {
   it("is an empty state for a loaded session with nothing in it", async () => {
     const t = setup();
     const fixture = loadFixture("default");
-    const body = { ...(fixture.snapshots[0]?.body as NonNullable<Fixture["snapshots"][number]>["body"]), messages: [], state: "idle" as const, open_turn: null };
+    const body = { ...(fixture.snapshots[0]?.body as NonNullable<Fixture["snapshots"][number]>["body"]), messages: [], state: "idle" as const, open_turn: null, plan: null };
     await settle(() => void t.transport.last.send(snapshotFrame(body)));
     expect(text(q(t.el, '[data-state="empty"]'))).toBe("No messages yet");
   });
