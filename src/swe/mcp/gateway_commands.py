@@ -87,22 +87,29 @@ def _only_pattern(name: str) -> str:
     return "".join("[[]" if ch == "[" else f"[{ch}]" if ch in "*?" else ch for ch in name)
 
 
-def sync_command(names: list[str] | None = None) -> str:
-    """The hub sync that brings harness files in line for ``names``.
+def sync_command(names: list[str] | None = None, gateway_only: bool = False) -> str:
+    """The hub sync that brings harness files in line for ``names``: the
+    full one (``--force``), or with ``gateway_only`` the gateway's own
+    entries for them and nothing else (``--gateway-only``), what a share
+    or unshare has to follow with.
 
     ``--only`` takes comma-separated fnmatch patterns, so each name is
     escaped to match only itself. A comma cannot be escaped there: with a
-    name that holds one, or an empty one, the sync is not narrowed.
+    name that holds one, or an empty one, the sync is not narrowed, and it
+    is the full one even for ``gateway_only``: a gateway-only run hands a
+    server back to a harness that keeps the ``warp-gate`` entry only when
+    narrowed to it, so the unnarrowed one would leave an unshared server
+    out of reach.
     """
     if names and all(n and "," not in n for n in names):
         only = f" --only={','.join(_only_pattern(n) for n in names)}"
     else:
-        only = ""
-    return f"swe mcp sync swe --all{only} --force"
+        only, gateway_only = "", False
+    return f"swe mcp sync swe --all{only} {'--gateway-only' if gateway_only else '--force'}"
 
 
-def _sync_hint(names: list[str] | None = None) -> None:
-    print(c("dim", f"  point harnesses at it: {sync_command(names)}"))
+def _sync_hint(names: list[str] | None = None, gateway_only: bool = False) -> None:
+    print(c("dim", f"  point harnesses at it: {sync_command(names, gateway_only)}"))
 
 
 # -- share / unshare ------------------------------------------------------
@@ -153,12 +160,13 @@ def _share(args: list[str], shared: bool) -> int:
         # harnesses that hold the server still have the other kind of
         # entry: ``sync`` is the command that brings them in line.
         emit({"action": verb, "changed": changed,
-              "sync": sync_command(changed) if changed and settings["enabled"] else None})
+              "sync": (sync_command(changed, gateway_only=True)
+                       if changed and settings["enabled"] else None)})
         return 0
     print(f"{'shared' if shared else 'unshared'}: {', '.join(changed)}" if changed
           else c("dim", f"nothing to change: already {'shared' if shared else 'unshared'}"))
     if changed and settings["enabled"]:
-        _sync_hint(changed)
+        _sync_hint(changed, gateway_only=True)
     elif changed and shared:
         print(c("dim", "  the gateway daemon is a separate package now: "
                       "install it with `warp-gate install`"))
@@ -256,10 +264,9 @@ def _status(args: list[str]) -> int:
 WARP_GATE_BIN = "warp-gate"
 NOT_ON_PATH = ("warp-gate is not on PATH. It is its own package "
                "(github.com/starship-terminal/warp-gate): install it, then run this again.")
-# What has to run after the gateway's settings change what sync writes.
-SYNC_COMMAND = "swe mcp sync swe --all --force"
-# What has to run after a mode change: the gateway's own entries and
-# nothing else, so a harness's unrelated catch-up waits for a full sync.
+# What has to run after an install, an uninstall or a mode change: the
+# gateway's own entries and nothing else, so a harness's unrelated
+# catch-up waits for a full sync.
 GATEWAY_SYNC_COMMAND = "swe mcp sync swe --all --gateway-only"
 LOCAL_ONLY = "local servers only"
 # Seconds. ``tools --refresh`` may start the service and list its tools
@@ -533,7 +540,7 @@ def _install(args: list[str], verb: str) -> int:
         settings = current_settings()
         # Harness files hold the other kind of entry until they are synced:
         # after an uninstall only when the gateway had been on.
-        emit({**settings, "sync": SYNC_COMMAND if settings["enabled"] or was_enabled else None})
+        emit({**settings, "sync": GATEWAY_SYNC_COMMAND if settings["enabled"] or was_enabled else None})
     return 0
 
 

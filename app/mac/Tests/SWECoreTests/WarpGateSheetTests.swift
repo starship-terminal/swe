@@ -70,7 +70,7 @@ import Testing
         let shared = try await SweClient(runner: share).gatewayShare(false, server: "pd__notion")
         #expect(share.calls == [["mcp", "gateway", "unshare", "pd__notion", "--json"]])
         #expect(shared == WarpGateShareResult(action: "unshare", changed: ["pd__notion"],
-                                              sync: "swe mcp sync swe --all --only=pd__notion --force"))
+                                              sync: "swe mcp sync swe --all --only=pd__notion --gateway-only"))
 
         let add = FakeRunner(try reply("swe-mcp-gateway-add"))
         let added = try await SweClient(runner: add).gatewayAdd("so__hn")
@@ -166,7 +166,7 @@ import Testing
         await model.load(swe: swe)
         let change = WarpGateChange.unshare(service: "pd__notion", title: "Notion")
         let shown = try await model.preview(change, swe: swe)
-        let dryRun = ["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt",
+        let dryRun = ["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion",
                       "--dry-run", "--assume-unshared=pd__notion", "--no-interactive", "--json"]
         #expect(runner.calls.last == dryRun)
         let before = runner.calls.count
@@ -174,10 +174,47 @@ import Testing
         #expect(Array(runner.calls.dropFirst(before).prefix(3)) == [
             dryRun,
             ["mcp", "gateway", "unshare", "pd__notion", "--json"],
-            ["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt",
+            ["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion",
              "--no-interactive", "--json"],
         ])
         #expect(!model.syncOwed && !model.isWriting)
+    }
+
+    /// The strip's switch and a service's switch sync the gateway's own
+    /// entries alone; with the box "Also out of sync" ticked, the full
+    /// sync runs in their place, narrowed the same way.
+    @Test func aTickedCatchUpRunsTheFullSyncInstead() async throws {
+        for change in [WarpGateChange.turnOn, .share(service: "pd__notion", title: "Notion")] {
+            let runner = ScriptedRunner([
+                (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+                (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+                (["mcp", "gateway", "install"], try reply("swe-mcp-gateway-install")),
+                (["mcp", "gateway", "share"], try reply("swe-mcp-gateway-share")),
+                (["mcp", "sync"], envelope(Self.syncReport)),
+            ])
+            let model = WarpGateModel()
+            let swe = SweClient(runner: runner)
+            await model.load(swe: swe)
+            let only = change.service.map { ["--only=" + $0] } ?? []
+            let shown = try await model.preview(change, swe: swe)
+            #expect(runner.calls.last?.prefix(5 + only.count)
+                    == ArraySlice(["mcp", "sync", "swe", "--all", "--gateway-only"] + only))
+            _ = try await model.apply(change, approved: shown, catchUp: true, swe: swe)
+            #expect(runner.calls.last(where: { $0.starts(with: ["mcp", "sync"]) })
+                    == ["mcp", "sync", "swe", "--all"] + only + ["--force", "--no-adopt", "--no-interactive", "--json"])
+            #expect(!model.syncOwed)
+        }
+    }
+
+    @Test func eachSwitchSyncsTheGatewayEntriesAloneAndSaysSo() {
+        let gatewayOnly: [WarpGateChange] = [.turnOn, .turnOff, .useSingleEntry, .usePerServer,
+                                             .share(service: "a", title: "A"), .unshare(service: "a", title: "A")]
+        #expect(gatewayOnly.allSatisfy { $0.syncsGatewayOnly })
+        #expect(!WarpGateChange.finishSync.syncsGatewayOnly)
+        #expect(!WarpGateChange.syncService(service: "a", title: "A").syncsGatewayOnly)
+        for change in gatewayOnly where !change.isModeChange {
+            #expect(change.explanation.hasSuffix(" " + WarpGateChange.nothingElse), "\(change.id)")
+        }
     }
 
     /// A share whose sync stopped is owed: the next try reruns that one
@@ -188,8 +225,8 @@ import Testing
             (["mcp", "gateway", "status"], envelope(Self.statusOn)),
             (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
             (["mcp", "gateway", "share"],
-             envelope(#"{"action": "share", "changed": ["pd__notion"], "sync": "swe mcp sync swe --all --only=pd__notion --force"}"#)),
-            (["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt", "--dry-run"],
+             envelope(#"{"action": "share", "changed": ["pd__notion"], "sync": "swe mcp sync swe --all --only=pd__notion --gateway-only"}"#)),
+            (["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion", "--dry-run"],
              envelope(Self.syncReport)),
             (["mcp", "sync"], refusal("cursor: could not write ~/.cursor/mcp.json")),
         ])
@@ -208,19 +245,18 @@ import Testing
         }
         // "Finish the sync" previews that one server's sync as the hub
         // holds it now: no assumption
-        runner.set(["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt", "--no-interactive"],
+        runner.set(["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion", "--no-interactive"],
                    envelope(Self.syncReport))
         let finish = try await model.preview(.finishSync, swe: swe)
-        #expect(runner.calls.last == ["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt",
+        #expect(runner.calls.last == ["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion",
                                       "--dry-run", "--no-interactive", "--json"])
         _ = try await model.apply(.finishSync, approved: finish, swe: swe)
         #expect(!model.syncOwed)
         #expect(runner.calls.last(where: { $0.starts(with: ["mcp", "sync"]) })
-                == ["mcp", "sync", "swe", "--all", "--only=pd__notion", "--force", "--no-adopt",
+                == ["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion",
                     "--no-interactive", "--json"])
-        // never the full sync, which no preview here showed
-        #expect(!runner.calls.contains(["mcp", "sync", "swe", "--all", "--force", "--no-adopt",
-                                        "--no-interactive", "--json"]))
+        // never a full sync, which no preview here showed
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "sync"]) && $0.contains("--force") })
     }
 
     /// Kai's call, "Turn off, with a note": turning off a service whose key

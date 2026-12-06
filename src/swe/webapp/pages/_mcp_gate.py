@@ -16,7 +16,8 @@ The writes are ``POST /v1/app/mcp/<action>``:
   (G32), which plan from the hub as it will read once the change is made,
   so it says what the sync that follows will write, and its fingerprint (an HMAC keyed per hub process)
   is what ``gateway_apply`` must send back. Apply runs the matching
-  ``swe mcp gateway`` command, then the sync.
+  ``swe mcp gateway`` command, then the sync: the gateway's own entries
+  alone (``--gateway-only``), or the full sync when ``catch_up`` is true.
 - ``gateway_connect`` is ``swe mcp gateway connect`` / ``disconnect``.
 - ``gateway_set``, ``gateway_tools``, ``gateway_add_custom`` and
   ``gateway_add`` are ``set``, ``tools``, ``swe mcp add`` plus ``share``,
@@ -53,15 +54,16 @@ KEYS_MAX = 50
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _FINGERPRINT_KEY = secrets.token_bytes(32)
 
-# The sync that has to follow a mode change, an install or an uninstall
-# (``gateway_commands.SYNC_COMMAND`` is ``swe mcp sync swe --all --force``),
-# run one harness at a time so a failure names the harness it stopped at.
-# It adopts nothing: a page write that pulled other servers into the hub
-# would be a surprise, and the preview runs exactly these arguments.
+# The full sync (``swe mcp sync swe --all --force``), run one harness at a
+# time so a failure names the harness it stopped at. It adopts nothing: a
+# page write that pulled other servers into the hub would be a surprise,
+# and the preview runs exactly these arguments. A change runs it when its
+# catch-up box is ticked, and a service just added runs it for that one.
 FULL_SYNC = ["--force", "--no-interactive", "--no-adopt"]
-# What a mode change runs (``gateway_commands.GATEWAY_SYNC_COMMAND``): the
-# gateway's own entries alone. Its preview also reports the full sync's
-# catch-up apart, which the dialog offers as one unticked box.
+# What the strip's switch, the mode control and a service's On switch run
+# (``gateway_commands.GATEWAY_SYNC_COMMAND``, narrowed with ``--only`` for a
+# service): the gateway's own entries alone. Its preview also reports the
+# full sync's catch-up apart, which the sheet offers as one unticked box.
 GATE_SYNC = ["--gateway-only", "--no-interactive"]
 
 
@@ -495,13 +497,13 @@ def _parse_change(body: dict) -> dict:
         if not isinstance(change.get("on"), bool):
             raise PageError(422, "bad_on", "on must be true or false")
         return {"kind": kind, "id": _service_id(change), "on": change["on"]}
+    # The sync a failed change still owes: a service's alone (``id``), and
+    # the gateway's own entries alone (``scope: "gateway"``) unless the
+    # change's catch-up box was ticked.
+    scope = {"scope": "gateway"} if kind == "sync" and change.get("scope") == "gateway" else {}
     if kind == "sync" and change.get("id") is not None:
-        # The sync a failed service change still owes: that service only.
-        return {"kind": kind, "id": _service_id(change)}
-    if kind == "sync" and change.get("scope") == "gateway":
-        # The sync a failed mode change still owes: the gateway's entries alone.
-        return {"kind": kind, "scope": "gateway"}
-    return {"kind": kind}
+        return {"kind": kind, "id": _service_id(change), **scope}
+    return {"kind": kind, **scope}
 
 
 def _assume_flags(change: dict) -> list[str]:
@@ -520,12 +522,19 @@ def _assume_flags(change: dict) -> list[str]:
     return [f"--assume-{'shared' if change['on'] else 'unshared'}={change['id']}"]
 
 
-def _service_sync(name: str) -> list[str]:
-    """``swe mcp sync swe --all --only=NAME --force``'s arguments, one
+def _service_sync(name: str, gateway_only: bool = False) -> list[str]:
+    """``swe mcp sync swe --all --only=NAME --force``'s arguments, or with
+    ``gateway_only`` ``--gateway-only`` in place of ``--force``, one
     harness at a time (``_run_sync`` adds the harness)."""
     from swe.webapp.pages import mcp as page
 
-    return [f"--only={page.only_pattern(name)}", *FULL_SYNC]
+    return [f"--only={page.only_pattern(name)}", *(GATE_SYNC if gateway_only else FULL_SYNC)]
+
+
+def _with_catch_up(flags: list[str]) -> list[str]:
+    """The full sync in place of a ``--gateway-only`` one, narrowed the
+    same way: what a ticked catch-up box runs."""
+    return [*[f for f in flags if f.startswith("--only=")], *FULL_SYNC]
 
 
 def _missing_keys(service: str) -> list[str]:
@@ -539,12 +548,12 @@ def _missing_keys(service: str) -> list[str]:
 
 def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], list[str], str | None]:
     """``(sync flags, the harnesses it runs on, why none)`` for a change.
-    A mode change, an install or an uninstall syncs every harness: a mode
-    change the gateway's entries alone (``GATE_SYNC``; ``_apply`` swaps in
-    the full sync when the dialog's catch-up box is ticked), the others the
-    full sync. A
+    Each syncs the gateway's entries alone (``GATE_SYNC``; ``_apply`` swaps
+    in the full sync, narrowed the same way, when the sheet's catch-up box
+    is ticked). A mode change, an install or an uninstall syncs every
+    harness. A
     service switch, with the gateway on, syncs every harness for that one
-    service (``--only=NAME --force``), in either mode: in ``per_server``
+    service (``--only=NAME --gateway-only``), in either mode: in ``per_server``
     mode it swaps each harness between its own entry and its gateway URL;
     in ``single`` mode turning it off gives each connected harness its own
     copy (warp-gate stops serving it, so the one entry no longer reaches
@@ -552,8 +561,9 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
     the gateway off a switch is the hub flag alone: sync writes the same
     either way. So is turning a service off while one of its keys is not
     saved, since the copy could not be written: the note names the keys. A
-    ``sync`` change is the service's sync again, a mode change's (``scope:
-    "gateway"``), or the full one, after a failure."""
+    ``sync`` change is a service's sync again (``id``), or every server's,
+    after a failure: the gateway's entries alone with ``scope: "gateway"``,
+    else the full sync (a ticked box, or a service just added)."""
     from swe.mcp import gateway_commands as gc
 
     settings = settings or gc.current_settings()
@@ -574,12 +584,11 @@ def _sync_plan(change: dict, settings: dict | None = None) -> tuple[list[str], l
             # the hub flag changes and no sync is owed. A normal sync once the
             # key is saved adds the copy.
             return [], [], f"Off. Not added to your harnesses until you save {', '.join(missing)}."
-        return _service_sync(change["id"]), names, None
+        return _service_sync(change["id"], gateway_only=True), names, None
+    scoped = kind != "sync" or change.get("scope") == "gateway"
     if kind == "sync" and change.get("id"):
-        return _service_sync(change["id"]), names, None
-    if kind == "mode" or (kind == "sync" and change.get("scope") == "gateway"):
-        return list(GATE_SYNC), names, None
-    return list(FULL_SYNC), names, None
+        return _service_sync(change["id"], gateway_only=scoped), names, None
+    return list(GATE_SYNC if scoped else FULL_SYNC), names, None
 
 
 def _digest(path) -> str | None:
@@ -703,8 +712,8 @@ def _plan(change: dict) -> dict:
                 "files": [r["path"] for r in rows if r["changes"] and r["path"]],
                 "error": result["error"], "missing": result["report"].get("missing") or {}}
         if "catch_up" in result["report"]:
-            # A mode change: its own sync is the gateway's entries alone,
-            # and the rest a full sync would do is offered apart.
+            # Its own sync is the gateway's entries alone, and the rest a
+            # full sync would do is offered apart.
             catch_up = result["report"]["catch_up"]
             plan["services"] = result["report"].get("gateway_services") or []
             plan["catch_up"] = {"error": catch_up["error"], "harnesses": [
@@ -741,8 +750,9 @@ def _apply(ctx, body: dict) -> dict:
     fingerprint = body.get("fingerprint")
     if not isinstance(fingerprint, str) or not fingerprint:
         raise PageError(422, "no_fingerprint", "Apply needs the fingerprint of a preview.")
-    # The mode dialog's box: also run the catch-up its preview listed,
-    # which is the full sync in place of the gateway's entries alone.
+    # The sheet's box: also run the catch-up its preview listed, which is
+    # the full sync (narrowed the same way) in place of the gateway's
+    # entries alone.
     catch_up = body.get("catch_up", False)
     if not isinstance(catch_up, bool):
         raise PageError(422, "bad_catch_up", "catch_up must be true or false")
@@ -769,7 +779,7 @@ def _apply(ctx, body: dict) -> dict:
                 raise PageError(409, "catch_up_failed",
                                 f"The full sync would stop: {plan['catch_up']['error']} "
                                 "Nothing was changed.")
-            flags = list(FULL_SYNC)
+            flags = _with_catch_up(flags)
         before = _settings_now()
         kind = change["kind"]
         if kind == "service":
