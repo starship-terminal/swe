@@ -10,6 +10,8 @@ import queue
 import shutil
 import socket
 import stat
+import subprocess
+import sys
 import struct
 import tempfile
 import threading
@@ -5082,7 +5084,7 @@ class TestLocalApi(SatelliteCase):
 
         def replacement():
             checked.wait(WAIT)
-            with agent_mod.locked_beside(path):
+            with agent_mod._local_lock(path):
                 agent_mod._save_local(self.sat_home, dict(other))
 
         writer = threading.Thread(target=replacement)
@@ -5166,6 +5168,55 @@ class TestLocalApi(SatelliteCase):
         api.close()
         time.sleep(0.2)
         self.assertEqual(agent_mod.load_local(self.sat_home), {"token": self.token})
+
+    def test_the_lock_file_is_private(self):
+        lock = Path(str(agent_mod.local_file_for(self.sat_home)) + ".lock")
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+        # A lock file left wider by an older swe is tightened on next use.
+        os.chmod(lock, 0o644)
+        agent_mod.local_token(self.sat_home)
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+    def test_a_lock_holder_cannot_hang_the_writers(self):
+        # flock needs only a read-only descriptor: a stuck holder must cost
+        # a bounded wait and a clear error, never a hung start or close.
+        lock = str(agent_mod.local_file_for(self.sat_home)) + ".lock"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl,sys,time; f=open(sys.argv[1],'r'); "
+             "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); "
+             "time.sleep(30)", lock],
+            stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        home = self.sat_home
+        with patch.object(agent_mod, "LOCAL_LOCK_WAIT_S", 0.3):
+            started = time.monotonic()
+            with self.assertLogs(agent_mod.logger, "ERROR"):
+                with self.assertRaises(OSError):
+                    with agent_mod._local_lock(agent_mod.local_file_for(home)):
+                        pass
+            self.assertLess(time.monotonic() - started, 3)
+            # The record's writers fail the same way (U3: _record takes it).
+            with self.assertRaises(OSError):
+                self.agent.api._record()
+            # close() still closes, without its record write.
+            self.agent.api.close()
+            self.assertIsNone(self.agent.api.server)
+
+    def test_no_heal_once_the_server_is_gone(self):
+        # U4: close() drops the server, then clears the record under the
+        # lock; a heal that reaches the lock after that must not write.
+        api = self.agent.api
+        server, api.server = api.server, None
+        try:
+            path = agent_mod.local_file_for(self.sat_home)
+            path.write_text(json.dumps({"token": self.token}))
+            self.assertFalse(api._record())
+            self.assertEqual(agent_mod.load_local(self.sat_home),
+                             {"token": self.token})
+        finally:
+            api.server = server
 
     def test_closing_leaves_another_processs_record_alone(self):
         path = agent_mod.local_file_for(self.sat_home)

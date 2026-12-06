@@ -25,6 +25,7 @@ G15-satellite-keepers.md). Three more things live here:
 """
 
 import collections
+import contextlib
 import hmac
 import http.client
 import json
@@ -37,6 +38,11 @@ import ssl
 import sys
 import threading
 import time
+
+try:  # not on Windows: the local.json lock is then skipped
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 import urllib.error
 import urllib.request
 from urllib.parse import quote, urlparse
@@ -47,7 +53,7 @@ try:
 except ImportError:  # Windows: no flock, and no agent service to guard
     fcntl = None
 
-from swe.paths import atomic_write_text, locked_beside, remote_dir_for
+from swe.paths import atomic_write_text, remote_dir_for
 from swe.remote import attachments, catalog as catalog_mod, slash
 from swe.remote import inject, journal, protocol, sendq, supervise, tail
 from swe.remote import fork as fork_mod, usage as usage_mod
@@ -266,6 +272,7 @@ def _get_bytes(hub: str, path: str, credential: str,
 LOCAL_FILE = "local.json"          # the loopback API's token and address
 LOCAL_PORT = 8476                  # one below the hub's DEFAULT_PORT
 LOCAL_HEAL_S = 5.0                 # how often a serving API checks its record
+LOCAL_LOCK_WAIT_S = 5.0            # how long a local.json writer waits for the lock
 LOCAL_HOST = "127.0.0.1"
 # What a loopback caller is recorded as (commands, read state).
 LOCAL_DEVICE = "local"
@@ -296,6 +303,46 @@ def load_local(home: Path | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+@contextlib.contextmanager
+def _local_lock(path: Path):
+    """Hold ``flock`` on ``<path>.lock`` (``local.json.lock``) for a
+    read-check-write of local.json. A sibling, because the atomic rename
+    replaces local.json's inode. The lock file is made 0600 like the
+    record (an existing wider one is tightened), so no other account can
+    open it to hold the lock. The lock is tried without blocking and
+    retried for ``LOCAL_LOCK_WAIT_S``; past that the write fails with an
+    OSError and a logged error instead of hanging start or close."""
+    if fcntl is None:  # pragma: no cover
+        yield
+        return
+    lock = str(path) + ".lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        deadline = time.monotonic() + LOCAL_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    logger.error("local.json.lock held for over %.0f s by "
+                                 "another process: not writing local.json",
+                                 LOCAL_LOCK_WAIT_S)
+                    raise OSError(f"{lock} is held by another process")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def _save_local(home: Path | None, conf: dict) -> Path:
     path = local_file_for(home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -315,7 +362,7 @@ def local_token(home: Path | None = None) -> str:
     token."""
     path = local_file_for(home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with locked_beside(path):
+    with _local_lock(path):
         conf = load_local(home) or {}
         token = conf.get("token")
         if isinstance(token, str) and len(token) >= _TOKEN_BYTES:
@@ -509,9 +556,14 @@ class LocalApi:
         lock. ``force`` (at start) always writes; otherwise a record that
         already names this API is left as is, and one naming another live
         service is never touched. True when it wrote."""
+        # The token was made in start(), before any lock was taken: reading
+        # the property here could take the file lock again, on a second
+        # descriptor, and wait on itself.
+        token = self._token
+        assert token is not None, "_record runs only after start made the token"
         path = local_file_for(self.home)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with locked_beside(path):
+        with _local_lock(path):
             conf = load_local(self.home) or {}
             mine = self._mine()
             if not force:
@@ -521,14 +573,13 @@ class LocalApi:
                 if self.server is None:
                     return False
                 if all(conf.get(k) == v for k, v in mine.items()) \
-                        and conf.get("token") == self.local_token:
+                        and conf.get("token") == token:
                     return False
                 other = conf.get("pid")
                 if conf.get("url") and other != os.getpid() \
                         and _pid_alive(other):
                     return False
-            _save_local(self.home, {**conf, "token": self.local_token,
-                                    **mine})
+            _save_local(self.home, {**conf, "token": token, **mine})
             return True
 
     def _heal_loop(self, stop: threading.Event) -> None:
@@ -571,7 +622,7 @@ class LocalApi:
         path = local_file_for(self.home)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with locked_beside(path):
+            with _local_lock(path):
                 conf = load_local(self.home)
                 if not conf or conf.get("pid") != os.getpid() \
                         or conf.get("port") != self.port:

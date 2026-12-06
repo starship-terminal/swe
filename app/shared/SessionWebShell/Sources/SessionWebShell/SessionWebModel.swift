@@ -48,6 +48,9 @@ public final class SessionWebModel {
     @ObservationIgnored public var retryInterval: Duration = .seconds(3)
     /// How long a loaded page may take to draw before it counts as broken.
     @ObservationIgnored public var drawGrace: Duration = SessionWebLoad.drawGrace
+    /// How many draw checks in a row may go unanswered before the page
+    /// counts as broken (each bounded by `drawGrace`).
+    @ObservationIgnored public var drawAttempts = 4
     /// How long a load may stay unsettled before the timer retries anyway:
     /// a load WebKit cancelled with nothing after it never finishes.
     @ObservationIgnored public var loadPatience: Duration = .seconds(15)
@@ -233,24 +236,31 @@ public final class SessionWebModel {
         drawCheck?.cancel()
         guard let web = controller?.webView, !load.phase.coversPage else { return }
         let grace = drawGrace
+        let attempts = max(1, drawAttempts)
         drawCheck = Task { [weak self] in
-            // A page whose script never answers (its WebContent process
-            // stuck, seen behind a hung swe) counts as not drawn: without the
-            // bound the check waited forever and the page stayed blank.
-            switch await Self.drew(web, within: grace) {
-            case true?: return
-            case nil:
+            // No answer is not "not drawn": a page busy for a while after
+            // its load (a long session on a loaded Mac) answers late. It is
+            // asked again, each time bounded by `grace`, and only a page
+            // that stays silent `attempts` times, or says twice that it has
+            // not drawn, becomes `broken`.
+            var silent = 0
+            var notDrawn = 0
+            while !Task.isCancelled {
+                let answer = await Self.drew(web, within: grace)
                 guard !Task.isCancelled else { return }
-                self?.handle(.drew(false))
-                return
-            case false?:
-                break
+                shellLog.debug("draw check \(answer.map { $0 ? "drawn" : "not drawn" } ?? "no answer", privacy: .public)")
+                switch answer {
+                case true?:
+                    return
+                case false?:
+                    notDrawn += 1
+                    if notDrawn >= 2 { self?.handle(.drew(false)); return }
+                    try? await Task.sleep(for: grace)
+                case nil:
+                    silent += 1
+                    if silent >= attempts { self?.handle(.drew(false)); return }
+                }
             }
-            try? await Task.sleep(for: grace)
-            guard !Task.isCancelled else { return }
-            let drew = await Self.drew(web, within: grace) ?? false
-            guard !Task.isCancelled else { return }
-            self?.handle(.drew(drew))
         }
     }
 

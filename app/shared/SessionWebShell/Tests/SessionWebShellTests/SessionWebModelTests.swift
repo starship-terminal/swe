@@ -375,6 +375,28 @@ struct SessionWebModelTests {
         await until("broken") { model.phase == .broken("The session view did not load.") }
     }
 
+    @Test func aPageBusyForAWhileAfterItsLoadIsNotCalledBroken() async throws {
+        // Busy longer than one bounded check, shorter than all of them: the
+        // late answer counts, and the page is never covered.
+        let hub = Self.hub()
+        try await hub.start()
+        defer { hub.stop() }
+        let model = model(Source(.hub(origin: hub.origin, credential: Self.token)))
+        model.drawAttempts = 4   // 4 x 300 ms
+        defer { model.stop() }
+        model.open(key: "claude:busy")
+        await until("ready") { model.phase == .ready }
+        let web = try #require(model.controller?.webView)
+        web.evaluateJavaScript("setTimeout(() => { const t = Date.now(); while (Date.now() - t < 700) {} }, 0)",
+                               completionHandler: nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        let changes = PhaseLog(model)
+        model.handle(.loadFinished)
+        try? await Task.sleep(for: .milliseconds(1800))
+        #expect(model.phase == .ready)
+        #expect(changes.kinds.isEmpty, "the busy page was covered: \(changes.kinds)")
+    }
+
     @Test func aPageThatNeverDrawsIsCalledBroken() async throws {
         let hub = TinyHub { _ in .html("<!doctype html><p>no view here</p>") }
         try await hub.start()
