@@ -61,9 +61,13 @@ public enum SessionWebUnavailable: Equatable, Sendable {
     /// Nothing says where the hub is: on the Mac, no `local.json` (neither
     /// `swe remote serve` nor `swe remote agent` has run as this account).
     case notStarted
-    /// The hub's record exists but names no address: the Mac's loopback API
-    /// could not bind its port.
+    /// The hub's record exists but names no address: swe is not serving it
+    /// (it stopped, or could not bind its port).
     case notBound
+    /// The record names a process that is gone, another user's, or no longer
+    /// listening there: swe stopped without clearing it. The credential is
+    /// never sent.
+    case stopped
     /// The record is unreadable or not the shape swe writes.
     case unreadable
 }

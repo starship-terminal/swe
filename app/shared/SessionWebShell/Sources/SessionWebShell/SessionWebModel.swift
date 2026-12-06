@@ -48,6 +48,9 @@ public final class SessionWebModel {
     @ObservationIgnored public var retryInterval: Duration = .seconds(3)
     /// How long a loaded page may take to draw before it counts as broken.
     @ObservationIgnored public var drawGrace: Duration = SessionWebLoad.drawGrace
+    /// How long a load may stay unsettled before the timer retries anyway:
+    /// a load WebKit cancelled with nothing after it never finishes.
+    @ObservationIgnored public var loadPatience: Duration = .seconds(15)
 
     @ObservationIgnored private let source: @MainActor () -> SessionWebTarget
     @ObservationIgnored private let endpointID: String
@@ -64,6 +67,8 @@ public final class SessionWebModel {
     @ObservationIgnored private var refused: (once: Bool, credential: String?) = (false, nil)
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var drawCheck: Task<Void, Never>?
+    /// When the load in flight started.
+    @ObservationIgnored private var loadingSince: ContinuousClock.Instant?
 
     /// - Parameters:
     ///   - endpointID: the page-facing host, `swe-hub://<id>/`.
@@ -99,12 +104,17 @@ public final class SessionWebModel {
         startTimer()
     }
 
-    /// The page left the screen: no more retries, no loads in flight.
+    /// The page left the screen: no more retries, no loads in flight, and
+    /// the host's callbacks dropped, so a closure that captured the host's
+    /// view (which holds this model) cannot keep the model, its web view and
+    /// its WebContent process alive. `open` again starts it all afresh.
     public func stop() {
         timer?.cancel()
         timer = nil
         drawCheck?.cancel()
         drawCheck = nil
+        onBridge = nil
+        onOpenExternally = nil
         controller?.webView.stopLoading()
     }
 
@@ -131,6 +141,7 @@ public final class SessionWebModel {
             return
         }
         self.quiet = quiet
+        loadingSince = .now
         controller.loadSession(key: key)
     }
 
@@ -150,13 +161,16 @@ public final class SessionWebModel {
         }
         made.delegate = self
         made.onEvent = { [weak self] event in self?.handle(event) }
+        // Nothing goes to the port once the record stops naming it (swe
+        // stopped, or moved): not the token, not the page's requests.
+        made.handler.reachable = { [weak self] in self?.source().origin == origin }
         controller = made
         return made
     }
 
     /// The credential for a request to `origin`, read now; none once the hub
     /// has moved elsewhere, so it never follows the old address.
-    private func credential(for origin: URL) -> String? {
+    func credential(for origin: URL) -> String? {
         let target = source()
         return target.origin == origin ? target.credential : nil
     }
@@ -171,6 +185,7 @@ public final class SessionWebModel {
             checkDrawn()
         case .loadStarted:
             drawCheck?.cancel()
+            loadingSince = .now
         case .loadFailed(.unreachable), .requestFailed(.unreachable):
             // The hub may have moved port: a page on the old one never
             // comes back by itself.
@@ -248,8 +263,14 @@ public final class SessionWebModel {
     func tick() {
         // A quiet retry still loading keeps the published phase: let it
         // finish (the handler gives it 6 s) rather than cancel it with
-        // another load every tick.
-        if load.phase == .loading { return }
+        // another load every tick. A load that never settles (WebKit
+        // cancelled it and started nothing) is retried after `loadPatience`.
+        if load.phase == .loading {
+            if let since = loadingSince, ContinuousClock.now - since < loadPatience { return }
+            // Never settled: load again, quietly unless the spinner is up.
+            start(quiet: phase != .loading)
+            return
+        }
         switch phase {
         case .unavailable, .unreachable:
             start(quiet: true)

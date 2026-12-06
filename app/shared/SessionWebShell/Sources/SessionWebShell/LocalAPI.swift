@@ -21,8 +21,13 @@ public struct LocalAPI: Equatable, Sendable {
         case ready(LocalAPI)
         /// No file: no swe service has run on this Mac as this account.
         case missing
-        /// A token but no address: the API could not bind its port.
+        /// A token but no address: swe is not serving it (stopped, or it
+        /// could not bind its port).
         case notBound
+        /// An address whose process is gone, belongs to another user, or no
+        /// longer listens there: swe stopped without clearing the record,
+        /// and the port may be anyone's now. The token is never sent there.
+        case stopped
         /// Unreadable, not JSON, or not the shape swe writes.
         case invalid
 
@@ -32,6 +37,7 @@ public struct LocalAPI: Equatable, Sendable {
             case .ready(let api): return .hub(origin: api.origin, credential: api.token)
             case .missing: return .unavailable(.notStarted)
             case .notBound: return .unavailable(.notBound)
+            case .stopped: return .unavailable(.stopped)
             case .invalid: return .unavailable(.unreadable)
             }
         }
@@ -68,18 +74,20 @@ public struct LocalAPI: Equatable, Sendable {
         return .ready(LocalAPI(origin: origin, token: token, pid: pid))
     }
 
-    /// `http://` on 127.0.0.1, localhost or [::1], with an explicit port and
-    /// no path, query or user: the token is only ever sent to this Mac.
+    /// `http://` on 127.0.0.1 or localhost, with an explicit port and no
+    /// path, query or user: the token is only ever sent to this Mac. (swe
+    /// binds 127.0.0.1; `[::1]` is not accepted, since `HubEndpoint` cannot
+    /// pin an IPv6 literal.)
     static func loopbackOrigin(_ text: String) -> URL? {
         guard let parts = URLComponents(string: text), parts.scheme?.lowercased() == "http",
-              let host = parts.host?.lowercased(), ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host),
+              let host = parts.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host),
               let port = parts.port, (1...65535).contains(port),
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.path.isEmpty || parts.path == "/"
         else { return nil }
         var clean = URLComponents()
         clean.scheme = "http"
-        clean.host = host == "::1" ? "[::1]" : host
+        clean.host = host
         clean.port = port
         return clean.url
     }
@@ -115,6 +123,10 @@ public final class LocalAPIFile {
 
     public convenience init(home: URL) { self.init(url: LocalAPI.file(home: home)) }
 
+    /// The file as it is, with a recorded address that is no longer swe's
+    /// reported as `.stopped`. The file is parsed again only when it
+    /// changed; the process behind it is checked on every read, since it
+    /// can stop while the file stays.
     public func read() -> LocalAPI.Reading {
         var info = stat()
         guard stat(url.path, &info) == 0 else {
@@ -127,6 +139,87 @@ public final class LocalAPIFile {
             stamp = now
             last = LocalAPI.read(url)
         }
+        guard case .ready(let api) = last else { return last }
+        guard let pid = api.pid, let port = api.origin.port, serving(pid: pid, port: port) else { return .stopped }
         return last
     }
+
+    /// The last process found serving the port, by pid, port and start time
+    /// (a reused pid has another start time), and when: the socket scan runs
+    /// again after `scanTTL`, since a live swe can close its API.
+    private var served: (pid: Int32, port: Int, started: Int, at: ContinuousClock.Instant)?
+    /// How long a socket scan holds. The liveness and owner check runs on
+    /// every read regardless.
+    public var scanTTL: Duration = .seconds(2)
+    /// Swapped in tests.
+    var check: (Int32, Int) -> LocalAPIProcess.Verdict = { LocalAPIProcess.check(pid: $0, port: $1, scanSockets: true) }
+
+    private func serving(pid: Int32, port: Int) -> Bool {
+        let quick = LocalAPIProcess.check(pid: pid, port: port, scanSockets: false)
+        guard case .ours(let started) = quick else { return false }
+        if let served, served.pid == pid, served.port == port, served.started == started,
+           ContinuousClock.now - served.at < scanTTL { return true }
+        guard case .serving = check(pid, port) else {
+            served = nil
+            return false
+        }
+        served = (pid, port, started, .now)
+        return true
+    }
+}
+
+/// Whether the process a `local.json` names is still the swe that wrote it:
+/// alive, run by this user, and (on macOS) holding a listening TCP socket
+/// on the recorded port.
+public enum LocalAPIProcess {
+    public enum Verdict: Equatable, Sendable {
+        /// Alive, this user's; `started` is its start time (seconds).
+        case ours(started: Int)
+        /// Alive, this user's, and listening on the port.
+        case serving
+        case gone
+        case notOurs
+        case notListening
+    }
+
+    public static func check(pid: Int32, port: Int, scanSockets: Bool) -> Verdict {
+        guard pid > 0 else { return .gone }
+        if kill(pid, 0) != 0 { return errno == EPERM ? .notOurs : .gone }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0 else { return .gone }
+        guard info.kp_eproc.e_ucred.cr_uid == getuid() else { return .notOurs }
+        let started = Int(info.kp_proc.p_un.__p_starttime.tv_sec)
+        guard scanSockets else { return .ours(started: started) }
+        #if os(macOS)
+        return listens(pid: pid, port: port) ? .serving : .notListening
+        #else
+        return .serving
+        #endif
+    }
+
+    #if os(macOS)
+    /// One `proc_pidinfo` for the descriptor list, then one per socket.
+    static func listens(pid: Int32, port: Int) -> Bool {
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return false }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 16)
+        let got = fds.withUnsafeMutableBytes {
+            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+        }
+        guard got > 0 else { return false }
+        for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var socket = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.stride)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &socket, size) == size,
+                  socket.psi.soi_kind == SOCKINFO_TCP else { continue }
+            let tcp = socket.psi.soi_proto.pri_tcp
+            let local = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)))
+            if tcp.tcpsi_state == TSI_S_LISTEN, local == port { return true }
+        }
+        return false
+    }
+    #endif
 }

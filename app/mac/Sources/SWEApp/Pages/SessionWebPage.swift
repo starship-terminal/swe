@@ -16,7 +16,6 @@ import WebKit
 /// native chat for this open, the way G14's bar has it) and Details. Every state where the page can't show has native words
 /// (`SessionWebPhase`), never a blank view.
 struct SessionWebPage: View {
-    @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var colorScheme
     var row: SessionsModel.Row
     /// The list's title for the row (a hub name wins, as the native chat has it).
@@ -25,7 +24,21 @@ struct SessionWebPage: View {
     var onDetails: () -> Void
     /// Shows the native chat for this session instead.
     var onOldChat: () -> Void
-    @State private var model = MacSessionWeb.makeModel()
+    /// The page asked to open another session (`sweNative.open`).
+    var onOpenSession: (String) -> Void
+    @State private var model: SessionWebModel
+
+    init(row: SessionsModel.Row, title: String, onBack: @escaping () -> Void, onDetails: @escaping () -> Void,
+         onOldChat: @escaping () -> Void, onOpenSession: @escaping (String) -> Void,
+         makeModel: @MainActor () -> SessionWebModel = { MacSessionWeb.makeModel() }) {
+        self.row = row
+        self.title = title
+        self.onBack = onBack
+        self.onDetails = onDetails
+        self.onOldChat = onOldChat
+        self.onOpenSession = onOpenSession
+        _model = State(initialValue: makeModel())
+    }
 
     private var key: String { HubSessionRow.key(harness: row.session.harness, id: row.session.id) }
 
@@ -53,10 +66,15 @@ struct SessionWebPage: View {
         .background(Theme.panel)
         .task(id: key) {
             model.onOpenExternally = { NSWorkspace.shared.open($0) }
+            // Only what the bridge needs, never `self`: this view's state holds
+            // the model, so a closure holding the view would keep the model,
+            // its web view and WebContent process alive after the page closed.
+            let back = onBack
+            let open = onOpenSession
             model.onBridge = { message in
                 switch message {
-                case .back: onBack()
-                case .open(let key): app.openSessionChat(key: key)
+                case .back: back()
+                case .open(let key): open(key)
                 // The page asks the app to nudge its connection. On the Mac
                 // the page's own retries and the model's timer already do.
                 case .wake: break
@@ -66,6 +84,7 @@ struct SessionWebPage: View {
             model.open(key: key)
         }
         .onChange(of: colorScheme) { _, scheme in model.setAppearance(scheme == .dark ? .dark : .light) }
+        // `stop` also drops the bridge and link callbacks.
         .onDisappear { model.stop() }
     }
 
@@ -151,9 +170,6 @@ enum SessionWebWords {
     struct Screen: Equatable {
         var title: String
         var detail: String
-        /// Whether "Try again" is worth offering (the page retries some
-        /// phases by itself; the button just does it now).
-        var retry: Bool = true
     }
 
     static func screen(_ phase: SessionWebPhase, address: URL?) -> Screen? {
@@ -165,8 +181,11 @@ enum SessionWebWords {
             return Screen(title: "This Mac's session service hasn't started",
                           detail: "The new session view loads from swe on this Mac, which records its address in ~/.swe/data/remote/local.json when `swe remote serve` or `swe remote agent` starts. Start one of them and this view opens by itself.")
         case .unavailable(.notBound):
-            return Screen(title: "This Mac's session service couldn't open its port",
-                          detail: "Another program holds the port swe asked for. Pick a free one with `swe config set remote.local_port <port>` and restart swe remote; this view follows it.")
+            return Screen(title: "swe remote isn't serving sessions on this Mac",
+                          detail: "~/.swe/data/remote/local.json names no address: swe remote stopped, or couldn't open its port. Start `swe remote serve` or `swe remote agent`; if it's running, pick a free port with `swe config set remote.local_port <port>` and restart it. This view opens by itself once it's serving.")
+        case .unavailable(.stopped):
+            return Screen(title: "swe remote isn't running",
+                          detail: "~/.swe/data/remote/local.json still names an address, but the swe that wrote it is gone, so SWE sends nothing there. Start `swe remote serve` or `swe remote agent`; this view opens by itself once it's serving.")
         case .unavailable(.unreadable):
             return Screen(title: "SWE can't read where the session service is",
                           detail: "~/.swe/data/remote/local.json is unreadable or not what swe writes. Restarting swe remote writes it again.")
@@ -175,11 +194,10 @@ enum SessionWebWords {
                           detail: "Nothing answered at \(at ?? "its address"), and there's no saved copy of the view to show yet. Start `swe remote serve` or `swe remote agent`; this page tries again every few seconds.")
         case .refused:
             return Screen(title: "The session service refused SWE",
-                          detail: "It did not accept the token in ~/.swe/data/remote/local.json. If swe remote just restarted, the page reloads once the new token is written.")
+                          detail: "It did not accept the token in ~/.swe/data/remote/local.json. swe keeps that token across restarts and makes a new one only when the file is removed; this page reloads by itself when the token in the file changes.")
         case .notBuilt:
             return Screen(title: "This copy of swe has no new session view",
-                          detail: "The swe running on this Mac was built without the session view. Update swe, or use the old chat.",
-                          retry: false)
+                          detail: "The swe running on this Mac was built without the session view. Update swe and restart swe remote, then try again, or use the old chat.")
         case .broken(let words):
             return Screen(title: "The session view didn't load", detail: words)
         }
@@ -192,7 +210,7 @@ enum SessionWebWords {
         switch phase {
         case .savedCopy(let savedAt):
             let when = savedAt.map { " saved \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-            return "This Mac's session service isn't answering. Showing the copy\(when); it goes live when the service is back."
+            return "Showing the copy of this view\(when): this Mac's session service didn't send a live one. It goes live when the service answers."
         // `.reconnecting` has none: the page's own header and banner already
         // say the hub is not answering and when it tries again.
         default:
@@ -244,9 +262,7 @@ private struct SessionWebCover: View {
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
                     HStack(spacing: 8) {
-                        if screen.retry {
-                            Button("Try again", action: retry).primaryButton()
-                        }
+                        Button("Try again", action: retry).primaryButton()
                         Button("Use the old chat", action: oldChat).secondaryButton()
                     }
                     .padding(.top, 4)

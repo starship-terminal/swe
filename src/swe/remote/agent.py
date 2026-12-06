@@ -483,6 +483,24 @@ class LocalApi:
         server.server_close()
         if self.thread is not None:
             self.thread.join(timeout=3)
+        self._forget_address()
+
+    def _forget_address(self) -> None:
+        """Take ``url``, ``port`` and ``pid`` out of local.json once the
+        API stops, keeping the token: a reader (the Mac app) must never
+        send the token to whatever binds that port next. Only a record
+        this process wrote is touched; another swe that bound since
+        keeps its own."""
+        conf = load_local(self.home)
+        if not conf or conf.get("pid") != os.getpid() \
+                or conf.get("port") != self.port:
+            return
+        for name in ("url", "port", "pid"):
+            conf.pop(name, None)
+        try:
+            _save_local(self.home, conf)
+        except OSError:
+            logger.warning("could not clear the local API's address")
 
     def call(self, method: str, path: str, body: dict | None = None, *,
              device: str | None = None, timeout: float = 120.0

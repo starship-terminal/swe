@@ -82,7 +82,8 @@ private struct SessionsContent: View {
                             SessionWebPage(row: chat,
                                            title: model.hubOverlay.title(for: chat) ?? chat.session.title ?? chat.session.id,
                                            onBack: { self.chat = nil }, onDetails: { detail = chat },
-                                           onOldChat: { nativeChatRow = chat.id })
+                                           onOldChat: { nativeChatRow = chat.id },
+                                           onOpenSession: { [app] key in app.openSessionChat(key: key) })
                         } else {
                             SessionChatPage(row: chat, onBack: { self.chat = nil }, onDetails: { detail = chat },
                                             onMissing: {

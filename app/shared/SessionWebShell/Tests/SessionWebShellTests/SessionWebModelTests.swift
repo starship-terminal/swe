@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Observation
 import WebKit
 @testable import SessionWebShell
 
@@ -95,12 +96,10 @@ struct SessionWebModelTests {
         await until("unreachable") { model.phase == .unreachable }
 
         // The retries are quiet: no spinner flashes while the hub stays down.
-        var phases: Set<String> = []
-        for _ in 0..<12 {
-            phases.insert(model.phase.kind)
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(phases == ["unreachable"])
+        // Every change of the published phase is recorded, not a sample.
+        let changes = PhaseLog(model)
+        try? await Task.sleep(for: .milliseconds(800))
+        #expect(changes.kinds.isEmpty, "phase changed while the hub stayed down: \(changes.kinds)")
 
         // The hub starts on its port: the page comes up with no one pressing anything.
         let hub = Self.hub()
@@ -156,6 +155,136 @@ struct SessionWebModelTests {
             hub.requests.contains { $0.path == "/v1/ping" && $0.header("Authorization") == "Bearer tok-two" }
         }
         await until("ready") { model.phase == .ready }
+    }
+
+    @Test func aStaleRecordSendsNothingToWhoeverHoldsThePort() async throws {
+        // swe stopped without clearing local.json; something else bound the
+        // port. pid 999999 is no process: no request, token or not, goes there.
+        let stranger = TinyHub { _ in .html("<p>not swe</p>", status: 404) }
+        try await stranger.start()
+        defer { stranger.stop() }
+        let home = FileManager.default.temporaryDirectory.appending(path: "stale-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = LocalAPI.file(home: home)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"token": "secret-token-abc", "url": "\#(stranger.origin.absoluteString)", "pid": 999999}"#.utf8)
+            .write(to: file)
+        let reader = LocalAPIFile(url: file)
+        let model = SessionWebModel(endpointID: "local", dataStoreID: UUID(), cache: nil,
+                                    dataStore: { _ in .nonPersistent() }) { reader.read().target }
+        model.retryInterval = .milliseconds(100)
+        defer { model.stop() }
+        model.open(key: "claude:x")
+        #expect(model.phase == .unavailable(.stopped))
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(stranger.requests.isEmpty)
+        #expect(model.controller == nil)
+    }
+
+    @Test func theTokenNeverFollowsTheOldAddress() async throws {
+        // local.json now names hub B with a new token while the page is still
+        // on hub A: A must never see B's token (M5).
+        let a = TinyHub { request in
+            request.path.hasPrefix("/session/") ? .html(Self.page) : .json("{}", status: 401)
+        }
+        try await a.start()
+        defer { a.stop() }
+        let b = Self.hub(want: "tok-two")
+        try await b.start()
+        defer { b.stop() }
+        let source = Source(.hub(origin: a.origin, credential: Self.token))
+        let model = model(source)
+        defer { model.stop() }
+        a.setRoute { request in
+            if request.path.hasPrefix("/session/") { return .html(Self.page) }
+            return request.header("Authorization") == "Bearer \(Self.token)" ? .json("{}") : .json("{}", status: 401)
+        }
+        model.open(key: "claude:m5")
+        await until("ready on A") { model.phase == .ready }
+        let before = a.requests.count
+        source.target = .hub(origin: b.origin, credential: "tok-two")
+        await until("moved to B") { model.controller?.endpoint.origin == b.origin }
+        await until("ready on B") { model.phase == .ready }
+        // The handler's gate sends nothing more to A at all, and the
+        // credential is only ever handed out for the origin the file names.
+        #expect(a.requests.count == before || a.requests.dropFirst(before).allSatisfy {
+            $0.header("Authorization") == nil
+        })
+        #expect(a.requests.allSatisfy { $0.header("Authorization") != "Bearer tok-two" })
+        #expect(model.credential(for: a.origin) == nil)
+        #expect(model.credential(for: b.origin) == "tok-two")
+    }
+
+    @Test func aRecordThatStopsHoldingShutsThePageOff() async throws {
+        // swe stops (the reader now says `.stopped`) while the page is live:
+        // its own retries must not keep reaching the port.
+        let hub = TinyHub { request in
+            request.path.hasPrefix("/session/") ? .html(Self.page) : .json(#"{"ok":true}"#)
+        }
+        try await hub.start()
+        defer { hub.stop() }
+        let source = Source(.hub(origin: hub.origin, credential: Self.token))
+        let model = model(source)
+        defer { model.stop() }
+        model.open(key: "claude:gate")
+        await until("ready") { model.phase == .ready }
+        source.target = .unavailable(.stopped)
+        try? await Task.sleep(for: .milliseconds(250))   // requests already past the gate land
+        let settled = hub.requests.count
+        try? await Task.sleep(for: .milliseconds(600))   // four ping intervals
+        #expect(hub.requests.count == settled, "the page kept reaching a port swe no longer holds")
+    }
+
+    @Test func aControllerLeftBehindIsDetached() async throws {
+        // M8: the old controller's events must not reach the model once the
+        // hub moved, and its web view stops.
+        let first = Self.hub()
+        try await first.start()
+        let source = Source(.hub(origin: first.origin, credential: Self.token))
+        let model = model(source)
+        defer { model.stop() }
+        model.open(key: "claude:m8")
+        await until("ready") { model.phase == .ready }
+        let old = try #require(model.controller)
+        first.stop()
+        let second = Self.hub()
+        try await second.start()
+        defer { second.stop() }
+        source.target = .hub(origin: second.origin, credential: Self.token)
+        await until("the new controller") { model.controller !== old }
+        #expect(old.onEvent == nil)
+        #expect(old.delegate == nil)
+        await until("ready") { model.phase == .ready }
+        // An event from the old one changes nothing now.
+        old.onEvent?(.requestFailed(.unreachable))
+        #expect(model.phase == .ready)
+    }
+
+    @Test func aLoadThatNeverSettlesIsRetried() async throws {
+        let hub = Self.hub()
+        try await hub.start()
+        defer { hub.stop() }
+        let model = model(Source(.hub(origin: hub.origin, credential: Self.token)))
+        model.loadPatience = .milliseconds(300)
+        defer { model.stop() }
+        model.open(key: "claude:c")
+        await until("ready") { model.phase == .ready }
+        // WebKit cancelled a load and started nothing after it.
+        model.handle(.loadStarted)
+        model.handle(.loadFailed(.cancelled))
+        let loads = hub.requests.filter { $0.path == "/session/" }.count
+        await until("another load") { hub.requests.filter { $0.path == "/session/" }.count > loads }
+        await until("ready again") { model.phase == .ready }
+    }
+
+    @Test func stoppingDropsTheHostsCallbacks() async throws {
+        let model = model(Source(.unavailable(.notStarted)))
+        model.onBridge = { _ in }
+        model.onOpenExternally = { _ in }
+        model.open(key: "claude:s")
+        model.stop()
+        #expect(model.onBridge == nil)
+        #expect(model.onOpenExternally == nil)
     }
 
     @Test func aSlowLoadIsNotCancelledByTheRetryTimer() async throws {
@@ -242,4 +371,28 @@ struct SessionWebModelTests {
         await until("broken again") { model.phase == .broken("The session view did not load.") }
     }
 }
+}
+
+/// Every change of a model's published phase, by Observation, so a flash
+/// shorter than any sampling interval is still caught.
+@MainActor
+final class PhaseLog {
+    private(set) var kinds: [String] = []
+    private weak var model: SessionWebModel?
+
+    init(_ model: SessionWebModel) {
+        self.model = model
+        watch()
+    }
+
+    private func watch() {
+        guard let model else { return }
+        withObservationTracking { _ = model.phase } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, let model = self.model else { return }
+                self.kinds.append(model.phase.kind)
+                self.watch()
+            }
+        }
+    }
 }

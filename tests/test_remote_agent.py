@@ -5036,6 +5036,28 @@ class TestLocalApi(SatelliteCase):
             (f"http://127.0.0.1:{self.port}", self.port, os.getpid(),
              self.token))
 
+    def test_closing_forgets_the_address_and_keeps_the_token(self):
+        # A record left behind would send the token to whatever binds
+        # the port next (the Mac app reads url from this file).
+        self.agent.api.close()
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertEqual(conf, {"token": self.token})
+        mine = agent_mod.local_file_for(self.sat_home)
+        self.assertEqual(stat.S_IMODE(mine.stat().st_mode), 0o600)
+        # Bound again: the same token, a fresh address.
+        port = self.agent.api.start(0)
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertEqual((conf["token"], conf["port"], conf["pid"]),
+                         (self.token, port, os.getpid()))
+
+    def test_closing_leaves_another_processs_record_alone(self):
+        path = agent_mod.local_file_for(self.sat_home)
+        other = {"token": self.token, "url": "http://127.0.0.1:1",
+                 "port": 1, "pid": os.getpid() + 100000}
+        path.write_text(json.dumps(other))
+        self.agent.api.close()
+        self.assertEqual(agent_mod.load_local(self.sat_home), other)
+
     def test_the_token_is_in_no_log_line_and_no_response(self):
         self.seen = []
         records: list[str] = []

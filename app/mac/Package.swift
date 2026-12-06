@@ -77,6 +77,9 @@ let package = Package(
             name: "SWEWidgetsUITests",
             dependencies: ["SWEWidgetsUI"]
         ),
-        .testTarget(name: "SWEAppUITests", dependencies: ["SWEApp", "SWECore"]),
+        .testTarget(name: "SWEAppUITests", dependencies: [
+            "SWEApp", "SWECore",
+            .product(name: "SessionWebShell", package: "SessionWebShell"),
+        ]),
     ]
 )

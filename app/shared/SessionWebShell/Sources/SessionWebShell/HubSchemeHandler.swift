@@ -37,6 +37,11 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// the main document was, that the hub is back, or that it refused the
     /// credential (`SessionWebLoad`).
     public var onResponse: ((ShellAnswer) -> Void)?
+    /// Asked before each request: false means the hub's record no longer
+    /// holds (swe stopped, or moved), so nothing goes to the network. The
+    /// request is answered as if the hub were unreachable: from the saved
+    /// copy when there is one, else with a connection error.
+    public var reachable: (@MainActor () -> Bool)?
     /// Called when a request reached no answer at all: the hub gone with no
     /// saved copy, or a stream that broke part way. Cancels are not reported.
     public var onFailure: ((ShellFailure) -> Void)?
@@ -95,6 +100,10 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     public func start(_ task: SchemeTask, id: ObjectIdentifier) {
         let request = task.request
         let cacheable = cache != nil && CachePolicy.isCacheable(request)
+        if let reachable, !reachable() {
+            answerOffline(task, request: request, cacheable: cacheable)
+            return
+        }
         let outgoing: URLRequest
         let credential = credential()
         do {
@@ -113,6 +122,25 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
         dataTask.delegate = forward
         forward.dataTask = dataTask
         dataTask.resume()
+    }
+
+    /// The gate is shut: the saved copy for a cacheable GET, else the
+    /// error a refused connection gives.
+    private func answerOffline(_ task: SchemeTask, request: URLRequest, cacheable: Bool) {
+        let isMain = request.mainDocumentURL != nil && request.mainDocumentURL == request.url
+        if cacheable, let url = request.url, let cache,
+           let copy = cache.cachedResponse(for: CachePolicy.key(for: url)) {
+            task.didReceive(rewriter.pageResponse(for: url, status: copy.status, headers: copy.headers,
+                                                  credential: nil, source: .cache, savedAt: copy.savedAt))
+            task.didReceive(copy.body)
+            task.didFinish()
+            serve(CachePolicy.key(for: url), ShellAnswer(status: copy.status, source: .cache,
+                                                         savedAt: copy.savedAt, isMainDocument: isMain))
+            return
+        }
+        let error = URLError(.cannotConnectToHost)
+        task.didFailWithError(error)
+        failed(error)
     }
 
     /// WebKit no longer wants the answer (navigation away, `AbortController`,

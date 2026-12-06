@@ -27,6 +27,9 @@ public struct RequestRewriter: Sendable {
     static let ownedRequestHeaders: Set<String> = [
         "authorization", "cookie", "origin", "host", "referer",
         "x-swe-pair", "x-quiver-pair", "proxy-authorization",
+        // The loopback API records the caller as this device: only the
+        // shell may name one, never the page.
+        "x-swe-device",
         "connection", "content-length", "transfer-encoding",
     ]
 

@@ -31,12 +31,14 @@ import Testing
     }
 
     @Test func onlyLoopbackHTTPWithAPortIsAccepted() {
-        for url in ["http://localhost:8476", "http://[::1]:8476", "http://127.0.0.1:8476/"] {
+        for url in ["http://localhost:8476", "http://127.0.0.1:8476/"] {
             if case .ready = parse(#"{"token": "\#(Self.token)", "url": "\#(url)"}"#) {} else {
                 Issue.record("refused \(url)")
             }
         }
-        for url in ["https://127.0.0.1:8476", "http://10.0.0.2:8476", "http://example.com:8476",
+        // [::1] too: swe binds 127.0.0.1, and HubEndpoint cannot pin an IPv6
+        // literal, so accepting it would only end on "can't read" later.
+        for url in ["http://[::1]:8476", "https://127.0.0.1:8476", "http://10.0.0.2:8476", "http://example.com:8476",
                     "http://127.0.0.1", "http://127.0.0.1:0", "http://u:p@127.0.0.1:8476",
                     "http://127.0.0.1:8476/v1", "http://127.0.0.1:8476?x=1", "http://127.0.0.2:8476",
                     "http://127.0.0.1.evil.example:8476", "file:///tmp/x", ""] {
@@ -61,33 +63,99 @@ import Testing
         #expect(LocalAPI.file(home: home).path == "/Users/someone/.swe/data/remote/local.json")
     }
 
-    @MainActor @Test func theReaderFollowsTheFileAsItChanges() throws {
-        let dir = FileManager.default.temporaryDirectory.appending(path: "local-api-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let home = dir
+    func write(_ json: String, to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: file, options: .atomic)
+    }
+
+    func tempHome() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: "local-api-\(UUID().uuidString)")
+    }
+
+    @MainActor @Test func theReaderFollowsTheFileAsItChanges() async throws {
+        let hub = TinyHub { _ in .json("{}") }
+        try await hub.start()
+        defer { hub.stop() }
+        let home = tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
         let file = LocalAPI.file(home: home)
         let reader = LocalAPIFile(home: home)
+        reader.scanTTL = .zero
+        let me = getpid()
         #expect(reader.read() == .missing)
         #expect(LocalAPI.read(file) == .missing)
 
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(#"{"token": "\#(Self.token)"}"#.utf8).write(to: file, options: .atomic)
+        try write(#"{"token": "\#(Self.token)"}"#, to: file)
         #expect(reader.read() == .notBound)
 
         // swe rewrites it atomically once the port is bound: a new inode.
-        try Data(#"{"token": "\#(Self.token)", "url": "http://127.0.0.1:8476"}"#.utf8).write(to: file, options: .atomic)
+        // This test process is the "swe": it is alive, ours, and listening.
+        try write(#"{"token": "\#(Self.token)", "url": "\#(hub.origin.absoluteString)", "pid": \#(me)}"#, to: file)
         guard case .ready(let first) = reader.read() else { Issue.record("not ready"); return }
 
         // A new token (the file was removed and the hub made another).
         let other = String(repeating: "cd", count: 32)
-        try Data(#"{"token": "\#(other)", "url": "http://127.0.0.1:8476"}"#.utf8).write(to: file, options: .atomic)
+        try write(#"{"token": "\#(other)", "url": "\#(hub.origin.absoluteString)", "pid": \#(me)}"#, to: file)
         guard case .ready(let second) = reader.read() else { Issue.record("not ready"); return }
         #expect(first.token == Self.token)
         #expect(second.token == other)
 
-        try Data("{".utf8).write(to: file, options: .atomic)
+        // The listener goes away while the file stays: stopped, at once.
+        hub.stop()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(reader.read() == .stopped)
+
+        try write("{", to: file)
         #expect(reader.read() == .invalid)
         try FileManager.default.removeItem(at: file)
         #expect(reader.read() == .missing)
+    }
+
+    @MainActor @Test func aRecordWhoseProcessIsNotSwesSendsNothing() async throws {
+        let hub = TinyHub { _ in .json("{}") }
+        try await hub.start()
+        defer { hub.stop() }
+        let home = tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = LocalAPI.file(home: home)
+        let url = hub.origin.absoluteString
+        // No such process; root's launchd; no pid at all; this process, but
+        // a port nothing here listens on.
+        for (pid, port) in [("999999", hub.port), ("1", hub.port), (nil, hub.port), ("\(getpid())", UInt16(9))] {
+            let address = port == hub.port ? url : "http://127.0.0.1:\(port)"
+            let pidField = pid.map { #", "pid": \#($0)"# } ?? ""
+            try write(#"{"token": "\#(Self.token)", "url": "\#(address)"\#(pidField)}"#, to: file)
+            let reading = LocalAPIFile(home: home).read()
+            #expect(reading == .stopped, "pid \(pid ?? "none") port \(port)")
+            #expect(reading.target == .unavailable(.stopped))
+        }
+        #expect(LocalAPIProcess.check(pid: 999999, port: 1, scanSockets: true) == .gone)
+        #expect(LocalAPIProcess.check(pid: 1, port: 1, scanSockets: true) == .notOurs)
+        #expect(LocalAPIProcess.check(pid: getpid(), port: Int(hub.port), scanSockets: true) == .serving)
+        #expect(LocalAPIProcess.check(pid: getpid(), port: 9, scanSockets: true) == .notListening)
+    }
+
+    @MainActor @Test func theSocketScanRunsOncePerProcess() async throws {
+        let hub = TinyHub { _ in .json("{}") }
+        try await hub.start()
+        defer { hub.stop() }
+        let home = tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try write(#"{"token": "\#(Self.token)", "url": "\#(hub.origin.absoluteString)", "pid": \#(getpid())}"#,
+                  to: LocalAPI.file(home: home))
+        let reader = LocalAPIFile(home: home)
+        var scans = 0
+        reader.check = { pid, port in
+            scans += 1
+            return LocalAPIProcess.check(pid: pid, port: port, scanSockets: true)
+        }
+        for _ in 0..<20 { if case .ready = reader.read() {} else { Issue.record("not ready") } }
+        #expect(scans == 1)
+        // Past its TTL the scan runs again, and finds the listener gone.
+        reader.scanTTL = .zero
+        hub.stop()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(reader.read() == .stopped)
+        #expect(scans == 2)
     }
 }

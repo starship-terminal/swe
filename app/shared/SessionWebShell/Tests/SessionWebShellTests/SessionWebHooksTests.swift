@@ -111,6 +111,45 @@ struct SessionWebHooksTests {
         #expect(failures == [.unreachable], "the page's own stop is not a failure")
     }
 
+    @Test func aShutGateSendsNothingAndAnswersFromTheCopy() async {
+        let port = 20105
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(200, ["Content-Type": "text/html"])
+            reply.send("<div class=swe-sv></div>")
+            reply.finish()
+        }
+        let cache = tempCache()
+        let shell = handler(port: port, cache: cache)
+        var open = true
+        shell.reachable = { open }
+        let live = FakeTask("swe-hub://box/session/?key=a")
+        shell.start(live, id: live.id)
+        await live.waitForEnd()
+        let sent = StubProtocol.requests(port: port).count
+        open = false
+        var failures: [ShellFailure] = []
+        shell.onFailure = { failures.append($0) }
+        let page = FakeTask("swe-hub://box/session/?key=b", mainDocument: "swe-hub://box/session/?key=b")
+        shell.start(page, id: page.id)
+        await page.waitForEnd()
+        #expect(page.headers[ShellSource.header] == "cache")
+        let send = FakeTask("swe-hub://box/v1/sessions/b/message", method: "POST")
+        shell.start(send, id: send.id)
+        await send.waitForEnd()
+        #expect((send.error as? URLError)?.code == .cannotConnectToHost)
+        #expect(failures == [.unreachable])
+        #expect(StubProtocol.requests(port: port).count == sent, "a shut gate reached the network")
+    }
+
+    @Test func thePageCannotNameTheDevice() throws {
+        var page = URLRequest(url: URL(string: "swe-hub://box/v1/sessions/k/message")!)
+        page.httpMethod = "POST"
+        page.setValue("someone-elses-phone", forHTTPHeaderField: "X-SWE-Device")
+        let out = try RequestRewriter(endpoint: endpoint()).hubRequest(for: page, credential: "tok")
+        #expect(out.value(forHTTPHeaderField: "X-SWE-Device") == nil)
+        #expect(out.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+    }
+
     @Test func theSessionPageIsOneCopyForEveryKey() {
         let a = URL(string: "swe-hub://box/session/?key=claude:a")!
         let b = URL(string: "swe-hub://box/session/?key=codex:b")!
