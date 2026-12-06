@@ -60,6 +60,37 @@ enum WarpGateSample {
                          connected: connected(single: mode == WarpGate.single))
     }
 
+    /// A gateway-only dry run like the owner's machine: five harnesses,
+    /// eight shared services, Claude Desktop local only, and harnesses
+    /// behind on hub servers the full sync would also add.
+    static let shared = ["sr__context7", "sr__exa", "sr__firecrawl", "sr__github", "sr__linear", "sr__memory",
+                         "sr__notion", "sr__slack"]
+    static let catchUp = McpSyncReport.CatchUp(targets: [
+        .init(name: "claude", added: ["dv__sentry", "dv__vercel", "node_repl"]),
+        .init(name: "claude-desktop", added: ["dv__sentry", "dv__vercel", "node_repl"] + shared),
+        .init(name: "cursor", added: ["dv__playwright", "dv__sentry", "dv__vercel", "node_repl"]),
+        .init(name: "opencode", added: ["dv__playwright", "dv__sentry", "dv__vercel", "node_repl"]),
+        .init(name: "codex", added: ["dv__playwright", "dv__sentry", "dv__vercel"], updated: ["node_repl"]),
+    ])
+
+    static func turnOn(catchUp: McpSyncReport.CatchUp? = catchUp) -> McpSyncReport {
+        McpSyncReport(source: "swe", dryRun: true, selected: shared, targets: [
+            .init(name: "claude", gatewayEntry: "added", gatewayServices: shared, gatewayRemoved: Array(shared.prefix(5))),
+            .init(name: "claude-desktop", gatewayEntry: "unsupported", localOnly: true),
+            .init(name: "cursor", gatewayEntry: "added", gatewayServices: shared, gatewayRemoved: Array(shared.prefix(3))),
+            .init(name: "opencode", gatewayEntry: "added", gatewayServices: shared),
+            .init(name: "codex", gatewayEntry: "added", gatewayServices: shared, gatewayRemoved: Array(shared.prefix(4))),
+        ], gatewayOnly: true, gatewayServices: shared, catchUp: catchUp)
+    }
+
+    static let turnOff = McpSyncReport(source: "swe", dryRun: true, selected: shared, targets: [
+        .init(name: "claude", added: shared, gatewayEntry: "removed"),
+        .init(name: "claude-desktop", localOnly: true),
+        .init(name: "cursor", added: shared, gatewayEntry: "removed"),
+        .init(name: "opencode", added: shared, gatewayEntry: "removed"),
+        .init(name: "codex", added: shared, gatewayEntry: "removed"),
+    ], gatewayOnly: true, gatewayServices: shared, catchUp: catchUp)
+
     static let preview = McpSyncReport(source: "swe", dryRun: true, selected: [], targets: [
         .init(name: "claude", gatewayEntry: "added", gatewayServices: ["dv__github", "dv__linear", "pd__notion"],
               gatewayRemoved: ["dv__github", "dv__linear", "pd__notion"]),
@@ -218,6 +249,9 @@ enum OffscreenRender {
             ("connect-sheet-gateway-off", AnyView(WarpGateConnectBody(
                 endpoint: perServer.endpoint, rows: perServer.connected, enabled: false, mode: perServer.mode,
                 busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+            ("connect-sheet-gateway-off-single", AnyView(WarpGateConnectBody(
+                endpoint: single.endpoint, rows: single.connected, enabled: false, mode: single.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
             ("connect-sheet-failed", AnyView(WarpGateConnectBody(
                 endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
                 busy: "opencode", failure: "Cursor: its own server sits under the name warp-gate",
@@ -239,6 +273,37 @@ enum OffscreenRender {
             }
             #expect(abs(result.fitting.width - Theme.sheetWidth) <= 1, "\(name): \(result.fitting)")
             #expect(result.fitting.height <= size.height, "\(name): \(result.fitting)")
+        }
+    }
+
+    /// The dialog for turning one entry per harness on or off, in every
+    /// state the spec lists, light and dark, at the sheet's width.
+    @Test func theModeDialogKeepsItsWidth() async throws {
+        func body(_ direction: WarpGateModePlan.Direction, _ report: McpSyncReport?, ticked: Bool = false,
+                  previewError: String? = nil, running: Bool = false) -> AnyView {
+            AnyView(WarpGateModeBody(plan: WarpGateModePlan(direction: direction, report: report),
+                                     loaded: report != nil, previewError: previewError, running: running,
+                                     failure: nil, catchUp: .constant(ticked), cancel: {}, confirm: {}))
+        }
+        let stopped = McpSyncReport.CatchUp(error: "Not syncing: no value for MCP_LINEAR_API_KEY (used by sr__linear).")
+        let sheets: [(String, AnyView)] = [
+            ("mode-on-catch-up", body(.on, WarpGateSample.turnOn())),
+            ("mode-on-ticked", body(.on, WarpGateSample.turnOn(), ticked: true)),
+            ("mode-off", body(.off, WarpGateSample.turnOff)),
+            ("mode-catch-up-error", body(.on, WarpGateSample.turnOn(catchUp: stopped))),
+            ("mode-in-sync", body(.on, WarpGateSample.turnOn(catchUp: .init()))),
+            ("mode-loading", body(.on, nil)),
+        ]
+        let size = CGSize(width: Theme.sheetWidth, height: 760)
+        for (name, sheet) in Self.snapshots == nil ? [sheets[0], sheets[5]] : sheets {
+            for dark in Self.snapshots == nil ? [false] : [false, true] {
+                let result = try await OffscreenRender.run(name + (dark ? "-dark" : ""), size: size, dark: dark,
+                                                           snapshots: Self.snapshots) {
+                    sheet.background(Theme.dialog)
+                }
+                #expect(abs(result.fitting.width - Theme.sheetWidth) <= 1, "\(name): \(result.fitting)")
+                #expect(result.fitting.height <= size.height, "\(name): \(result.fitting)")
+            }
         }
     }
 

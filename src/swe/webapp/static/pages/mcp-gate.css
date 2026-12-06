@@ -238,6 +238,8 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
 .mcp-gate-mode-name { font-weight: 500; overflow-wrap: anywhere; }
 .mcp-gate-mode-what { color: var(--text-primary); overflow-wrap: anywhere; }
 .mcp-gate-mode-row.skipped .mcp-gate-mode-name, .mcp-gate-mode-row.skipped .mcp-gate-mode-what { color: var(--text-muted); }
+.mcp-gate-mode-row.same .mcp-gate-mode-what { color: var(--text-muted); }
+.mcp-gate-mode-what code { font-size: 12px; }
 .mcp-gate-mode-row.skipped .mcp-mark { opacity: .6; }
 .mcp-gate-catchup { display: flex; flex-direction: column; gap: 8px; animation: mcp-gate-in .18s ease-out both; }
 .mcp-gate-catchup .card-title .caption { font-weight: 400; }

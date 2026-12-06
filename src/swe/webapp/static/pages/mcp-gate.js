@@ -559,8 +559,11 @@ const GATE_CHANGES = {
  * one entry per harness on or off"). The Mac's WarpGateModePlan says the
  * same: keep the two in step (docs/ported-logic.md). */
 const gatePlural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/* "a", "a and b", "a, b and c". */
+const gateJoin = (names) => names.length < 2 ? names.join("")
+  : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 const gateFirst = (names, shown = 3) => names.length > shown
-  ? `${names.slice(0, shown).join(", ")} and ${names.length - shown} more` : names.join(", ");
+  ? `${names.slice(0, shown).join(", ")} and ${names.length - shown} more` : gateJoin(names);
 const gateCap = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
 
 function gateModeCount(plan, on) {
@@ -574,44 +577,52 @@ function gateModeTitle(plan, on) {
   return n ? `${verb} for ${gatePlural(n, "harness", "harnesses")}` : verb;
 }
 
-/* [text, html] of the lead: the entry's name in the code font. */
+/* The lead, as HTML: the entry's name in the code font. */
 function gateModeLead(plan, on) {
-  const m = gatePlural((plan.services || []).length, "shared service", "shared services");
+  const n = ((plan && plan.services) || []).length;
   const code = '<code class="mono">warp-gate</code>';
   const tail = "Nothing else in their configs changes.";
-  return on
-    ? `Each gets one entry, ${code}, which reaches the ${esc(m)}. ${tail}`
-    : `Each loses its ${code} entry and gets its own entry back for each of the ${esc(m)}. ${tail}`;
+  if (on) return `Each gets one entry, ${code}, which reaches the ${n ? `${esc(gatePlural(n, "shared service", "shared services"))}` : "shared services"}. ${tail}`;
+  return `Each loses its ${code} entry and gets its own entry back for each ${
+    n ? `of the ${esc(gatePlural(n, "shared service", "shared services"))}` : "shared service"}. ${tail}`;
 }
 
-/* One harness's row: { text, skipped }. */
+/* One harness's row: { text, skipped, changes }. A row that is skipped or
+ * changes nothing is drawn muted. */
 function gateModeRow(row) {
   const entries = (n) => gatePlural(n, "per-server entry", "per-server entries");
-  if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true };
-  if (row.entry === "conflict") return { text: "Skipped: has its own server named warp-gate", skipped: true };
-  const parts = [];
+  if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true, changes: false };
+  if (row.entry === "conflict") return { text: "Skipped: has its own server named warp-gate", skipped: true, changes: false };
   if (row.entry === "off") {
-    if (!row.updated.length) return { text: "Skipped: disconnected", skipped: true };
     const n = row.updated.length;
-    parts.push(`disconnected: ${n === 1 ? "1 entry becomes its own copy" : `${n} entries become their own copies`}`);
-  } else {
-    const head = { added: "adds warp-gate", kept: "already has warp-gate",
-      updated: "moves warp-gate to the new port", removed: "removes warp-gate" }[row.entry];
-    if (head) parts.push(head);
-    if (row.removed.length) parts.push(`removes ${entries(row.removed.length)}`);
-    if (row.added.length) parts.push(`puts back ${entries(row.added.length)}`);
-    if (row.updated.length) parts.push(`rewrites ${entries(row.updated.length)}`);
+    if (!n) return { text: "Skipped: disconnected", skipped: true, changes: false };
+    return { text: `Disconnected: ${n === 1 ? "1 entry becomes its own copy" : `${n} entries become their own copies`}`,
+      skipped: false, changes: true };
   }
-  let text = parts.length ? parts.join(", ") : "no change";
-  if (row.skipped.length) text += `; keeps its own ${gateFirst(row.skipped)}`;
-  return { text: gateCap(text), skipped: false };
+  const parts = [];
+  let changes = false;
+  const say = (text, change = true) => { parts.push(text); changes = changes || change; };
+  let addedSaid = false, removedSaid = false;
+  if (row.entry === "added") {
+    say("adds warp-gate");
+    if (row.removed.length) { say(`removes ${entries(row.removed.length)}`); removedSaid = true; }
+  } else if (row.entry === "removed") {
+    say("removes warp-gate");
+    if (row.added.length) { say(`puts back ${entries(row.added.length)}`); addedSaid = true; }
+  } else if (row.entry === "kept") say("already has warp-gate", false);
+  else if (row.entry === "updated") say("moves warp-gate to the new port");
+  if (!addedSaid && row.added.length) say(`adds ${entries(row.added.length)}`);
+  if (!removedSaid && row.removed.length) say(`removes ${entries(row.removed.length)}`);
+  if (row.updated.length) say(`rewrites ${entries(row.updated.length)}`);
+  if (row.skipped.length) say(`keeps its own ${gateJoin(row.skipped)}`, false);
+  return { text: parts.length ? gateCap(parts.join(", ")) : "No change", skipped: false, changes };
 }
 
 /* The catch-up box: null when there is none, else { label, lines, error }. */
 function gateCatchUp(plan) {
   const c = plan && plan.catch_up;
   if (!c || (!c.error && !c.harnesses.length)) return null;
-  if (c.error) return { label: "Also bring every harness level with the hub", lines: [`A full sync would stop: ${c.error}`], error: c.error };
+  if (c.error) return { label: `The full sync would stop: ${c.error}`, lines: [], error: c.error };
   const name = (h) => Fmt.mark(h).name;
   const missing = [...new Set(c.harnesses.flatMap((r) => r.added))].sort();
   const lacking = c.harnesses.filter((r) => r.added.length);
@@ -620,25 +631,26 @@ function gateCatchUp(plan) {
     lines.push(`Add ${gatePlural(missing.length, "hub server", "hub servers")} missing from ${gatePlural(lacking.length, "harness", "harnesses")}`);
     lines.push(gateFirst(missing));
   }
-  for (const r of c.harnesses) if (r.updated.length) lines.push(`Rewrite ${gateFirst(r.updated)} in ${name(r.harness)}`);
-  for (const r of c.harnesses) if (r.removed.length) lines.push(`Remove ${gateFirst(r.removed)} from ${name(r.harness)}`);
-  return { label: lines[0], lines: lines.slice(1), error: null };
+  for (const r of c.harnesses) if (r.updated.length) lines.push(`Rewrite ${gateJoin(r.updated)} in ${name(r.harness)}`);
+  for (const r of c.harnesses) if (r.removed.length) lines.push(`Remove ${gateJoin(r.removed)} from ${name(r.harness)}`);
+  return lines.length ? { label: lines[0], lines: lines.slice(1), error: null } : null;
 }
 
 function gateModeBody(p) {
   const plan = p.plan, on = p.change.value === "single";
   const rows = plan.harnesses.map((r) => {
-    const { text, skipped } = gateModeRow(r);
-    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : ""}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
-      <span class="mcp-gate-mode-what">${esc(text)}</span></li>`;
+    const { text, skipped, changes } = gateModeRow(r);
+    const what = esc(text).replace(/\bwarp-gate\b/, '<code class="mono">warp-gate</code>');
+    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
+      <span class="mcp-gate-mode-what">${what}</span></li>`;
   }).join("");
   const box = gateCatchUp(plan);
   const extra = box ? `<section class="mcp-gate-catchup" aria-labelledby="gate-catchup-title">
       <div class="card-title" id="gate-catchup-title">Also out of sync <span class="caption">(not changed unless ticked)</span></div>
       <label class="mcp-gate-check mcp-gate-catchup-box${box.error ? " disabled" : ""}"><input type="checkbox" id="gate-catchup"${
         p.catchUp && !box.error ? " checked" : ""}${box.error || p.working ? " disabled" : ""}>
-        <span class="mcp-gate-catchup-text"><span>${esc(box.label)}</span>${box.lines.map((l, i) =>
-          `<span class="caption${box.error ? " error-text" : ""}${i === 0 && !box.error && plan.catch_up.harnesses.some((r) => r.added.length) ? " mono" : ""}">${esc(l)}</span>`).join("")}</span></label>
+        <span class="mcp-gate-catchup-text"><span${box.error ? ' class="error-text"' : ""}>${esc(box.label)}</span>${box.lines.map((l, i) =>
+          `<span class="caption">${esc(l)}</span>`).join("")}</span></label>
     </section>` : "";
   return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>
     <ul class="mcp-gate-mode-rows">${rows}</ul>${extra}

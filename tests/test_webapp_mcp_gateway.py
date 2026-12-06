@@ -1283,10 +1283,20 @@ class TestGateScript(unittest.TestCase):
             "Adds warp-gate, removes 2 per-server entries", "Adds warp-gate",
             "Adds warp-gate, removes 1 per-server entry", "Already has warp-gate",
             "Moves warp-gate to the new port", "Removes warp-gate, puts back 2 per-server entries",
-            "Removes warp-gate; keeps its own api", "Skipped: takes local servers only",
+            "Removes warp-gate, keeps its own api", "Skipped: takes local servers only",
             "Skipped: has its own server named warp-gate", "Skipped: disconnected",
             "Disconnected: 1 entry becomes its own copy", "Disconnected: 2 entries become their own copies",
             "No change", "Rewrites 1 per-server entry"])
+        self.assertEqual(self.run_js("""process.stdout.write(JSON.stringify([
+          gateModeRow({ entry: null, local_only: false, added: ["a"], updated: [], removed: [], skipped: [] }),
+          gateModeRow({ entry: "kept", local_only: false, added: [], updated: [], removed: [], skipped: ["x", "y", "z"] }),
+          gateModeLead({ services: [] }, true).replace(/<[^>]+>/g, ""),
+          gateModeLead(null, false).replace(/<[^>]+>/g, "")]));"""), [
+            {"text": "Adds 1 per-server entry", "skipped": False, "changes": True},
+            {"text": "Already has warp-gate, keeps its own x, y and z", "skipped": False, "changes": False},
+            "Each gets one entry, warp-gate, which reaches the shared services. Nothing else in their configs changes.",
+            "Each loses its warp-gate entry and gets its own entry back for each shared service. "
+            "Nothing else in their configs changes."])
         self.assertEqual(got[14:20], [
             "Turn on Warp-Gate for 2 harnesses", "Turn off Warp-Gate", "Turn on Warp-Gate",
             "Turn off Warp-Gate for 1 harness",
@@ -1298,7 +1308,8 @@ class TestGateScript(unittest.TestCase):
                                    "error": None})
         self.assertIsNone(got[21])
         self.assertEqual(got[22]["error"], "Not syncing: no value for K")
-        self.assertEqual(got[22]["lines"], ["A full sync would stop: Not syncing: no value for K"])
+        self.assertEqual((got[22]["label"], got[22]["lines"]),
+                         ("The full sync would stop: Not syncing: no value for K", []))
 
     def test_reasons_come_from_the_word_warp_gate_sent(self):
         got = self.run_js("""process.stdout.write(JSON.stringify(

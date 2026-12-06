@@ -840,6 +840,8 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     case turnOn, turnOff
     /// "Use one entry per harness": `swe mcp gateway mode single`.
     case useSingleEntry
+    /// "Use one entry per service": `swe mcp gateway mode per_server`.
+    case usePerServer
     /// The sync an earlier change still owes: the hub was changed and
     /// the run that brings the harness files in line did not finish.
     case finishSync
@@ -857,6 +859,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOn: "on"
         case .turnOff: "off"
         case .useSingleEntry: "single"
+        case .usePerServer: "per_server"
         case .finishSync: "finish"
         case .share(let service, _): "share:\(service)"
         case .unshare(let service, _): "unshare:\(service)"
@@ -871,6 +874,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOn: "--assume-gateway=on"
         case .turnOff: "--assume-gateway=off"
         case .useSingleEntry: "--assume-mode=single"
+        case .usePerServer: "--assume-mode=per_server"
         case .finishSync, .syncService: nil
         case .share(let service, _): "--assume-shared=\(service)"
         case .unshare(let service, _): "--assume-unshared=\(service)"
@@ -881,8 +885,22 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// A narrowed run never takes the `warp-gate` entry out of a harness.
     public var service: String? {
         switch self {
-        case .turnOn, .turnOff, .useSingleEntry, .finishSync: nil
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .finishSync: nil
         case .share(let service, _), .unshare(let service, _), .syncService(let service, _): service
+        }
+    }
+
+    /// The mode switch: its sync changes the gateway's own entries and
+    /// nothing else (`--gateway-only`), and its dialog is drawn from a
+    /// `WarpGateModePlan`.
+    public var isModeChange: Bool { self == .useSingleEntry || self == .usePerServer }
+
+    /// Which way the mode switch goes; nil for any other change.
+    public var modeDirection: WarpGateModePlan.Direction? {
+        switch self {
+        case .useSingleEntry: .on
+        case .usePerServer: .off
+        default: nil
         }
     }
 
@@ -890,7 +908,8 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         switch self {
         case .turnOn: "Turn Warp-Gate on?"
         case .turnOff: "Turn Warp-Gate off?"
-        case .useSingleEntry: "Use one entry per harness?"
+        case .useSingleEntry: "Turn on Warp-Gate"
+        case .usePerServer: "Turn off Warp-Gate"
         case .finishSync: "Finish the sync?"
         case .share(_, let title): "Turn \(title) on?"
         case .unshare(_, let title): "Turn \(title) off?"
@@ -902,7 +921,8 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         switch self {
         case .turnOn: "Turn on and sync"
         case .turnOff: "Turn off and sync"
-        case .useSingleEntry: "Switch and sync"
+        case .useSingleEntry: "Turn on"
+        case .usePerServer: "Turn off"
         case .finishSync, .syncService: "Sync"
         case .share: "Turn on and sync"
         case .unshare: "Turn off and sync"
@@ -918,7 +938,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         if syncOwed { return true }
         switch self {
         case .turnOn, .turnOff, .finishSync, .share, .unshare, .syncService: return true
-        case .useSingleEntry: return gatewayEnabled
+        case .useSingleEntry, .usePerServer: return gatewayEnabled
         }
     }
 
@@ -930,6 +950,8 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
             "warp-gate stops. The sync below puts each shared server back as its own entry in every harness that had it."
         case .useSingleEntry:
             "Each harness gets one entry named warp-gate and reaches every service through it. The sync below removes the entry per shared server."
+        case .usePerServer:
+            "Each harness loses its warp-gate entry and gets its own entry back for each shared service."
         case .finishSync:
             "The gateway's settings were changed, but the sync after them did not finish, so some harness files still hold the old entries. The sync below brings them in line."
         case .share:
@@ -1116,6 +1138,16 @@ extension SweClient {
         if dryRun { args += ["--dry-run"] + assuming }
         return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
     }
+
+    /// The sync a mode change owes: the gateway's own entries in every
+    /// harness and nothing else (`--gateway-only`, which refuses `--force`
+    /// and never adopts). Its dry run also reports `catch_up`, what the
+    /// full sync above would change on top.
+    public func gatewayOnlySync(dryRun: Bool, assuming: [String] = []) async throws -> McpSyncReport {
+        var args = ["mcp", "sync", McpServer.hubSource, "--all", "--gateway-only"]
+        if dryRun { args += ["--dry-run"] + assuming }
+        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+    }
 }
 
 /// The Warp-Gate view's model: the gateway's status, the last service list
@@ -1260,8 +1292,13 @@ public final class WarpGateModel {
     }
 
     private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient,
-                      assuming: Bool) async throws -> McpSyncReport {
+                      assuming: Bool, catchUp: Bool = false) async throws -> McpSyncReport {
         let assuming = assuming ? [change.assumption].compactMap { $0 } : []
+        if change.isModeChange, !catchUp {
+            // The mode switch changes the gateway's own entries alone;
+            // the rest of what is out of sync runs only when ticked.
+            return try await swe.gatewayOnlySync(dryRun: dryRun, assuming: assuming)
+        }
         guard let service = change.service else {
             // The full sync, never a narrowed one: only a run that
             // settles every shared server may take the entry out of a
@@ -1278,8 +1315,11 @@ public final class WarpGateModel {
     ///   that syncs needs one, and it is read again first: when the files
     ///   changed since, nothing is changed and `WarpGatePlanChanged`
     ///   carries the new preview to confirm instead.
+    /// - Parameter catchUp: for a mode change, the box "Also out of
+    ///   sync" was ticked: the full sync runs in place of the gateway-only
+    ///   one, and the catch-up rows confirmed are compared too.
     @discardableResult
-    public func apply(_ change: WarpGateChange, approved: McpSyncReport?,
+    public func apply(_ change: WarpGateChange, approved: McpSyncReport?, catchUp: Bool = false,
                       swe: SweClient) async throws -> McpSyncReport? {
         try beginWrite()
         try Self.checkSyncable(change)
@@ -1294,7 +1334,9 @@ public final class WarpGateModel {
                 throw WarpGateFailure(message: "This change rewrites harness files: read its preview first.")
             }
             let now = try await preview(change, swe: swe)
-            guard now.targets == approved.targets else { throw WarpGatePlanChanged(report: now) }
+            guard now.targets == approved.targets, !catchUp || now.catchUp == approved.catchUp else {
+                throw WarpGatePlanChanged(report: now)
+            }
         }
         do {
             let named: String?
@@ -1302,6 +1344,7 @@ public final class WarpGateModel {
             case .turnOn: named = try await swe.gatewayInstall(true).sync
             case .turnOff: named = try await swe.gatewayInstall(false).sync
             case .useSingleEntry: named = try await swe.gatewayMode(WarpGate.single).sync
+            case .usePerServer: named = try await swe.gatewayMode(WarpGate.perServer).sync
             case .finishSync: named = nil
             // The hub flag can flip and the reply still not be read (a
             // timeout, an older swe): the sync is owed from the start, so
@@ -1321,7 +1364,15 @@ public final class WarpGateModel {
             var report: McpSyncReport?
             if named != nil || owed != nil {
                 if owed == nil { owed = change }
-                report = try await sync(for: change, dryRun: false, swe: swe)
+                if change.isModeChange {
+                    // With the box ticked the full sync runs; one that
+                    // fails still leaves the gateway-only sync owed, which
+                    // "Finish the sync" reruns.
+                    report = try await sync(for: change, dryRun: false, swe: swe, assuming: false,
+                                            catchUp: catchUp)
+                } else {
+                    report = try await sync(for: change, dryRun: false, swe: swe)
+                }
                 owed = nil
             }
             await load(swe: swe)
