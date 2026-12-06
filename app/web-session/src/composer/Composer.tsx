@@ -13,6 +13,7 @@ import { Menu, type MenuItem } from "./Menu";
 import { stepPrimary, type PrimaryAction, type PrimaryEvent, type PrimaryState } from "./primary";
 import { QueueTray } from "./QueueTray";
 import { RequestDock, SETTLE_MS } from "./RequestDock";
+import { SettingsChip } from "./settings";
 import { steerEffectOf, steerWording } from "./steer";
 import { MAX_MESSAGE_CHARS, submitMessage } from "./submit";
 import { cut, plural } from "./text";
@@ -47,8 +48,8 @@ export interface ComposerProps {
    */
   confirmMs?: number;
   /**
-   * The slot between the box and the buttons, for the model chip a later milestone brings (the store has no
-   * action to set a model yet, so nothing is drawn there now; see the spec).
+   * The slot between the box and the buttons. By default it holds the settings chip (G35), which is not drawn when
+   * the session offers nothing the page may change. A caller passes its own node, or `null` for an empty slot.
    */
   chip?: ReactNode;
 }
@@ -574,7 +575,7 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               rows={1}
               value={text}
             />
-            {chip !== null && chip !== undefined ? <div data-slot="model-chip">{chip}</div> : null}
+            {chip}
             {busyTurn ? (
               <RoundButton
                 aria-describedby={stopDisabled && refusalMessage !== null ? reasonId : undefined}
@@ -648,9 +649,19 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
  * The message bar, the approval and question dock, and the queued tray: everything over the bottom of the
  * timeline. A session that cannot be driven gets a bar with the reason in place of all of it.
  */
-export function Composer({ store, sessionKey, upload, settleMs = SETTLE_MS, holdMs = HOLD_MS, confirmMs = CONFIRM_MS, chip = null }: ComposerProps) {
+export function Composer({ store, sessionKey, upload, settleMs = SETTLE_MS, holdMs = HOLD_MS, confirmMs = CONFIRM_MS, chip }: ComposerProps) {
   const readOnly = useSessionStore(store, (s) => readOnlyReason(s.session.row ?? null));
+  // A part that failed tries again when the options change (the value that broke it may be gone).
+  const optionsView = useSessionStore(store, (s) => s.sessionOptions);
   const stage = useMemo<Upload>(() => upload ?? httpUpload(sessionKey), [upload, sessionKey]);
   if (readOnly !== null) return <ReadOnlyBar reason={readOnly} />;
-  return <Form key={sessionKey} chip={chip} confirmMs={confirmMs} holdMs={holdMs} sessionKey={sessionKey} settleMs={settleMs} store={store} upload={stage} />;
+  const slot =
+    chip === undefined ? (
+      <Guard fallback={<span data-composer-failed="chip" hidden />} message="The settings could not be shown." part="chip" resetKey={optionsView}>
+        <SettingsChip settleMs={settleMs} store={store} />
+      </Guard>
+    ) : (
+      chip
+    );
+  return <Form key={sessionKey} chip={slot} confirmMs={confirmMs} holdMs={holdMs} sessionKey={sessionKey} settleMs={settleMs} store={store} upload={stage} />;
 }

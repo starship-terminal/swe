@@ -1,0 +1,47 @@
+/* The settings sheet's own rules: where it sits and how it arrives. Colours come from tokens only, and motion runs
+ * only when the person has not asked for less of it.
+ *
+ * On a phone it is a sheet from the bottom edge of the view (above the home indicator or the keyboard); from 40rem
+ * it is a panel right-aligned with the bar's width, standing just above the bar (`--sv-composer-h` is the bar's
+ * height with what stacks over it, set on the view's host by Composer.tsx, which is also where the sheet is drawn). */
+.swe-sv .sv-sheet-align {
+  padding: 0;
+}
+
+.swe-sv .sv-sheet {
+  width: 100%;
+  padding-bottom: max(var(--safe-bottom, 0px), var(--keyboard-inset, 0px));
+  border-bottom-width: 0;
+}
+
+@media (min-width: 40rem) {
+  .swe-sv .sv-sheet-align {
+    padding-left: max(0.75rem, var(--safe-left, 0px));
+    padding-right: max(0.75rem, var(--safe-right, 0px));
+    padding-bottom: calc(var(--sv-composer-h, 0px) + 0.5rem);
+    align-items: flex-end;
+  }
+
+  .swe-sv .sv-sheet {
+    width: 26rem;
+    padding-bottom: 0;
+    border-bottom-width: 1px;
+  }
+}
+
+@keyframes sv-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(1.25rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .swe-sv .sv-sheet-enter {
+    animation: sv-sheet-in 220ms ease-out both;
+  }
+}
