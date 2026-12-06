@@ -29,6 +29,13 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// back to the saved copy quickly. Streams and sends keep URLSession's
     /// default.
     public var cacheableTimeout: TimeInterval = 6
+    /// After the hub failed to answer (a timeout, a refused connection, a
+    /// 502 to 504), cacheable GETs with a saved copy are answered from it at
+    /// once for this long, instead of each waiting out its own timeout: a
+    /// hung hub would otherwise hold a page of a dozen files for a minute.
+    /// Any live answer ends the window; streams and sends always try.
+    public var offlineWindow: TimeInterval = 10
+    private var offlineUntil: Date?
     /// Called for every answered request with its cache key and source,
     /// and for every refusal; the proof harness reports these.
     public var onServe: ((String, ShellSource) -> Void)?
@@ -104,6 +111,9 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
             answerOffline(task, request: request, cacheable: cacheable)
             return
         }
+        if cacheable, let until = offlineUntil, Date() < until, answerFromCopy(task, request: request) {
+            return
+        }
         let outgoing: URLRequest
         let credential = credential()
         do {
@@ -127,20 +137,25 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// The gate is shut: the saved copy for a cacheable GET, else the
     /// error a refused connection gives.
     private func answerOffline(_ task: SchemeTask, request: URLRequest, cacheable: Bool) {
-        let isMain = request.mainDocumentURL != nil && request.mainDocumentURL == request.url
-        if cacheable, let url = request.url, let cache,
-           let copy = cache.cachedResponse(for: CachePolicy.key(for: url)) {
-            task.didReceive(rewriter.pageResponse(for: url, status: copy.status, headers: copy.headers,
-                                                  credential: nil, source: .cache, savedAt: copy.savedAt))
-            task.didReceive(copy.body)
-            task.didFinish()
-            serve(CachePolicy.key(for: url), ShellAnswer(status: copy.status, source: .cache,
-                                                         savedAt: copy.savedAt, isMainDocument: isMain))
-            return
-        }
+        if cacheable, answerFromCopy(task, request: request) { return }
         let error = URLError(.cannotConnectToHost)
         task.didFailWithError(error)
         failed(error)
+    }
+
+    /// Answers `request` from its saved copy without touching the network;
+    /// false when there is none.
+    private func answerFromCopy(_ task: SchemeTask, request: URLRequest) -> Bool {
+        guard let url = request.url, let cache,
+              let copy = cache.cachedResponse(for: CachePolicy.key(for: url)) else { return false }
+        let isMain = request.mainDocumentURL != nil && request.mainDocumentURL == request.url
+        task.didReceive(rewriter.pageResponse(for: url, status: copy.status, headers: copy.headers,
+                                              credential: nil, source: .cache, savedAt: copy.savedAt))
+        task.didReceive(copy.body)
+        task.didFinish()
+        serve(CachePolicy.key(for: url), ShellAnswer(status: copy.status, source: .cache,
+                                                     savedAt: copy.savedAt, isMainDocument: isMain))
+        return true
     }
 
     /// WebKit no longer wants the answer (navigation away, `AbortController`,
@@ -155,12 +170,19 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     public var inFlight: Int { running.count }
 
     fileprivate func serve(_ key: String, _ answer: ShellAnswer) {
+        if answer.source == .network { offlineUntil = nil }
         onServe?(key, answer.source)
         onResponse?(answer)
+    }
+
+    /// The hub did not answer a request: start (or extend) the window.
+    fileprivate func wentOffline() {
+        offlineUntil = Date().addingTimeInterval(offlineWindow)
     }
     fileprivate func refused(_ refusal: ShellRefusal) { onRefuse?(refusal) }
     fileprivate func failed(_ error: Error) {
         let failure = ShellFailure(error)
+        if failure == .unreachable { wentOffline() }
         if failure != .cancelled { onFailure?(failure) }
     }
 
@@ -351,6 +373,7 @@ private final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendab
     @MainActor
     private func serveCached() {
         guard let copy = cachedCopy(), let handler else { return }
+        handler.wentOffline()
         stopped = true
         dataTask?.cancel()
         let page = handler.rewriter.pageResponse(for: pageRequest.url!, status: copy.status,

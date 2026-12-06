@@ -141,6 +141,50 @@ struct SessionWebHooksTests {
         #expect(StubProtocol.requests(port: port).count == sent, "a shut gate reached the network")
     }
 
+    @Test func onceTheHubFailsSavedCopiesAnswerAtOnce() async {
+        // A hung hub: every request would wait out the timeout. After the
+        // first failure the rest come from the copy without asking it.
+        let port = 20106
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(200, ["Content-Type": "text/css"])
+            reply.send("a{}")
+            reply.finish()
+        }
+        let shell = handler(port: port, cache: tempCache())
+        for name in ["a", "b", "c"] {
+            let warm = FakeTask("swe-hub://box/session/assets/\(name).css")
+            shell.start(warm, id: warm.id)
+            await warm.waitForEnd()
+        }
+        StubProtocol.route(port: port) { _, reply in reply.fail(URLError(.timedOut)) }
+        let first = FakeTask("swe-hub://box/session/assets/a.css")
+        shell.start(first, id: first.id)
+        await first.waitForEnd()
+        #expect(first.headers[ShellSource.header] == "cache")
+        let asked = StubProtocol.requests(port: port).count
+        for name in ["b", "c"] {
+            let task = FakeTask("swe-hub://box/session/assets/\(name).css")
+            shell.start(task, id: task.id)
+            await task.waitForEnd()
+            #expect(task.headers[ShellSource.header] == "cache")
+        }
+        #expect(StubProtocol.requests(port: port).count == asked, "the window still asked the hub")
+        // A send still tries, and a live answer ends the window.
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(200, ["Content-Type": "application/json"])
+            reply.send("{}")
+            reply.finish()
+        }
+        let send = FakeTask("swe-hub://box/v1/sessions/k/message", method: "POST")
+        shell.start(send, id: send.id)
+        await send.waitForEnd()
+        #expect(send.headers[ShellSource.header] == "network")
+        let again = FakeTask("swe-hub://box/session/assets/b.css")
+        shell.start(again, id: again.id)
+        await again.waitForEnd()
+        #expect(again.headers[ShellSource.header] == "network")
+    }
+
     @Test func thePageCannotNameTheDevice() throws {
         var page = URLRequest(url: URL(string: "swe-hub://box/v1/sessions/k/message")!)
         page.httpMethod = "POST"

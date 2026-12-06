@@ -191,7 +191,7 @@ enum SessionWebWords {
                           detail: "~/.swe/data/remote/local.json is unreadable or not what swe writes. Restarting swe remote writes it again.")
         case .unreachable:
             return Screen(title: "Can't reach this Mac's session service",
-                          detail: "Nothing answered at \(at ?? "its address"), and there's no saved copy of the view to show yet. Start `swe remote serve` or `swe remote agent`; this page tries again every few seconds.")
+                          detail: "swe remote is running at \(at ?? "its address") but didn't answer, and there's no saved copy of the view to show yet. If it stays stuck, restart `swe remote serve` or `swe remote agent`; this page tries again every few seconds.")
         case .refused:
             return Screen(title: "The session service refused SWE",
                           detail: "It did not accept the token in ~/.swe/data/remote/local.json. swe keeps that token across restarts and makes a new one only when the file is removed; this page reloads by itself when the token in the file changes.")
