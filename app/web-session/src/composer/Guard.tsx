@@ -5,6 +5,8 @@ interface Props {
   message: string;
   /** Which part failed, for tests and for a screen reader. */
   part: string;
+  /** What stands in for the part when it fails, instead of the sentence: a part in the bar has no room for one. */
+  fallback?: ReactNode;
   children: ReactNode;
   /** When this changes, a part that failed is tried again (the queue changed: the item that broke it may be gone). */
   resetKey?: unknown;
@@ -28,6 +30,7 @@ export class Guard extends Component<Props, { failed: boolean }> {
 
   override render(): ReactNode {
     if (this.state.failed) {
+      if (this.props.fallback !== undefined) return this.props.fallback;
       return (
         <p className="rounded-card border border-border px-3 py-2 text-xs text-secondary" data-composer-failed={this.props.part} role="note">
           {this.props.message}
