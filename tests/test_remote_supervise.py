@@ -2273,6 +2273,38 @@ class TestFolderWriters(unittest.TestCase):
                      ["less", "/var/log/claude"]):
             self.assertEqual(self._found(self.session, (830, 1, me, argv)), [], argv)
 
+    def test_a_script_path_with_a_space_is_one_word(self):
+        spaced = self.tmp / "Kai Smith" / "bin"
+        spaced.mkdir(parents=True)
+        (spaced / "claude").write_text("")
+        self.assertEqual(
+            supervise._argv_of(f"node {spaced}/claude --x"),
+            ["node", f"{spaced}/claude", "--x"])
+        self.assertEqual(
+            supervise._argv_of(f"/usr/bin/env FOO=1 node {spaced}/claude"),
+            ["/usr/bin/env", "FOO=1", "node", f"{spaced}/claude"])
+        me = os.getuid()
+        row = (840, 1, me, supervise._argv_of(f"node {spaced}/claude --x"))
+        self.assertEqual(self._found(self.session, row), [840])
+
+    def test_a_declared_interpreter_command_names_its_script_not_the_interpreter(self):
+        me = os.getuid()
+        registry = {"mine": {"capabilities": {"session": {
+            "argv": ["node", "/opt/tools/mine.js", "--stdio"]}}}}
+        self.assertEqual(supervise.harness_process_names("mine", registry),
+                         {"mine", "mine.js"})
+        mine = _session(tool="mine", path=str(self.work))
+        # An unrelated node server in the folder is not the harness.
+        self.assertEqual(self._found(mine, (850, 1, me, ["node", "/srv/dev-server.js"]),
+                                     registry=registry), [])
+        self.assertEqual(self._found(mine, (851, 1, me, ["node", "/opt/tools/mine.js"]),
+                                     registry=registry), [851])
+        # An interpreter with no script names nothing.
+        bare = {"mine": {"capabilities": {"acp": {"argv": ["python3"]}}}}
+        self.assertEqual(supervise.harness_process_names("mine", bare), {"mine"})
+        viaenv = {"mine": {"capabilities": {"session": {"argv": ["/usr/bin/env", "X=1", "node", "/x/mine.js"]}}}}
+        self.assertEqual(supervise.harness_process_names("mine", viaenv), {"mine", "mine.js"})
+
     def test_ps_text_is_read_as_an_argv_without_shell_parsing(self):
         self.assertEqual(supervise._argv_of('claude "what\'s next?"'),
                          ["claude", '"what\'s', 'next?"'])

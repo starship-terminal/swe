@@ -1372,15 +1372,24 @@ def _argv_of(command: str) -> list[str]:
     """``ps``'s text for one process as an argv. ``ps`` prints the
     arguments, it does not quote them: the text is split at white space
     (never by shell rules, which an unmatched quote defeats), except that
-    a program path with spaces in it is put back together by looking for
-    the first prefix that is a file."""
+    a word that starts a path (``/...``) and is not a file is put back
+    together with the words after it, up to the first prefix that is one:
+    the program's path or a script's, with a space in its folder's name
+    (``node /Users/Kai Smith/bin/claude``)."""
     tokens = command.split()
-    if tokens and tokens[0].startswith("/") and not os.path.exists(tokens[0]):
-        for end in range(2, len(tokens) + 1):
-            joined = " ".join(tokens[:end])
-            if os.path.isfile(joined):
-                return [joined, *tokens[end:]]
-    return tokens
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token.startswith("/") and not os.path.exists(token):
+            for end in range(i + 2, len(tokens) + 1):
+                joined = " ".join(tokens[i:end])
+                if os.path.isfile(joined):
+                    token, i = joined, end - 1
+                    break
+        out.append(token)
+        i += 1
+    return out
 
 
 def _process_table() -> list[tuple[int, int, int, list[str]]]:
@@ -1485,10 +1494,15 @@ def harness_process_names(tool_name: str, registry: dict | None = None) -> froze
             if isinstance(argv, list) and argv:
                 # `env FOO=1 prog`: the program is the first word that is not a variable.
                 words = [w for w in argv if isinstance(w, str)]
-                if words and os.path.basename(words[0]) == "env":
-                    words = [w for w in words[1:] if "=" not in w and not w.startswith("-")]
                 if words:
-                    add(words[0])
+                    # The name a running process shows: the program, or for
+                    # an interpreter the script it runs, never the interpreter.
+                    shown = _program_names(words)
+                    if _INTERPRETERS.match(shown[0]):
+                        if len(shown) > 1:
+                            add(shown[-1])
+                    else:
+                        add(shown[0])
     try:
         from swe.remote import acp
         from swe.remote.adapters.fallback import SESSION_FALLBACK
