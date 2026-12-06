@@ -91,6 +91,19 @@ describe("a plan approval in the dock", () => {
   });
 });
 
+describe("a kind with no row of its own", () => {
+  it("keeps the dock's words and text, whatever the kind is called", async () => {
+    const m = mount();
+    m.transport.on("/approval", ok, "POST");
+    await idle(m);
+    await feed(m, frame("approval.requested", 41, { request_id: "r9", kind: "constructor", prompt: "Run **ls**?" }, { turn_id: "t3" }));
+    await ready();
+    expect(answers(m).map(text)).toEqual(["Allow", "Deny"]);
+    expect(q(dock(m), "strong")).toBeNull();
+    expect((q(dock(m), "[data-dock-text]") as HTMLElement).className).toContain("max-h-40");
+  });
+});
+
 describe("the plan words", () => {
   it("name allow and deny, never a lasting answer", () => {
     expect(planWord("allow", {})).toBe("Approve plan");

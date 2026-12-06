@@ -1,6 +1,7 @@
 // What the G13 dock shows differently for a plan approval (G20): its words and the plan itself. Every rule of the dock
 // (the settle wait, one decision per request, answers keyed on the option's `kind`, a lasting answer never one press)
 // stays in the dock; this file only names things.
+import type { DockKind } from "../dock-kinds";
 import { clip } from "../../session/format";
 import { Prose } from "../../ui";
 
@@ -40,3 +41,11 @@ export function PlanText({ text }: { text: string }) {
  * short enough that the heading and the answers still fit the half of the view the composer may take at 1280x800 and 390x844.
  */
 export const PLAN_AREA = "max-h-48";
+
+/** The plan's row of the dock's kinds (src/features/dock-kinds.ts). */
+export const PLAN_DOCK: DockKind = {
+  word: planWord,
+  showsAgentName: (label) => !genericName(label),
+  Body: PlanText,
+  area: PLAN_AREA,
+};

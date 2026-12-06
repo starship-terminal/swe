@@ -22,7 +22,8 @@ The session view now shows:
 | File | What it holds |
 |---|---|
 | [`app/web-session/src/features/plan/`](../../app/web-session/src/features/plan/) | `PlanCard`, `PlanRequestRow`, the dock's plan words and body (`dock.tsx`), the screens' scenes |
-| [`app/web-session/src/composer/RequestDock.tsx`](../../app/web-session/src/composer/RequestDock.tsx) | nine lines: for kind `plan`, the words from `dock.tsx` and the plan as Markdown in a taller area; every dock rule unchanged |
+| [`app/web-session/src/features/dock-kinds.ts`](../../app/web-session/src/features/dock-kinds.ts) | `DOCK_KINDS`: per approval kind, the dock's words for the fixed answers, whether the agent's name for an answer shows, the text above the answers and its height cap. The plan is its one row; a new kind adds a row, not an edit to the dock |
+| [`app/web-session/src/composer/RequestDock.tsx`](../../app/web-session/src/composer/RequestDock.tsx) | ten lines: `Panel` looks the request's kind up in `DOCK_KINDS`; every dock rule unchanged |
 | [`app/web-session/src/features/tasks/`](../../app/web-session/src/features/tasks/) | `TaskRow`, `StopTask` (the two-press stop), `taskView` (status and elapsed time), the scenes |
 | [`app/web-session/src/core/reducer.ts`](../../app/web-session/src/core/reducer.ts), [`state.ts`](../../app/web-session/src/core/state.ts) | `planAt` (where the card sits), a task's `firstSeq`, `startedAt` and `endedAt` |
 | [`app/web-session/src/core/store.ts`](../../app/web-session/src/core/store.ts) | `stopTask(taskId)` |
@@ -98,9 +99,14 @@ nothing. A step `in_progress` spins only while the card's turn is open.
 **The plan approval.** In the dock (G13 rules unchanged: one panel for
 the oldest request, the 500 ms settle, one decision per request, the
 fixed answers keyed on the option's `kind`, a standing option never
-one press). For kind `plan` only the words change: allow is "Approve
-plan", deny is "Keep planning", and the plan (the prompt, Markdown)
-gets a taller area of its own above the answers. In the timeline the
+one press, the record of what was posted). The dock looks the kind up
+in `DOCK_KINDS`; for `plan` only the words and the text change: allow
+is "Approve plan", deny is "Keep planning", the hub's generic names
+("Allow", "Deny") are not shown under them, a lasting answer keeps the
+dock's own words, and the plan (the prompt, Markdown) gets an area of
+its own above the answers, `max-h-48` (12 rem) against a tool call's
+`max-h-40`: at 390x844 and 1280x800 the heading and the answers stay
+in view, the plan scrolls. In the timeline the
 request draws as a plan, collapsible, ending "Plan approved", "Kept
 planning" or the G12 reason.
 
