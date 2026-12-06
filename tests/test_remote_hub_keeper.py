@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1648,6 +1649,82 @@ class TestContinueInSwe(KeeperHubCase):
                          (409, "session_in_use"))
         self.assertIn("could not check", out["error"]["message"])
         self.assertEqual(self.keepers, [])
+
+    def test_a_kept_pane_is_never_a_keeper_continue(self):
+        # An observed row whose pane a keep left running is taken back as
+        # that pane: the row says `attach`, with no reason to show.
+        key = self.key
+        kept = {key: {"tmux": "swe-ab12cd", "mode": "tmux"}}
+        with mock.patch.object(catalog_mod, "_kept", return_value=kept):
+            self.srv.state.catalog.refresh()
+            status, out = self.call("GET", f"/v1/sessions?key={key}")
+        row = out["sessions"][0]
+        self.assertTrue(row["kept"])
+        self.assertEqual(row["continue_via"], "attach")
+        self.assertNotIn("continue_reason", row)
+
+    def test_the_writer_check_is_asked_again_inside_the_lock(self):
+        # The first ask passes; by the time the lock is held a terminal
+        # `claude` has appeared in the folder: no keeper starts.
+        answers = iter([[], [5151]])
+        with mock.patch.object(hub_mod.supervise, "local_folder_writer_pids",
+                               side_effect=lambda *a, **k: next(answers)):
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["error"]["code"]),
+                         (409, "session_in_use"))
+        self.assertIn("5151", out["error"]["message"])
+        self.assertEqual(self.keepers, [])
+        self.assertFalse(self.srv.state.runtime.owns(self.key))
+        self.assertEqual(self.srv.state.runtime._continue_locks, {})
+
+    def test_a_second_press_while_the_session_is_ours_runs_no_check(self):
+        # Once the first press has adopted the session, SWE's own agent is
+        # the process in the folder: a later press is answered from the
+        # runtime and never looks (the route for an owned session), and a
+        # press already waiting on the lock finds it owned before it asks.
+        self.plans.append({"turns": []})
+        self.assertEqual(self.post(self.key, "control", {"op": "attach"})[0], 200)
+        with mock.patch.object(hub_mod.supervise, "local_folder_writer_pids",
+                               return_value=[9999]) as check:
+            status, out = self.post(self.key, "control", {"op": "attach"})
+            self.assertEqual((status, out["note"]),
+                             (200, "already attached"))
+            asked = []
+            note = self.srv.state.runtime.continue_session(
+                self.key, self.session, check=lambda: asked.append(1))
+        self.assertEqual(note, "already continued in SWE")
+        self.assertEqual(asked, [])
+        check.assert_not_called()
+        self.assertEqual(len(self.keepers), 1)
+
+    def test_a_press_lock_exists_only_while_a_press_holds_it(self):
+        rt = self.srv.state.runtime
+        self.plans.append({"turns": []})
+        self.assertEqual(self.post(self.key, "control", {"op": "attach"})[0], 200)
+        self.assertEqual(rt._continue_locks, {})
+        # A second press waits on the first's lock: the key's entry stays
+        # until both are done, then goes.
+        waiting = threading.Event()
+        finished = []
+
+        def second():
+            with rt._continue_lock("claude:x"):
+                finished.append(1)
+
+        with rt._continue_lock("claude:x"):
+            self.assertEqual(list(rt._continue_locks), ["claude:x"])
+            thread = threading.Thread(target=second)
+            thread.start()
+            deadline = time.time() + WAIT
+            while rt._continue_locks["claude:x"][1] < 2 \
+                    and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(rt._continue_locks["claude:x"][1], 2)
+            self.assertEqual(finished, [])
+        thread.join(WAIT)
+        self.assertEqual(finished, [1])
+        self.assertEqual(rt._continue_locks, {})
+        del waiting
 
     def test_two_presses_in_the_same_instant_start_one_keeper(self):
         import time

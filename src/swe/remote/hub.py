@@ -4260,6 +4260,37 @@ class _Handler(BaseHTTPRequestHandler):
         self._emit_ownership(key)
         self._send_json(200, {"ok": True, "note": note})
 
+    def _writer_refusal(self, session) -> str | None:
+        """The message to refuse Continue in SWE with while another
+        process may still write ``session``, or None. Two checks: a
+        process of the harness that names the session's id, and any
+        process of the harness running in the session's folder (a plain
+        ``claude`` typed in a terminal names nothing). A check that
+        cannot run refuses too."""
+        writers = supervise._local_writer_pids(session)
+        if writers:
+            pids = ", ".join(str(pid) for pid in writers)
+            return (f"{session.tool_name} still has this session open in a "
+                    f"terminal (pid {pids}); quit it there, then continue "
+                    "here")
+        try:
+            folder_writers = supervise.local_folder_writer_pids(
+                session, self._state.home)
+        except supervise.WriterCheckFailed:
+            return (f"SWE could not check whether a {session.tool_name} "
+                    f"process is still running in {session.path}. Close it "
+                    "if it is, then try again.")
+        if folder_writers:
+            pids = ", ".join(str(pid) for pid in folder_writers)
+            return (f"A {session.tool_name} process is still running in "
+                    f"{session.path} (pid {pids}). Close it, then continue.")
+        return None
+
+    def _writers_or_refuse(self, session) -> None:
+        message = self._writer_refusal(session)
+        if message is not None:
+            raise runtime_mod.Refused(409, "session_in_use", message)
+
     def _continue_in_swe(self, key: str, row: dict, session,
                          body: dict) -> None:
         """Attach a terminal-started session by resuming it under a
@@ -4294,40 +4325,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         except OSError:
             pass
-        writers = supervise._local_writer_pids(session)
-        if writers:
-            pids = ", ".join(str(pid) for pid in writers)
-            self._send_error(409, "session_in_use", (
-                f"{session.tool_name} still has this session open in a "
-                f"terminal (pid {pids}); quit it there, then continue "
-                "here"))
-            return
-        # A plain `claude` typed in a terminal has no session id in its
-        # arguments, so the check above cannot see it. Any process of
-        # the harness running in the session's folder counts: a false
-        # refusal is one click of "quit it, then continue"; a miss is
-        # two processes writing one transcript.
-        try:
-            folder_writers = supervise.local_folder_writer_pids(
-                session, state.home)
-        except supervise.WriterCheckFailed:
-            self._send_error(409, "session_in_use", (
-                f"SWE could not check whether a {session.tool_name} "
-                f"process is still running in {session.path}. Close it "
-                "if it is, then try again."))
-            return
-        if folder_writers:
-            pids = ", ".join(str(pid) for pid in folder_writers)
-            self._send_error(409, "session_in_use", (
-                f"A {session.tool_name} process is still running in "
-                f"{session.path} (pid {pids}). Close it, then continue."))
+        refusal = self._writer_refusal(session)
+        if refusal is not None:
+            self._send_error(409, "session_in_use", refusal)
             return
         from swe.sessions.resume import account_env
 
         try:
             note = state.runtime.continue_session(
                 key, session, model=model or "", effort=effort or "",
-                env=account_env(session))
+                env=account_env(session),
+                # Asked again inside the session's lock, right before
+                # the keeper starts: the first ask can be old by then.
+                check=lambda: self._writers_or_refuse(session))
         except runtime_mod.Refused as exc:
             self._send_error(exc.status, exc.code, exc.message)
             return

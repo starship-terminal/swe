@@ -2179,21 +2179,33 @@ class TestFolderWriters(unittest.TestCase):
         return patch.object(supervise, "_process_table",
                             return_value=list(rows))
 
-    def test_this_process_and_a_keepers_agent_never_count(self):
-        me = os.getuid()
-        rows = [(os.getpid(), 1, me, "claude"), (500, 400, me, "claude"),
-                (600, 1, me, "claude")]
-        keeper = MagicMock(pid=400)
+    def _found(self, session, *rows, registry=None):
+        """What the check finds among ``rows`` (every one of them in the
+        session's folder)."""
         with self._table(*rows), \
-                patch("swe.remote.keeper.discovery.discover",
-                      return_value=[keeper]), \
                 patch.object(supervise, "_process_cwds",
                              side_effect=lambda pids: {p: str(self.work)
                                                        for p in pids}):
-            # 500 is a keeper's child, the hub's own pid is skipped: only
-            # the terminal's 600 is a writer.
-            self.assertEqual(
-                supervise.local_folder_writer_pids(self.session), [600])
+            return supervise.local_folder_writer_pids(
+                session, registry=registry if registry is not None else {})
+
+    def test_this_process_and_a_keepers_agent_never_count(self):
+        me = os.getuid()
+        rows = [(os.getpid(), 1, me, ["claude"]),
+                (400, 1, me, ["python3", "-m", "swe.remote.keeper",
+                              "--session=claude:x"]),
+                (500, 400, me, ["claude"]), (501, 500, me, ["claude"]),
+                (600, 1, me, ["claude"])]
+        with patch("swe.remote.keeper.discovery.discover", return_value=[]):
+            # 500 and 501 are under a keeper (found by its command line);
+            # the hub's own pid is skipped: only the terminal's 600 counts.
+            self.assertEqual(self._found(self.session, *rows), [600])
+        keeper = MagicMock(pid=300)
+        with patch("swe.remote.keeper.discovery.discover",
+                   return_value=[keeper]):
+            self.assertEqual(self._found(self.session,
+                                         (300, 1, me, ["something"]),
+                                         (301, 300, me, ["claude"])), [])
 
     def test_only_this_users_processes_are_looked_at(self):
         me = os.getuid()
@@ -2203,22 +2215,75 @@ class TestFolderWriters(unittest.TestCase):
             asked.extend(pids)
             return {p: str(self.work) for p in pids}
 
-        with self._table((700, 1, me, "claude"), (701, 1, me + 1, "claude")), \
+        with self._table((700, 1, me, ["claude"]),
+                         (701, 1, me + 1, ["claude"])), \
                 patch.object(supervise, "_process_cwds", side_effect=cwds):
-            self.assertEqual(
-                supervise.local_folder_writer_pids(self.session), [700])
+            self.assertEqual(supervise.local_folder_writer_pids(
+                self.session, registry={}), [700])
         self.assertEqual(asked, [700])
 
-    def test_the_binary_is_found_in_the_command_text(self):
-        run = supervise._runs_binary
-        self.assertTrue(run("/usr/local/bin/claude --resume x", "claude"))
-        self.assertTrue(run("claude \"what's next?\"", "claude"))
-        self.assertTrue(run("/Users/me/My Tools/claude --flag", "claude"))
-        self.assertTrue(run("/opt/claude", "claude"))
-        self.assertFalse(run("/usr/bin/vim notes.txt", "claude"))
-        self.assertFalse(run("/usr/bin/claudette --x", "claude"))
-        self.assertFalse(run("", "claude"))
-        self.assertFalse(run("node /x/claude-code-helper", "claude"))
+    def test_a_harness_is_known_by_the_names_harness_json_declares(self):
+        me = os.getuid()
+        registry = {"mine": {"command": "/opt/bin/mine-cli",
+                             "aliases": ["mc"], "process_names": ["mine-ui"],
+                             "capabilities": {
+                                 "session": {"argv": ["/usr/bin/env", "X=1", "mine-serve"]},
+                                 "acp": {"argv": ["mine-acp", "--acp"]}}}}
+        names = supervise.harness_process_names("mine", registry)
+        self.assertEqual(names, {"mine", "mine-cli", "mc", "mine-ui",
+                                 "mine-serve", "mine-acp"})
+        mine = _session(tool="mine", path=str(self.work))
+        for program in ("mine-cli", "mc", "mine-ui", "mine-serve", "mine-acp"):
+            self.assertEqual(self._found(mine, (800, 1, me, [f"/x/{program}"]),
+                                         registry=registry), [800], program)
+        # A name nothing declares is not found.
+        self.assertEqual(self._found(mine, (801, 1, me, ["/x/other-name"]),
+                                     registry=registry), [])
+
+    def test_the_cli_binary_of_a_harness_whose_tool_name_differs_is_found(self):
+        # cursor's terminal program is cursor-agent, qwen-code's is qwen:
+        # the ACP and session tables name them even with no registry entry.
+        me = os.getuid()
+        for tool, program in (("cursor", "cursor-agent"), ("qwen-code", "qwen"),
+                              ("claude", "claude")):
+            session = _session(tool=tool, path=str(self.work))
+            self.assertEqual(
+                self._found(session, (810, 1, me, [f"/opt/homebrew/bin/{program}"])),
+                [810], tool)
+
+    def test_a_script_run_by_an_interpreter_is_found_by_the_script(self):
+        me = os.getuid()
+        qwen = _session(tool="qwen-code", path=str(self.work))
+        for argv in (["node", "/opt/homebrew/bin/claude"],
+                     ["/opt/homebrew/opt/node/bin/node", "--no-warnings", "/opt/homebrew/bin/claude", "--x"],
+                     ["bun", "/home/me/.bun/bin/claude"],
+                     ["python3", "-u", "/usr/local/bin/claude"],
+                     ["/usr/bin/env", "FOO=1", "node", "/x/claude"],
+                     ["bash", "/x/claude"]):
+            self.assertEqual(self._found(self.session, (820, 1, me, argv)), [820], argv)
+        self.assertEqual(self._found(
+            qwen, (821, 1, me, ["/opt/homebrew/opt/node/bin/node", "/opt/homebrew/bin/qwen"])), [821])
+
+    def test_a_process_that_is_not_the_harness_is_not_found(self):
+        me = os.getuid()
+        for argv in (["/usr/bin/vim", "/home/me/claude"],
+                     ["vim", "claude"], ["/usr/bin/claudette", "--x"],
+                     ["node", "/x/other-script", "claude"],
+                     ["grep", "-r", "claude", "."],
+                     ["less", "/var/log/claude"]):
+            self.assertEqual(self._found(self.session, (830, 1, me, argv)), [], argv)
+
+    def test_ps_text_is_read_as_an_argv_without_shell_parsing(self):
+        self.assertEqual(supervise._argv_of('claude "what\'s next?"'),
+                         ["claude", '"what\'s', 'next?"'])
+        spaced = self.tmp / "My Tools"
+        spaced.mkdir()
+        (spaced / "claude").write_text("")
+        self.assertEqual(supervise._argv_of(f"{spaced}/claude --flag x"),
+                         [f"{spaced}/claude", "--flag", "x"])
+        self.assertEqual(supervise._argv_of("/no/such path/claude a"),
+                         ["/no/such", "path/claude", "a"])
+        self.assertEqual(supervise._argv_of(""), [])
 
     def test_a_check_that_cannot_run_is_not_a_clear(self):
         me = os.getuid()
@@ -2229,7 +2294,7 @@ class TestFolderWriters(unittest.TestCase):
         with self._table():
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise.local_folder_writer_pids(self.session)
-        with self._table((600, 1, me, "claude")), \
+        with self._table((600, 1, me, ["claude"])), \
                 patch.object(supervise, "_process_cwds",
                              side_effect=supervise.WriterCheckFailed("lsof")):
             with self.assertRaises(supervise.WriterCheckFailed):
@@ -2247,14 +2312,14 @@ class TestFolderWriters(unittest.TestCase):
         (root / "self").mkdir()  # not a process
         (root / "900").mkdir()   # gone before it was read
         self.assertEqual(sorted(supervise._proc_table(str(root))), [
-            (812, 1, 501, "/usr/local/bin/claude what's next?"),
-            (813, 812, 501, "vim")])
+            (812, 1, 501, ["/usr/local/bin/claude", "what's next?"]),
+            (813, 812, 501, ["vim"])])
 
     def test_the_table_comes_from_proc_on_linux_and_from_ps_elsewhere(self):
         with patch("os.path.isdir", return_value=True), \
                 patch.object(supervise, "_proc_table",
-                             return_value=[(1, 0, 0, "init")]) as proc:
-            self.assertEqual(supervise._process_table(), [(1, 0, 0, "init")])
+                             return_value=[(1, 0, 0, ["init"])]) as proc:
+            self.assertEqual(supervise._process_table(), [(1, 0, 0, ["init"])])
         proc.assert_called_once()
         with patch("os.listdir", side_effect=OSError("no /proc")), \
                 self.assertRaises(supervise.WriterCheckFailed):
@@ -2284,6 +2349,13 @@ class TestFolderWriters(unittest.TestCase):
             # A real error status.
             with patch("swe.remote.supervise.subprocess.run",
                        return_value=MagicMock(returncode=2, stdout="")):
+                with self.assertRaises(supervise.WriterCheckFailed):
+                    supervise._process_cwds([mine])
+            # An error status is a failed check even when it printed an
+            # answer for the process asked about.
+            answer = f"p{mine}\nn/some/where\n"
+            with patch("swe.remote.supervise.subprocess.run",
+                       return_value=MagicMock(returncode=2, stdout=answer)):
                 with self.assertRaises(supervise.WriterCheckFailed):
                     supervise._process_cwds([mine])
             # lsof not there at all.

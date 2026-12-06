@@ -27,6 +27,7 @@ Design: docs/specs/G8-hub-on-keepers.md.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -221,7 +222,7 @@ class SessionRuntime:
         self._at_refs: dict[str, bool] = {}
         # Keys closed read-only (resumed in a terminal): key -> reason.
         self._read_only: dict[str, str] = {}
-        self._continue_locks: dict[str, threading.Lock] = {}
+        self._continue_locks: dict[str, list] = {}
         self._titles: dict[str, str] = {}
 
     # -- opening ------------------------------------------------------
@@ -1507,11 +1508,16 @@ class SessionRuntime:
     # -- Continue in SWE ----------------------------------------------
 
     def continue_session(self, key: str, session, *, model: str = "",
-                         effort: str = "", env: dict | None = None) -> str:
+                         effort: str = "", env: dict | None = None,
+                         check=None) -> str:
         """Take a terminal-started session over: resume it by its own
         id under a keeper whose log starts at the journal's next seq.
         The caller has checked that it is idle and that nothing else
-        holds it. Returns a note; raises :class:`Refused`."""
+        holds it; ``check`` (a callable that raises :class:`Refused`) is
+        asked again inside the session's lock, right before the keeper
+        starts, because the check made before the lock can be minutes
+        old by the time a second press gets its turn. Returns a note;
+        raises :class:`Refused`."""
         store = self.store
         assert store is not None
         harness = session.tool_name
@@ -1522,14 +1528,29 @@ class SessionRuntime:
         # devices in the same instant must not both pass ``owns`` before
         # either adopts, and start two keepers.
         with self._continue_lock(key):
+            if self.owns(key):
+                return "already continued in SWE"
+            if check is not None:
+                check()
             return self._continue_locked(key, session, resolved, model, effort, env)
 
-    def _continue_lock(self, key: str) -> threading.Lock:
+    @contextlib.contextmanager
+    def _continue_lock(self, key: str):
+        """The session's continue lock, which exists only while a press
+        holds or waits for it."""
         with self._lock:
-            lock = self._continue_locks.get(key)
-            if lock is None:
-                lock = self._continue_locks[key] = threading.Lock()
-            return lock
+            entry = self._continue_locks.get(key)
+            if entry is None:
+                entry = self._continue_locks[key] = [threading.Lock(), 0]
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with self._lock:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    self._continue_locks.pop(key, None)
 
     def _continue_locked(self, key: str, session, resolved, model: str,
                          effort: str, env: dict | None) -> str:
