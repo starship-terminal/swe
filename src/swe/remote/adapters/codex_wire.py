@@ -554,6 +554,10 @@ class ThreadState(SessionCore):
         # ``userMessage`` items seen this turn.
         self._steers: list[_Expected] = []
         self._landed: set = set()
+        # The steps of the last ``turn/plan/updated``: a finished
+        # ``plan`` item carries the plan's text only, and must not wipe
+        # them (G20).
+        self._plan_steps: list[dict] = []
 
     # -- calls from the adapter ------------------------------------------
 
@@ -944,7 +948,8 @@ class ThreadState(SessionCore):
                 self.streams.pop(iid, None)
         elif kind == "plan":
             self.out(out, ev.plan_updated(
-                self.key, [], text=redact(text_of(item.get("text"))),
+                self.key, [dict(step) for step in self._plan_steps],
+                text=redact(text_of(item.get("text"))),
                 turn_id=self.tid(), ts=self.now()))
         elif kind == "contextCompaction":
             self._on_compacted(params, out)
@@ -993,6 +998,7 @@ class ThreadState(SessionCore):
                                              "pending")}
                  for step in params.get("plan") or ()
                  if isinstance(step, dict)]
+        self._plan_steps = items
         note = text_of(params.get("explanation"))
         self.out(out, ev.plan_updated(
             self.key, items, text=redact(note) if note else None,

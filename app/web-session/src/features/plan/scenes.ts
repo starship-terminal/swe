@@ -69,19 +69,27 @@ export async function planScene(scene: string, c: FeatureSceneContext): Promise<
       return true;
     }
     case "plan-approval":
+    case "plan-approval-three":
     case "plan-approved": {
       const ask = f("approval.requested", 108, {
         request_id: "plan-1",
         kind: "plan",
         prompt: PLAN_TEXT,
-        options: [
-          { id: "allow", label: "Allow", kind: "allow" },
-          { id: "deny", label: "Deny", kind: "deny" },
-        ],
+        options:
+          scene === "plan-approval-three"
+            ? [
+                { id: "allow", label: "Allow", kind: "allow" },
+                { id: "always", label: "Approve and accept edits from now on", kind: "allow", standing: true },
+                { id: "deny", label: "Deny", kind: "deny" },
+              ]
+            : [
+                { id: "allow", label: "Allow", kind: "allow" },
+                { id: "deny", label: "Deny", kind: "deny" },
+              ],
       });
       c.transport.frames(...opening, ...reading, f("tool.started", 107, { call_id: "c4", name: "ExitPlanMode", summary: "ExitPlanMode" }), ask, f("session.state", 109, { state: "waiting" }, null));
       // Past the dock's settle wait: the answers can be pressed.
-      if (scene === "plan-approval") await c.sleep(700);
+      if (scene !== "plan-approved") await c.sleep(700);
       if (scene === "plan-approved") {
         c.transport.frames(
           f("approval.resolved", 110, { request_id: "plan-1", source: "user", decision: "allow", by: "web" }),

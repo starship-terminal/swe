@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { all, btn, feed, frame, idle, mount, off, posts, q, settle, text, type Mounted } from "../../composer/harness";
+import { SHOWN_CHARS } from "../../session/format";
 import { genericName, planWord } from "./dock";
 
 const PLAN = "# Plan: append done\n\n## Steps\n1. Read **notes.txt**\n2. Append `done`";
@@ -45,6 +46,22 @@ describe("a plan approval in the dock", () => {
     expect(area.className).toContain("max-h-48");
     // The plan comes before the answers.
     expect(area.compareDocumentPosition(q(dock(m), "[data-dock-answers]") as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("cuts a 5 MB hostile plan, and the answers are still there", async () => {
+    const m = mount();
+    m.transport.on("/approval", ok, "POST");
+    await idle(m);
+    const hostile = "<div>".repeat(5000) + "<script>alert(1)</script><img src=x onerror=alert(1)>[a](javascript:alert(1)) " + "x".repeat(5_000_000);
+    await feed(m, frame("turn.started", 40, {}, { turn_id: "t3" }), frame("approval.requested", 41, { request_id: "p1", kind: "plan", prompt: hostile }, { turn_id: "t3" }));
+    await ready();
+    const area = q(dock(m), "[data-dock-text]") as HTMLElement;
+    expect(area.textContent?.length ?? 0).toBeLessThan(SHOWN_CHARS + 200);
+    expect(text(area)).toContain("more characters not shown.");
+    expect(q(area, "script")).toBeNull();
+    expect(q(area, "img")).toBeNull();
+    expect(q(area, 'a[href^="javascript"]')).toBeNull();
+    expect(answers(m).map(text)).toEqual(["Approve plan", "Keep planning"]);
   });
 
   it("keeps its answers off while it settles", async () => {

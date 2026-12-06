@@ -274,6 +274,23 @@ class TestCodexPlans(unittest.TestCase):
             [("Read the code", "completed"), ("Fix the bug", "in_progress"),
              ("Run tests", "pending"), ("Odd", "pending")])
 
+    def test_a_finished_plan_item_keeps_the_steps(self):
+        # synthetic: the steps, then the finished plan item (text only).
+        lines = _inject(
+            _load(self.DIR / "hello.jsonl"),
+            lambda line: line.get("msg", {}).get("method") == "turn/started",
+            [{"method": "turn/plan/updated", "params": {
+                "plan": [{"step": "Read", "status": "completed"},
+                         {"step": "Fix", "status": "inProgress"}]}},
+             {"method": "item/completed", "params": {"item": {
+                 "type": "plan", "id": "plan-1",
+                 "text": "Read, then fix."}}}])
+        plans = _of(codex_wire.replay(lines), "plan.updated")
+        self.assertEqual(len(plans), 2)
+        self.assertEqual(plans[1]["data"]["text"], "Read, then fix.")
+        self.assertEqual(plans[1]["data"]["items"], plans[0]["data"]["items"])
+        self.assertEqual(len(plans[1]["data"]["items"]), 2)
+
     def test_a_plan_outside_a_turn_is_dropped(self):
         lines = _inject(
             _load(self.DIR / "hello.jsonl"),

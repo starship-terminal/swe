@@ -16,6 +16,7 @@ const SCENES = {
   default: "scene=default",
   "plan-card": "scene=plan-card",
   "plan-approval": "scene=plan-approval",
+  "plan-approval-three": "scene=plan-approval-three",
   "plan-approved": "scene=plan-approved&click=Plan",
   "tasks-running": "scene=tasks-running",
   "tasks-finished": "scene=tasks-finished&click=Look%20for%20timing",

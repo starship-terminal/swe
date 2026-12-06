@@ -37,10 +37,11 @@ export function PlanText({ text }: { text: string }) {
 }
 
 /**
- * The dock's text area for a plan: taller than for a tool call (`max-h-40`), so the plan reads above the answers, and
- * short enough that the heading and the answers still fit the half of the view the composer may take at 1280x800 and 390x844.
+ * The dock's text area for a plan: taller than a tool call's (`max-h-40`) from `sm` up, so the plan reads above the
+ * answers; on a phone the same as a tool call's, so the heading and up to three fixed answers (two rows of buttons)
+ * still fit the half of the view the composer may take at 390x844. The plan scrolls inside it.
  */
-export const PLAN_AREA = "max-h-48";
+export const PLAN_AREA = "max-h-40 sm:max-h-48";
 
 /** The plan's row of the dock's kinds (src/features/dock-kinds.ts). */
 export const PLAN_DOCK: DockKind = {

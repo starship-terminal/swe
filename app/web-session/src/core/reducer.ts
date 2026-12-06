@@ -546,10 +546,10 @@ const AGENT_GONE = new Set(["agent_down", "parked", "closed"]);
  */
 function loseTasks(s: SessionState, seq: number, ts: number): void {
   const before = seq > 0 ? seq : Infinity;
-  if (!s.tasks.some((t) => t.status === "running" && t.lost !== true && (t.firstSeq ?? Infinity) < before)) return;
-  s.tasks = s.tasks.map((t) =>
-    t.status === "running" && t.lost !== true && (t.firstSeq ?? Infinity) < before ? { ...t, lost: true, endedAt: ts } : t,
-  );
+  // A task known only from a snapshot's `tasks` was running at that snapshot's head (its `seq`).
+  const ran = (t: TaskInfo) => t.status === "running" && t.lost !== true && (t.firstSeq ?? t.seq) < before;
+  if (!s.tasks.some(ran)) return;
+  s.tasks = s.tasks.map((t) => (ran(t) ? { ...t, lost: true, endedAt: ts } : t));
 }
 
 /**

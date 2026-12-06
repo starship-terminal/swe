@@ -6,6 +6,7 @@ import { applyHistory } from "../../core/reducer";
 import { snapshotFrame } from "../../core/test-support";
 import { buildRows, type Row } from "../../session/model";
 import { all, bodyOf, button, click, frame, q, settle, setup, text } from "../../session/test-harness";
+import { SHOWN_CHARS } from "../../session/format";
 import { STEP_SHOWN, STEPS_SHOWN } from "./model";
 
 const steps = (...list: [string, string][]) => list.map(([status, words]) => ({ text: words, status }));
@@ -148,6 +149,12 @@ describe("the plan card, drawn", () => {
     expect(text(q(card, "li")).length).toBeLessThan(STEP_SHOWN + 20);
   });
 
+  it("cuts a 5 MB plan text as the timeline cuts a reply", async () => {
+    const { card } = await shown(FIRST, { text: "w ".repeat(2_500_000) });
+    expect((q(card, '[data-untrusted="plan-text"]')?.textContent ?? "").length).toBeLessThan(SHOWN_CHARS + 200);
+    expect(text(card)).toContain("more characters not shown.");
+  });
+
   it("a card that cannot be drawn says so, and the rest of the timeline stays", async () => {
     const { t } = await shown([{ text: null, status: "pending" } as never]);
     expect(text(q(t.el, '[data-row-kind="plan"] [data-row="failed"]'))).toBe("This item could not be shown.");
@@ -183,6 +190,21 @@ describe("a plan approval in the timeline", () => {
     await click(button(row(t), "Show plan"));
     expect(text(q(row(t), "h2"))).toBe("Plan: append done");
     expect(text(q(row(t), "strong"))).toBe("notes.txt");
+  });
+
+  it("cuts a 5 MB plan behind the disclosure", async () => {
+    const t = setup();
+    const body = bodyOf("default");
+    await settle(() =>
+      void t.transport.last.send(
+        snapshotFrame({ ...body, messages: [], plan: null, tasks: [], state: "running", open_turn: "t1" }),
+        frame("session.state", 0, { state: "running", live: [], pending: [], head: body.head, epoch: 0 }),
+        frame("approval.requested", 42, { request_id: "p1", kind: "plan", prompt: "p ".repeat(2_500_000) }, { turn_id: "t1" }),
+      ),
+    );
+    await click(button(row(t), "Show plan"));
+    expect((q(row(t), '[data-untrusted="plan"]')?.textContent ?? "").length).toBeLessThan(SHOWN_CHARS + 200);
+    expect(text(row(t))).toContain("more characters not shown.");
   });
 
   it("approved: says Plan approved", async () => {

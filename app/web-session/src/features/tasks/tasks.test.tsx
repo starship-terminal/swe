@@ -10,6 +10,7 @@ import { buildRows, type Row } from "../../session/model";
 import { all, bodyOf, button, click, frame, q, settle, setup, text } from "../../session/test-harness";
 import { useToggles } from "../../session/WorkGroup";
 import { elapsed, shownStatus, stopOffered, taskAnchors } from "./model";
+import { NAME_SHOWN } from "../../composer/text";
 import { STOP_SETTLE_MS } from "./StopTask";
 import { TaskRow } from "./TaskRow";
 
@@ -107,6 +108,39 @@ describe("a task in the state (reducer and rows)", () => {
     expect(rowsOf(s).find((row) => row.kind === "footer")).toMatchObject({ files: 1, added: 2, removed: 1 });
   });
 
+  it("a task only a snapshot's list knows is lost with its keeper too", () => {
+    const body = bodyOf("default");
+    const head = body.head;
+    const s = state(
+      snapshotFrame({ ...body, messages: [], plan: null, state: "running", open_turn: "t1", caps: { ...(body.caps as NonNullable<typeof body.caps>), stop_task: true }, tasks: [{ task_id: "bg", kind: "background", status: "running", title: "Watch" }] }),
+      frame("turn.ended", head + 1, { status: "keeper_lost" }, { turn_id: "t1" }),
+      frame("session.state", head + 2, { state: "agent_down" }),
+      frame("session.state", head + 3, { state: "idle" }),
+    );
+    expect(s.tasks[0]).toMatchObject({ lost: true });
+    expect(taskRow(s)).toMatchObject({ canStop: false });
+  });
+
+  it("older history with a past keeper loss leaves a task that runs now alone", () => {
+    const s = state(caps(true), started(40, "t9"), task(50, "running"));
+    const paged = applyHistory(s, { messages: [started(9, "t0"), frame("turn.ended", 10, { status: "keeper_lost" }, { turn_id: "t0" })], has_more: false, next_before: null } as never);
+    expect(paged.tasks[0]?.lost).toBeUndefined();
+    expect(taskRow(paged)).toMatchObject({ canStop: true });
+  });
+
+  it("placed in its parent turn: a task whose start is not held, or came after the turn's end, goes after the turn's last item", () => {
+    const body = bodyOf("default");
+    const msgs = [started(1), said(2, "go"), said(3, "done", "assistant"), ended(4), started(5, "t2"), frame("message.completed", 6, { id: "m6", kind: "user", text: "next" }, { turn_id: "t2" })];
+    const s = state(snapshotFrame({ ...body, messages: msgs as never, plan: null, state: "idle", open_turn: null, tasks: [{ task_id: "bg", kind: "background", status: "running", parent_turn_id: "t1", title: "Watch" }] }));
+    expect(rowsOf(s).map((row) => row.kind)).toEqual(["user", "assistant", "task", "user"]);
+    // Its first update arrives later, in another turn's stretch: it stays in its own turn.
+    const later = reduceAll(state(caps(true), ...msgs), [task(7, "running")]).state;
+    expect(rowsOf(later).map((row) => row.kind)).toEqual(["user", "assistant", "task", "user"]);
+    // Its turn not loaded: at its first update.
+    const orphan = state(caps(true), started(5, "t2"), frame("message.completed", 6, { id: "m6", kind: "user", text: "next" }, { turn_id: "t2" }), task(7, "running", { parent_turn_id: "t0" }));
+    expect(rowsOf(orphan).map((row) => row.kind)).toEqual(["user", "task"]);
+  });
+
   it("a second device: the same events give the same rows", () => {
     const list = [caps(true), started(1), task(2, "running"), tool(3, "sub", { task_id: "a1" })];
     expect(rowsOf(state(...list))).toEqual(rowsOf(state(...list)));
@@ -189,6 +223,21 @@ describe("a task row, drawn", () => {
     expect(header.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("cuts a 5 MB title to a name's length, in the row and in Stop's name", async () => {
+    const t = await withTask();
+    await settle(() => void t.transport.last.send(task(t.head + 5, "running", { title: "T".repeat(5_000_000) })));
+    const shown = text(q(rowEl(t), '[data-untrusted="task-title"]'));
+    expect(shown.length).toBe(NAME_SHOWN + 1);
+    expect(shown.endsWith("…")).toBe(true);
+    expect((stopBtn(t)?.getAttribute("aria-label") ?? "").length).toBeLessThan(NAME_SHOWN + 10);
+  });
+
+  it("a new step of a task shows in its row though the task itself did not change", async () => {
+    const t = await withTask();
+    await settle(() => void t.transport.last.send(tool(t.head + 5, "sub2", { task_id: "a1", summary: "Read the second file" })));
+    expect(text(q(rowEl(t), ".sv-collapse"))).toContain("Read the second file");
+  });
+
   it("draws an untrusted title as text, cut by the row", async () => {
     const t = await withTask();
     await settle(() => void t.transport.last.send(task(t.head + 5, "running", { title: '<b onclick="x()">bold</b>' })));
@@ -244,6 +293,19 @@ describe("Stop", () => {
     await settle(() => wait(STOP_SETTLE_MS + 80));
     await settle(() => stopBtn(t)?.click());
     expect(t.transport.posts("/command")).toHaveLength(1);
+  });
+
+  it("a pointer that went down on Stop before it was armed does not count after", async () => {
+    const t = await withTask();
+    t.transport.on("/command", ok, "POST");
+    // Down on Stop, let go elsewhere: no click. Then the keyboard arms it.
+    await settle(() => stopBtn(t)?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+    await settle(() => stopBtn(t)?.click());
+    expect(stopBtn(t)?.getAttribute("data-armed")).toBe("true");
+    await settle(() => wait(STOP_SETTLE_MS + 80));
+    // A click whose pointer went down somewhere else (a drag ending on it) is not the press that went down before.
+    await settle(() => stopBtn(t)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(t.transport.posts("/command")).toEqual([]);
   });
 
   it("a click whose pointer went down somewhere else is no press", async () => {

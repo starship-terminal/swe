@@ -1,6 +1,7 @@
 // Task rows (G20), with no React in it: where each subagent or background task sits, the tool steps it holds,
 // whether Stop is offered, and its elapsed time.
 import type { SessionPhase, SessionState, TaskInfo, TimelineItem, ToolItem } from "../../core";
+import { cut, NAME_SHOWN } from "../../composer/text";
 import type { Anchored } from "../plan/model";
 
 export interface TaskRow {
@@ -39,10 +40,29 @@ export function isTaskStep(item: TimelineItem, ids: ReadonlySet<string>): item i
   return item.kind === "tool" && item.taskId !== undefined && ids.has(item.taskId);
 }
 
-/** Every task's row and where it goes: at its first update, or at the top for one known only from a snapshot. */
+/**
+ * Where a task's row goes. With its `parent_turn_id`'s turn loaded: at its first update when that falls within the
+ * turn, else (its first update is not held, or came after the turn's last item) right after the turn's last item.
+ * With that turn not loaded: at its first update, or at the top when no update of it is held.
+ */
+function placeOf(task: TaskInfo, spans: ReadonlyMap<string, { first: number; last: number }>): number {
+  const span = task.parent_turn_id === undefined ? undefined : spans.get(task.parent_turn_id);
+  if (span === undefined) return task.firstSeq ?? -1;
+  if (task.firstSeq !== undefined && task.firstSeq >= span.first && task.firstSeq <= span.last) return task.firstSeq;
+  return span.last + 0.5;
+}
+
+/** Every task's row and where it goes (`placeOf`). */
 export function taskAnchors(session: TaskInput): Anchored<TaskRow>[] {
   if (session.tasks.length === 0) return [];
   const ids = taskIds(session.tasks);
+  const spans = new Map<string, { first: number; last: number }>();
+  for (const item of session.items) {
+    if (item.turnId === undefined) continue;
+    const span = spans.get(item.turnId);
+    if (span === undefined) spans.set(item.turnId, { first: item.seq, last: item.seq });
+    else span.last = Math.max(span.last, item.seq);
+  }
   const steps = new Map<string, ToolItem[]>();
   for (const item of session.items) {
     if (!isTaskStep(item, ids)) continue;
@@ -52,7 +72,7 @@ export function taskAnchors(session: TaskInput): Anchored<TaskRow>[] {
   }
   const ended = sessionEnded(session.phase);
   return session.tasks.map((task) => ({
-    seq: task.firstSeq ?? -1,
+    seq: placeOf(task, spans),
     row: {
       kind: "task",
       key: `task-${task.task_id}`,
@@ -81,9 +101,15 @@ export function elapsed(task: TaskInfo, now: number): number | null {
   return Math.max(0, end - task.startedAt);
 }
 
-/** What the row calls the task: its title, else what kind of task it is. */
+/**
+ * What the row calls the task: its title, cut to a name's length (`NAME_SHOWN`; the title is the agent's text, of
+ * any size, and also goes into Stop's accessible name), else what kind of task it is.
+ */
 export function taskName(task: TaskInfo): string {
   const title = (task.title ?? "").trim();
-  if (title !== "") return title;
+  if (title !== "") {
+    const shown = cut(title, NAME_SHOWN);
+    return shown.cut ? `${shown.text}…` : shown.text;
+  }
   return task.kind === "subagent" ? "Subagent" : "Background task";
 }
