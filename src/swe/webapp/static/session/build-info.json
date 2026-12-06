@@ -1,6 +1,6 @@
 {
   "hash_rule": "app/web-session/scripts/source-hash.mjs",
-  "source_hash": "767713efa9e23de2ec3b74321129eba3776c7f95b6231338182c9d8cb907ef56",
+  "source_hash": "8f79cf5ab0c1ea360ebdca7179886fd69f41e318770c182ef9159ca92aa8a208",
   "sources": {
     "index.html": "449e8aefdd45eeb0b3a5f6212788814e40368ad6ec87f907a2e9faecbf806ded",
     "package.json": "cb9b7879ea6c06714a7ca2fe19e1d3de1eef288fab335122c39db4037073781d",
@@ -84,7 +84,7 @@
     "src/features/checkpoints/index.ts": "ca9b9e10e64d17d2fa680021854380303603f5fbf5b3baa8100952215a0a2a69",
     "src/features/checkpoints/plan.test.ts": "40328dca066add75e49b19607abb4feab977f293b4b50a6afb7b8192f22bbaf5",
     "src/features/checkpoints/plan.ts": "755fc50e12939a4114b75959c456ca8158fc55e89e76ea7bcfc3254175d10d72",
-    "src/features/checkpoints/restore.test.tsx": "4c2c6e7f162fa8cd157063425317e84ad5f890cf41e60e3721932037fc562d17",
+    "src/features/checkpoints/restore.test.tsx": "8e28fcde1a0366835f8442f131c848e026e202daba73324a18ebd7657c822558",
     "src/index.css": "883479a3a423538510e51ae277e1a7644a116e1a5985e71f8f9b8b11b685c5e3",
     "src/lint-tokens.test.ts": "2d4b66a6b23b2ffb128205307156a6f5f162eaa0527c91c1dc056e25e81ad81d",
     "src/main.tsx": "c0c7f85333b04fb2b9a443b5d4529b7826542d4fd7a957c55b64f362132d01d4",
@@ -100,7 +100,7 @@
     "src/session/SessionView.tsx": "377c094e8650fca205a8f90b698c6c2b07b19c9259fafc297141ff3989fc7aea",
     "src/session/States.tsx": "055bf4b7f69050bb57f66886217590c117e486bfdea2e56b5bf43a4df502ac97",
     "src/session/Timeline.tsx": "48efdc68318d495d22b71ec9cb09356cf2f90784eb44b3aa44278b55bebd9a7a",
-    "src/session/WorkGroup.tsx": "7cdf5ed2f34757ae9d0bd4f5041cbfdb1885435511d043d3ccf80f1f65ae198a",
+    "src/session/WorkGroup.tsx": "2a4a9857f6f1b4dd2b4bec789c58708e2cd5e69eeb415423f5d616a3531fe77f",
     "src/session/bubbles.test.tsx": "614454a0a566c12cd67253e4b67bcaeecc5bcf649d01a4efae29312e7f10fdd3",
     "src/session/connection.test.ts": "2dd3d1e24017b028fb71a8d4851f494b85a5554e043011579b3c2dc20ef7c48c",
     "src/session/connection.ts": "c443ba927f93cc9b6a6e1f6f8c74be4a387b4d9c00a4b8df8c66e01ad5781e0f",

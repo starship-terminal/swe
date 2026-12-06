@@ -214,6 +214,13 @@ function Entry({ entry, ended, toggles }: { entry: WorkEntry; ended: boolean; to
 
 function headline(group: WorkGroup): string {
   if (group.running) return "Working";
+  // A run of checkpoint events only (a restore's, G19) is no work of the agent's.
+  if (group.tools === 0 && group.thoughts === 0) {
+    const restores = group.entries.filter((entry) => entry.kind === "checkpoint" && entry.what === "restored").length;
+    if (restores === 1) return "Restored files to a checkpoint";
+    if (restores > 1) return `Restored files ${restores} times`;
+    return "Checkpoint saved";
+  }
   return group.span !== null && group.span >= 1 ? `Worked for ${formatDuration(group.span)}` : "Worked";
 }
 
@@ -238,7 +245,11 @@ export function WorkGroupView({ group, toggles }: { group: WorkGroup; toggles: T
       className="rounded-card border border-border bg-subtle p-0.5"
       header={
         <>
-          {group.running ? <Spinner /> : <Icon className="size-3.5 shrink-0 text-muted" name="tool" />}
+          {group.running ? (
+            <Spinner />
+          ) : (
+            <Icon className="size-3.5 shrink-0 text-muted" name={group.tools === 0 && group.thoughts === 0 ? "checkpoint" : "tool"} />
+          )}
           <span className="font-medium">{headline(group)}</span>
           <span className="min-w-0 flex-1 truncate text-secondary">{detail(group) === "" ? "" : ` · ${detail(group)}`}</span>
           {group.failed > 0 ? <span className="shrink-0 text-xs text-danger-text"> {group.failed} failed</span> : null}

@@ -123,6 +123,10 @@ describe("Restore", () => {
       ),
     );
     expect(text(q(panel(t) as HTMLElement, "[data-outcome=done]"))).toBe("Restored 3 files.");
+    // In the timeline the restore is a row of its own, not more work of the turn before.
+    const works = all(t.el, "[data-row-kind=work]").map(text);
+    expect(works.at(-1)).toContain("Restored files to a checkpoint");
+    expect(works.at(-1)).not.toContain("Worked");
   });
 
   it("shows the keeper's refusal in its own words and changes nothing else", async () => {
