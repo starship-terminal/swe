@@ -221,7 +221,10 @@ public final class SessionWebModel {
     private func publish() {
         if quiet, load.phase == .loading { return }
         if load.phase != .loading { quiet = false }
-        if phase != load.phase { phase = load.phase }
+        if phase != load.phase {
+            phase = load.phase
+            shellLog.debug("phase \(String(describing: self.phase), privacy: .public)")
+        }
     }
 
     /// Once the page loaded, its view should have drawn; give it
