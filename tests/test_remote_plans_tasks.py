@@ -291,6 +291,32 @@ class TestCodexPlans(unittest.TestCase):
         self.assertEqual(plans[1]["data"]["items"], plans[0]["data"]["items"])
         self.assertEqual(len(plans[1]["data"]["items"]), 2)
 
+    def test_a_later_turn_never_gets_an_earlier_turns_steps(self):
+        # synthetic: steps in the first turn, a text-only plan item in
+        # the second.
+        lines = _load(self.DIR / "options.jsonl")
+        starts = [i for i, line in enumerate(lines)
+                  if line.get("msg", {}).get("method") == "turn/started"]
+        self.assertGreaterEqual(len(starts), 2)
+        first, second = starts[0], starts[1]
+        made = lambda line, msg: {"proc": line.get("proc", 0), "dir": "in",
+                                  "t": line.get("t", 0), "msg": msg}
+        lines = (lines[:first + 1]
+                 + [made(lines[first], {"method": "turn/plan/updated",
+                                        "params": {"plan": [{
+                                            "step": "Old",
+                                            "status": "completed"}]}})]
+                 + lines[first + 1:second + 1]
+                 + [made(lines[second], {"method": "item/completed",
+                                         "params": {"item": {
+                                             "type": "plan", "id": "p2",
+                                             "text": "A new plan"}}})]
+                 + lines[second + 1:])
+        plans = _of(codex_wire.replay(lines), "plan.updated")
+        self.assertEqual([p["data"]["items"] for p in plans],
+                         [[{"text": "Old", "status": "completed"}], []])
+        self.assertNotEqual(plans[0]["turn_id"], plans[1]["turn_id"])
+
     def test_a_plan_outside_a_turn_is_dropped(self):
         lines = _inject(
             _load(self.DIR / "hello.jsonl"),
