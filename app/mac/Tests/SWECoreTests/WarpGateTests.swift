@@ -191,7 +191,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let settings = try await SweClient(runner: install).gatewayInstall(true)
         #expect(install.calls == [["mcp", "gateway", "install", "--json"]])
         #expect(settings == WarpGateSettingsResult(enabled: true, port: 58478, mode: "single",
-                                                   sync: "swe mcp sync swe --all --force"))
+                                                   sync: "swe mcp sync swe --all --gateway-only"))
 
         let uninstall = FakeRunner(envelope(#"{"enabled": false, "port": 8478, "mode": "single", "sync": null}"#))
         #expect(try await SweClient(runner: uninstall).gatewayInstall(false).sync == nil)
@@ -586,7 +586,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
 
         let shown = try await model.preview(.turnOn, swe: swe)
         // a preview changes nothing: one dry run, with the assumption
-        let dryRun = ["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run",
+        let dryRun = ["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run",
                       "--assume-gateway=on", "--no-interactive", "--json"]
         #expect(runner.calls == [dryRun])
         #expect(!model.applying)
@@ -597,7 +597,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(Array(runner.calls.dropFirst()) == [
             dryRun,
             ["mcp", "gateway", "install", "--json"],
-            ["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--no-interactive", "--json"],
+            ["mcp", "sync", "swe", "--all", "--gateway-only", "--no-interactive", "--json"],
             ["mcp", "gateway", "status", "--json"],
             ["mcp", "gateway", "services", "--json"],
         ])
@@ -632,7 +632,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             (["mcp", "gateway", "install"], try reply("swe-mcp-gateway-install")),
             (["mcp", "sync"], refusal("Not syncing: no value for MCP_API_KEY (used by api).")),
         ])
-        runner.set(["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run"], envelope(Self.syncReport))
+        runner.set(["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run"], envelope(Self.syncReport))
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let shown = try await model.preview(.turnOn, swe: swe)
@@ -652,10 +652,10 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             (["mcp", "gateway", "status"], envelope(off)),
             (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
             (["mcp", "gateway", "uninstall"],
-             envelope(#"{"enabled": false, "port": 8478, "mode": "single", "sync": "swe mcp sync swe --all --force"}"#)),
+             envelope(#"{"enabled": false, "port": 8478, "mode": "single", "sync": "swe mcp sync swe --all --gateway-only"}"#)),
             (["mcp", "sync"], refusal("Not syncing: no value for MCP_API_KEY (used by api).")),
         ])
-        runner.set(["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run"], envelope(Self.syncReport))
+        runner.set(["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run"], envelope(Self.syncReport))
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let shown = try await model.preview(.turnOff, swe: swe)
@@ -691,7 +691,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(report?.targets.first?.name == "cursor")
         #expect(!model.syncOwed)
         #expect(runner.calls.filter { $0.starts(with: ["mcp", "sync"]) }.last
-                == ["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--no-interactive", "--json"])
+                == ["mcp", "sync", "swe", "--all", "--gateway-only", "--no-interactive", "--json"])
         // and a later change with no sync named runs none
         let before = realSyncs()
         #expect(try await model.apply(.turnOff, approved: shown, swe: swe) == nil)
@@ -752,7 +752,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             (["mcp", "gateway", "install"], refusal("warp-gate is not on PATH.")),
             (["mcp", "gateway", "status"], envelope(Self.statusMissing)),
         ])
-        runner.set(["mcp", "sync", "swe", "--all", "--force", "--no-adopt", "--dry-run"], envelope(Self.syncReport))
+        runner.set(["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run"], envelope(Self.syncReport))
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let shown = try await model.preview(.turnOn, swe: swe)

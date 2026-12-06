@@ -890,10 +890,21 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         }
     }
 
-    /// The mode switch: its sync changes the gateway's own entries and
-    /// nothing else (`--gateway-only`), and its dialog is drawn from a
-    /// `WarpGateModePlan`.
+    /// The mode switch: its dialog is drawn from a `WarpGateModePlan`.
     public var isModeChange: Bool { self == .useSingleEntry || self == .usePerServer }
+
+    /// Its sync changes the gateway's own entries and nothing else
+    /// (`--gateway-only`, narrowed to the service for a service's switch),
+    /// and its preview reports the rest of what is out of sync apart:
+    /// the full sync runs only when that box is ticked. A service just
+    /// added is in no harness yet, so its sync is the full one; "Finish
+    /// the sync" runs the owed change's.
+    public var syncsGatewayOnly: Bool {
+        switch self {
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .share, .unshare: true
+        case .finishSync, .syncService: false
+        }
+    }
 
     /// Which way the mode switch goes; nil for any other change.
     public var modeDirection: WarpGateModePlan.Direction? {
@@ -942,12 +953,18 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// The lead's last sentence wherever the sync is the gateway's
+    /// entries alone, as in the mode dialog.
+    public static let nothingElse = "Nothing else in their configs changes."
+
     public var explanation: String {
         switch self {
         case .turnOn:
-            "warp-gate starts under launchd and serves every shared server once. Then the sync below points each harness at it."
+            "warp-gate starts under launchd and serves every shared server once. Then the sync below points each harness at it. "
+                + Self.nothingElse
         case .turnOff:
-            "warp-gate stops. The sync below puts each shared server back as its own entry in every harness that had it."
+            "warp-gate stops. The sync below puts each shared server back as its own entry in every harness that had it. "
+                + Self.nothingElse
         case .useSingleEntry:
             "Each harness gets one entry named warp-gate and reaches every service through it. The sync below removes the entry per shared server."
         case .usePerServer:
@@ -955,9 +972,11 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .finishSync:
             "The gateway's settings were changed, but the sync after them did not finish, so some harness files still hold the old entries. The sync below brings them in line."
         case .share:
-            "warp-gate runs it once for every session. The sync below takes out each harness's own copy where the gateway now serves it."
+            "warp-gate runs it once for every session. The sync below takes out each harness's own copy where the gateway now serves it. "
+                + Self.nothingElse
         case .unshare:
-            "Each session starts its own copy again. The sync below gives each harness its own entry in place of the gateway's."
+            "Each session starts its own copy again. The sync below gives each harness its own entry in place of the gateway's. "
+                + Self.nothingElse
         case .syncService:
             "It is in the hub and on. The sync below gives each harness what it needs to reach it."
         }
@@ -1139,12 +1158,15 @@ extension SweClient {
         return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
     }
 
-    /// The sync a mode change owes: the gateway's own entries in every
+    /// The sync a gateway change owes: the gateway's own entries in every
     /// harness and nothing else (`--gateway-only`, which refuses `--force`
-    /// and never adopts). Its dry run also reports `catch_up`, what the
-    /// full sync above would change on top.
-    public func gatewayOnlySync(dryRun: Bool, assuming: [String] = []) async throws -> McpSyncReport {
+    /// and never adopts), for every server or only `server`. Its dry run
+    /// also reports `catch_up`, what the full sync above would change on
+    /// top. A run narrowed to a server keeps the `warp-gate` entry.
+    public func gatewayOnlySync(server: String? = nil, dryRun: Bool,
+                                assuming: [String] = []) async throws -> McpSyncReport {
         var args = ["mcp", "sync", McpServer.hubSource, "--all", "--gateway-only"]
+        if let server { args += ["--only=" + McpServer.onlyPattern(for: server)] }
         if dryRun { args += ["--dry-run"] + assuming }
         return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
     }
@@ -1283,21 +1305,22 @@ public final class WarpGateModel {
                               + "Rename it in the hub first.")
     }
 
-    private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient) async throws -> McpSyncReport {
+    private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient,
+                      catchUp: Bool = false) async throws -> McpSyncReport {
         if change == .finishSync, let owed {
             // The owed change's own sync, as the hub holds it now.
-            return try await sync(for: owed, dryRun: dryRun, swe: swe, assuming: false)
+            return try await sync(for: owed, dryRun: dryRun, swe: swe, assuming: false, catchUp: catchUp)
         }
-        return try await sync(for: change, dryRun: dryRun, swe: swe, assuming: dryRun)
+        return try await sync(for: change, dryRun: dryRun, swe: swe, assuming: dryRun, catchUp: catchUp)
     }
 
     private func sync(for change: WarpGateChange, dryRun: Bool, swe: SweClient,
                       assuming: Bool, catchUp: Bool = false) async throws -> McpSyncReport {
         let assuming = assuming ? [change.assumption].compactMap { $0 } : []
-        if change.isModeChange, !catchUp {
-            // The mode switch changes the gateway's own entries alone;
-            // the rest of what is out of sync runs only when ticked.
-            return try await swe.gatewayOnlySync(dryRun: dryRun, assuming: assuming)
+        if change.syncsGatewayOnly, !catchUp {
+            // The gateway's own entries alone; the rest of what is out of
+            // sync runs only when ticked.
+            return try await swe.gatewayOnlySync(server: change.service, dryRun: dryRun, assuming: assuming)
         }
         guard let service = change.service else {
             // The full sync, never a narrowed one: only a run that
@@ -1315,9 +1338,10 @@ public final class WarpGateModel {
     ///   that syncs needs one, and it is read again first: when the files
     ///   changed since, nothing is changed and `WarpGatePlanChanged`
     ///   carries the new preview to confirm instead.
-    /// - Parameter catchUp: for a mode change, the box "Also out of
-    ///   sync" was ticked: the full sync runs in place of the gateway-only
-    ///   one, and the catch-up rows confirmed are compared too.
+    /// - Parameter catchUp: the box "Also out of sync" was ticked: the
+    ///   full sync (narrowed the same way) runs in place of the
+    ///   gateway-only one, and the catch-up rows confirmed are compared
+    ///   too.
     @discardableResult
     public func apply(_ change: WarpGateChange, approved: McpSyncReport?, catchUp: Bool = false,
                       swe: SweClient) async throws -> McpSyncReport? {
@@ -1364,15 +1388,10 @@ public final class WarpGateModel {
             var report: McpSyncReport?
             if named != nil || owed != nil {
                 if owed == nil { owed = change }
-                if change.isModeChange {
-                    // With the box ticked the full sync runs; one that
-                    // fails still leaves the gateway-only sync owed, which
-                    // "Finish the sync" reruns.
-                    report = try await sync(for: change, dryRun: false, swe: swe, assuming: false,
-                                            catchUp: catchUp)
-                } else {
-                    report = try await sync(for: change, dryRun: false, swe: swe)
-                }
+                // With the box ticked the full sync runs; one that fails
+                // still leaves the change owed, and "Finish the sync" shows
+                // its gateway-only preview with the box again.
+                report = try await sync(for: change, dryRun: false, swe: swe, catchUp: catchUp)
                 owed = nil
             }
             await load(swe: swe)

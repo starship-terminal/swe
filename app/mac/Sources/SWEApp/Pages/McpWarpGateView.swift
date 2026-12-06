@@ -649,10 +649,20 @@ struct WarpGateChangeSheet: View {
                     if now == nil || now?.disabled == true { catchUp = false }
                 }
         } else {
+            let section = offeredCatchUp
             WarpGateChangeBody(change: change, lines: report.map(WarpGateSyncLine.lines),
                                previewError: previewError, running: running, failure: failure,
+                               catchUpSection: section, catchUp: $catchUp,
                                cancel: { dismiss() }, confirm: { Task { await run() } })
+                .onChange(of: section) { _, now in
+                    if now == nil || now?.disabled == true { catchUp = false }
+                }
         }
+    }
+
+    /// The box under "Also out of sync", from the preview's `catch_up`.
+    private var offeredCatchUp: WarpGateModePlan.CatchUp? {
+        report?.catchUp.flatMap { WarpGateModePlan.catchUp($0) }
     }
 
     private func run() async {
@@ -660,7 +670,8 @@ struct WarpGateChangeSheet: View {
         failure = nil
         defer { running = false }
         do {
-            try await model.apply(change, approved: report, catchUp: change.isModeChange && catchUp, swe: app.swe)
+            let ticked = catchUp && offeredCatchUp.map { !$0.disabled } == true
+            try await model.apply(change, approved: report, catchUp: ticked, swe: app.swe)
             // The Per harness grid reads the same files.
             await app.mcp.load(swe: app.swe, for: app.swePath)
             dismiss()
@@ -683,6 +694,9 @@ struct WarpGateChangeBody: View {
     var previewError: String?
     var running: Bool
     var failure: String?
+    /// What the full sync would also change; nil when nothing more.
+    var catchUpSection: WarpGateModePlan.CatchUp? = nil
+    var catchUp: Binding<Bool> = .constant(false)
     var cancel: () -> Void
     var confirm: () -> Void
 
@@ -699,6 +713,10 @@ struct WarpGateChangeBody: View {
             Text("What the sync changes").font(Theme.cardTitle).foregroundStyle(Theme.textPrimary)
             if let lines {
                 WarpGateSyncLines(lines: lines)
+                if let catchUpSection {
+                    WarpGateCatchUpSection(section: catchUpSection, catchUp: catchUp, running: running)
+                        .transition(.opacity)
+                }
             } else if let previewError {
                 Text("The preview could not be read, so nothing was changed. \(previewError)")
                     .font(Theme.caption).foregroundStyle(Theme.dangerText)
@@ -729,6 +747,40 @@ struct WarpGateChangeBody: View {
         .animation(motion, value: lines)
         .animation(motion, value: previewError)
         .animation(motion, value: failure)
+        .animation(motion, value: catchUpSection)
+        .animation(motion, value: catchUp.wrappedValue)
+    }
+}
+
+/// "Also out of sync (not changed unless ticked)": the one unticked box
+/// under every change whose sync is the gateway's entries alone.
+struct WarpGateCatchUpSection: View {
+    var section: WarpGateModePlan.CatchUp
+    @Binding var catchUp: Bool
+    var running: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay(Theme.border)
+            Text(WarpGateModePlan.catchUpHeading).font(Theme.cardTitle).foregroundStyle(Theme.textPrimary)
+            Toggle(isOn: $catchUp) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(section.lines.first ?? "")
+                        .font(Theme.bodySmall)
+                        .foregroundStyle(section.disabled ? Theme.textSecondary : Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(section.lines.dropFirst().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.leading, 2)
+            }
+            .toggleStyle(.checkbox)
+            .disabled(section.disabled || running)
+        }
     }
 }
 
@@ -790,7 +842,8 @@ struct WarpGateModeBody: View {
                 .accessibilityLabel("Reading the preview")
             }
             if let section = plan.catchUp {
-                catchUpSection(section).transition(.opacity)
+                WarpGateCatchUpSection(section: section, catchUp: $catchUp, running: running)
+                    .transition(.opacity)
             }
             if let failure {
                 Text(failure).font(Theme.caption).foregroundStyle(Theme.dangerText)
@@ -841,30 +894,6 @@ struct WarpGateModeBody: View {
                 .transition(.opacity)
                 .accessibilityElement(children: .combine)
             }
-        }
-    }
-
-    private func catchUpSection(_ section: WarpGateModePlan.CatchUp) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(Theme.border)
-            Text(WarpGateModePlan.catchUpHeading).font(Theme.cardTitle).foregroundStyle(Theme.textPrimary)
-            Toggle(isOn: $catchUp) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(section.lines.first ?? "")
-                        .font(Theme.bodySmall)
-                        .foregroundStyle(section.disabled ? Theme.textSecondary : Theme.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ForEach(Array(section.lines.dropFirst().enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(Theme.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.leading, 2)
-            }
-            .toggleStyle(.checkbox)
-            .disabled(section.disabled || running)
         }
     }
 }
