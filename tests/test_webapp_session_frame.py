@@ -71,6 +71,12 @@ const intervals = [];
 globalThis.setInterval = (fn) => { intervals.push({ fn, live: true }); return intervals.length; };
 globalThis.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].live = false; };
 const tickIntervals = () => intervals.filter((i) => i.live).forEach((i) => i.fn());
+// setTimeout only queues; fireTimers(ms) runs every live one that waits that long or less.
+const timeouts = [];
+globalThis.setTimeout = (fn, ms) => { timeouts.push({ fn, ms, live: true }); return timeouts.length; };
+globalThis.clearTimeout = (id) => { if (timeouts[id - 1]) timeouts[id - 1].live = false; };
+const fireTimers = (ms) => timeouts.filter((t) => t.live && t.ms <= ms).forEach((t) => { t.live = false; t.fn(); });
+const liveTimers = () => timeouts.filter((t) => t.live).map((t) => t.ms);
 """
 
 
@@ -131,6 +137,25 @@ class TestTheFlag(NodeCase):
             now = 31000; const fresh = await t.readFlag(clockNow);
             return { first, stale, fresh, on: SessionFrame.flagOn() };""")
         self.assertEqual(out, {"first": True, "stale": True, "fresh": False, "on": False})
+
+    def test_a_hub_that_stalls_ends_the_read_and_the_next_chat_asks_again(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            let signal = null;
+            globalThis.fetch = (url, opts) => { statusAsked++; signal = opts && opts.signal;
+              return new Promise((_, reject) => { signal.addEventListener('abort', () => reject(new Error('aborted'))); }); };
+            const waiting = t.readFlag(() => 0);
+            const shared = t.readFlag(() => 0);
+            const armed = liveTimers();
+            fireTimers(t.STATUS_MS);
+            const result = await waiting;
+            const sharedResult = await shared;
+            const cleared = t.view.reading;
+            globalThis.fetch = async () => ({ ok: true, json: async () => statusBody });
+            const next = await t.readFlag(() => 1);
+            return { armed, result, sharedResult, aborted: signal.aborted, cleared, next, ms: t.STATUS_MS };""")
+        self.assertEqual(out, {"armed": [3000], "result": False, "sharedResult": False, "aborted": True,
+                               "cleared": None, "next": True, "ms": 3000})
 
     def test_a_failed_read_says_off_and_is_not_kept(self):
         out = self.run_js("""
@@ -449,6 +474,33 @@ class TestTheFrame(NodeCase):
             return { fallbacks, broken: SessionFrame._test.view.broken };""")
         self.assertEqual(out["broken"], "failed")
         self.assertEqual(len(out["fallbacks"]), 1)
+
+    def test_a_page_that_never_loads_falls_back_after_fifteen_seconds(self):
+        out = self.go("""
+            open();
+            const armed = liveTimers();
+            fireTimers(SessionFrame._test.LOAD_MS);
+            return { armed, fallbacks, broken: SessionFrame._test.view.broken, key: SessionFrame.key,
+              ms: SessionFrame._test.LOAD_MS };""")
+        self.assertEqual(out["armed"], [15000])
+        self.assertEqual(out["broken"], "failed")
+        self.assertEqual((len(out["fallbacks"]), out["key"], out["ms"]), (1, None, 15000))
+
+    def test_the_load_deadline_goes_when_the_page_loads_or_the_route_closes(self):
+        out = self.go("""
+            open();
+            handlers.load();
+            const afterLoad = liveTimers();
+            fireTimers(60000);
+            const first = fallbacks.length;
+            clock += 0;
+            drawn = true; tickIntervals();
+            open('claude:b');
+            SessionFrame.close();
+            const afterClose = liveTimers();
+            fireTimers(60000);
+            return { afterLoad, first, afterClose, fallbacks: fallbacks.length };""")
+        self.assertEqual(out, {"afterLoad": [], "first": 0, "afterClose": [], "fallbacks": 0})
 
     def test_a_late_load_after_the_frame_was_left_does_nothing(self):
         out = self.go("""

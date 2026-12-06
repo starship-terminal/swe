@@ -26,6 +26,11 @@
 
 const SessionFrame = (() => {
   const FLAG_TTL_MS = 30000;
+  // How long the status read may take before it counts as no answer, and
+  // how long the frame's page may take to load before the view counts as
+  // failed. A stalled hub must never keep a chat from opening.
+  const STATUS_MS = 3000;
+  const LOAD_MS = 15000;
   // After the frame's page loaded, how long the view has to draw.
   const READY_MS = 6000;
   const POLL_MS = 150;
@@ -45,8 +50,9 @@ const SessionFrame = (() => {
     flag: null, reading: null,
     // "" | "unbuilt" | "failed": the view did not load in this page load.
     broken: "",
-    // The open frame: its session key, element, generation and ready timer.
-    key: null, frame: null, gen: 0, timer: null,
+    // The open frame: its session key, element, generation, the timer that
+    // waits for it to draw and the one that waits for it to load.
+    key: null, frame: null, gen: 0, timer: null, loadTimer: null,
     // Text the view's draft gave the old chat, by key (to tell a later
     // return of that same text from a new draft), and the text waiting for
     // the old chat that is about to open.
@@ -88,10 +94,15 @@ const SessionFrame = (() => {
     if (!view.reading) {
       view.reading = (async () => {
         let on = null;
+        // A hub that stalls (restarting, a network change) is a hub that
+        // did not answer: the read ends, and the next chat asks again.
+        const abort = typeof AbortController === "function" ? new AbortController() : null;
+        const cut = setTimeout(() => { if (abort) abort.abort(); }, STATUS_MS);
         try {
-          const resp = await fetch("/v1/status");
+          const resp = await fetch("/v1/status", abort ? { signal: abort.signal } : undefined);
           if (resp.ok) on = flagOf(await resp.json());
-        } catch { /* hub down: off for now */ }
+        } catch { /* hub down or too slow: off for now */ }
+        clearTimeout(cut);
         view.reading = null;
         if (on === null) return false;
         view.flag = { on, at: now() };
@@ -234,6 +245,9 @@ const SessionFrame = (() => {
     const frame = document.getElementById("sv-frame");
     view.frame = frame;
     frame.addEventListener("load", () => loaded(gen, fallback));
+    // The frame's page or one of its scripts may stall, and then neither
+    // `load` nor the draw check ever runs.
+    view.loadTimer = setTimeout(() => fail(gen, "failed", fallback), LOAD_MS);
     document.getElementById("sv-frame-old").addEventListener("click", () => {
       flushFrame();
       carryFromView(key);
@@ -255,7 +269,9 @@ const SessionFrame = (() => {
       win = view.frame.contentWindow;
       doc = view.frame.contentDocument;
       if (!doc || !win || win.location.pathname !== VIEW_PATH) return;  // about:blank before the real load
+      clearTimeout(view.loadTimer);
     } catch {
+      clearTimeout(view.loadTimer);
       // The browser's own error page (the hub did not answer).
       return fail(gen, "failed", fallback);
     }
@@ -291,7 +307,9 @@ const SessionFrame = (() => {
   function close() {
     view.gen++;
     clearInterval(view.timer);
+    clearTimeout(view.loadTimer);
     view.timer = null;
+    view.loadTimer = null;
     if (view.key === null) return;
     unreadHook("closed", view.key);
     view.key = null;
@@ -327,7 +345,7 @@ const SessionFrame = (() => {
     get key() { return view.key; },
     // Pure helpers and the page's state, for tests.
     _test: { view, viewParam, chatKey, chatHash, flagOf, readFlag, readViewDraft, writeViewDraft, carryFromView,
-      DRAFT_PREFIX, NOTES, FLAG_TTL_MS, READY_MS },
+      DRAFT_PREFIX, NOTES, FLAG_TTL_MS, READY_MS, STATUS_MS, LOAD_MS },
   };
 })();
 

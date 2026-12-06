@@ -77,7 +77,7 @@ leaves the field out. `/v1/status` is public and already read by the
 view's own client, and a boolean names nothing about the machine.
 
 The page reads the answer when a chat opens, and keeps it for 30 seconds
-(`FLAG_TTL_MS`), sharing one request between callers in flight. It reads the
+(`FLAG_TTL_MS`), sharing one request between callers in flight. The request is cut after 3 seconds (`STATUS_MS`): a hub that stalls is a hub that did not answer, the chat opens as the old chat, and the next chat asks again. It reads the
 setting as on only from a hub that sends `session_view: true` and lists
 protocol 2. So:
 
@@ -86,7 +86,7 @@ protocol 2. So:
 | `swe config set remote.session_view true`, hub not restarted | never: the hub is still running without keepers, and the status still says off. The setting needs a restart, as before |
 | the hub restarts with the setting changed | the first chat opened 30 seconds or more after the last read; a reload at once |
 | a chat is open when the hub restarts | nothing moves: an open view or chat is never switched under the person |
-| the status request fails | that call says off (the old chat) and nothing is kept, so the next chat asks again |
+| the status request fails or takes over 3 seconds | that call says off (the old chat) and nothing is kept, so the next chat asks again |
 
 This is the one change to the hub, and it adds one request per 30 seconds
 at most. With the setting off the cost is that read before the first chat
@@ -147,13 +147,14 @@ Chrome ("Verification"); the first five are tests too.
 | a script or chunk of the bundle fails | the page has `#root` but no `window.SWESessionView` | the old chat, with "The new session view did not load, so this is the old chat. Reload the page to try it again." | `TestTheFrame` |
 | the view loads and never draws | no `.swe-sv` in the frame six seconds after it loaded (`READY_MS`) | the same | `TestTheFrame` |
 | the hub does not answer the frame | the browser's own error page: reading the frame throws | the same | `TestTheFrame` |
+| the frame's page or a script stalls | no `load` event 15 seconds after the frame opened (`LOAD_MS`) | the same | `TestTheFrame` |
 | an older hub, no v2 | `/v1/status` has no `session_view` or no protocol 2 | the old chat, no link, no note | `TestTheFlag`, `TestTheChoice` |
-| the status read fails | the request fails or answers oddly | the old chat, no note; nothing is kept | `TestTheFlag` |
+| the status read fails or stalls | the request fails, answers oddly, or takes over 3 seconds | the old chat, no note; nothing is kept | `TestTheFlag` |
 | the session is read-only | the snapshot's row says `control: read_only` | the new view with its read-only bar | the end-to-end run |
 | a mirrored copy | the row says `mirrored` | the old chat | `TestTheChoice` |
 | the hub refuses this browser | the row read answers 401 (a deep link) | the pair card | `TestTheChoice` |
 
-After any of the four load failures the page remembers (`view.broken`) and opens
+After any of the five load failures the page remembers (`view.broken`) and opens
 the old chat for every chat until it is reloaded, instead of trying and
 failing again for each session. The old chat's link to the view is not
 shown after a failure. A reload tries the view again.
