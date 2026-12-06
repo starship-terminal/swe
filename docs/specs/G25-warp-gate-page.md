@@ -294,7 +294,7 @@ What each control runs:
 | Control | Preview | On confirm |
 |---|---|---|
 | Strip switch on / off | `swe mcp sync swe --all --force --dry-run --assume-gateway=on\|off` | `gateway install\|uninstall`, then the sync its `sync` field names |
-| Use one entry per harness | the same with `--assume-mode=single` | `gateway mode single`, then that sync |
+| Use one entry per harness (or per service) | `swe mcp sync swe --all --gateway-only --dry-run --assume-mode=single` (or `per_server`), which also reports the full sync's catch-up apart | `gateway mode single\|per_server`, then `--gateway-only` for real, or the full `--force` sync when the catch-up box is ticked (see "Turning one entry per harness on or off") |
 | A service's On switch, gateway on, either mode | `swe mcp sync swe --all --only=NAME --force --dry-run --assume-shared=NAME` (or `--assume-unshared`) | `gateway share\|unshare NAME`, then the same sync for real |
 | A service's On switch, gateway off | none: the hub flag alone | `gateway share\|unshare NAME` |
 | Finish the sync (after a sync that stopped part way) | the same sync with no `--assume-*` flag: `--only=NAME` for a service, the full one otherwise | the sync for real |
@@ -443,7 +443,64 @@ The endpoint, then one row per harness: its icon and name, and either
 In `per_server` mode there is no single entry to connect, so the rows
 show which harnesses would connect and the sheet has one control at the
 top: **Use one entry per harness**, which sets the mode to `single`
-after showing the sync preview.
+after showing the dialog below. In `single` mode the same place offers
+**Use one entry per service**, which sets it back to `per_server`
+through the same dialog.
+
+A row's Connect and Disconnect were already scoped: `gateway connect`
+and `disconnect` sync that one harness, the `warp-gate` entry and the
+shared servers only, without `--force`.
+
+### Turning one entry per harness on or off
+
+Approved by Kai from a mockup on 2026-12-06. The first version of this
+dialog ("Use one entry per harness?") previewed and ran the full hub
+sync, so beside "Adds the warp-gate entry" each harness also listed
+catch-up nobody asked for: hub servers never synced there ("adds
+dv__sentry, dv__vercel, sr__context7, sr__exa and 2 more") and a
+definition the harness had changed (Codex's `node_repl`). Claude
+Desktop, which takes local servers only, would have received 20 local
+servers, the 18 shared ones among them.
+
+The mode change now runs a scoped sync, `swe mcp sync swe --all
+--gateway-only`, which changes the gateway's own entries and nothing
+else (see [docs/json-contracts.md](../json-contracts.md)):
+
+- the `warp-gate` entry, added or removed;
+- for each shared server, the `/mcp/<name>` entry swe wrote, or swe's
+  unchanged copy of the hub's definition: taken out where the entry now
+  reaches it, written where the entry goes (it reached every shared
+  service, so each comes back), swapped for the server's own definition
+  for a disconnected harness;
+- nothing in a harness that takes local servers only, and nothing for a
+  server the harness was never given or a definition it changed (that
+  one is kept and counted as skipped).
+
+Its dry run reports the rest apart, as `catch_up`: what the full
+`--force` sync would also change. The dialog:
+
+| Part | Content |
+|---|---|
+| Title | "Turn on Warp-Gate for N harnesses" (mode to `single`) or "Turn off Warp-Gate for N harnesses" (back to `per_server`). N counts the harnesses whose `warp-gate` entry the run adds, keeps or moves (on) or removes (off). "1 harness" when N is 1; "Turn on Warp-Gate" alone while the preview loads. |
+| Lead | On: "Each gets one entry, `warp-gate`, which reaches the M shared services. Nothing else in their configs changes." Off: "Each loses its `warp-gate` entry and gets its own entry back for each of the M shared services. Nothing else in their configs changes." M is `gateway_services` from the report ("service" when 1). |
+| Rows | One per harness: its icon and name, then what changes. "Adds `warp-gate`", plus "removes K per-server entries" only when it holds some (`gateway_removed`). "Removes `warp-gate`", plus "puts back K per-server entries" (`added`). "Already has `warp-gate`", "Moves `warp-gate` to the new port". "Keeps its own NAME" when a definition it changed stays (`skipped`). A disconnected harness (`off`) reads "Disconnected: K entries become their own copies" (`updated`), or "Skipped: disconnected" with nothing to change; any other harness with `updated` adds "rewrites K per-server entries". Skipped rows read "Skipped: takes local servers only" (`local_only`), "Skipped: has its own server named warp-gate" (`conflict`), and are muted. "No change" for anything else. |
+| Also out of sync | Shown only when `catch_up` has a row or an error: the heading "Also out of sync (not changed unless ticked)" and one unticked checkbox. Its label sums the catch-up: "Add N hub servers missing from H harnesses" (the distinct names in every row's `added`), a line with the first three names and "and N more", "Rewrite NAME in HARNESS" for each `updated` (grouped per harness), and "Remove NAME from HARNESS" for each `removed`. With `error` set the checkbox is disabled and the line says the full sync would stop, and why. |
+| Buttons | Cancel, and **Turn on** or **Turn off**. |
+
+Confirm sets the mode (`swe mcp gateway mode single|per_server`), then
+runs `swe mcp sync swe --all --gateway-only`, or with the box ticked the
+full `swe mcp sync swe --all --force --no-adopt`, which does both parts
+in one apply. As for every change, confirm reads the preview again first
+and stops, showing the new one, when the files moved since; with the box
+ticked the catch-up rows are compared too.
+
+What changes animates (the count in the title, rows, the section, the
+checkbox's detail), within reduced motion. No all caps; the design
+tokens and components of the change sheet.
+
+The strip's switch (install and uninstall) and a service's On switch
+keep the full or narrowed sync they ran before; giving them the same
+split is a follow-up.
 
 ### Add custom service sheet
 
