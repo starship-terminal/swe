@@ -26,7 +26,7 @@ export function sessionEnded(phase: SessionPhase | null): boolean {
 
 /** Whether Stop may be offered for this task now: never for one that ended, nor where the session cannot stop one. */
 export function stopOffered(task: TaskInfo, session: Pick<SessionState, "caps" | "phase">): boolean {
-  return task.status === "running" && session.caps?.stop_task === true && task.can_stop !== false && !sessionEnded(session.phase);
+  return task.status === "running" && task.lost !== true && session.caps?.stop_task === true && task.can_stop !== false && !sessionEnded(session.phase);
 }
 
 /** The ids of the tasks this client knows: their steps go in their rows, out of the work groups. */
@@ -66,15 +66,18 @@ export function taskAnchors(session: TaskInput): Anchored<TaskRow>[] {
 
 export type TaskShown = TaskInfo["status"] | "ended";
 
-/** What the row says the task is: a running one in a session that ended is "ended", not spinning for ever. */
+/**
+ * What the row says the task is: a running one whose agent went (the session is down now, or it went at some point
+ * since, `lost`) is "ended", not spinning for ever.
+ */
 export function shownStatus(row: Pick<TaskRow, "task" | "sessionEnded">): TaskShown {
-  return row.task.status === "running" && row.sessionEnded ? "ended" : row.task.status;
+  return row.task.status === "running" && (row.sessionEnded || row.task.lost === true) ? "ended" : row.task.status;
 }
 
 /** Seconds the task has run (to `now`, seconds, while it runs), or null when its start is not known. */
 export function elapsed(task: TaskInfo, now: number): number | null {
   if (task.startedAt === undefined) return null;
-  const end = task.status === "running" ? now : (task.endedAt ?? task.startedAt);
+  const end = task.status === "running" && task.lost !== true ? now : (task.endedAt ?? task.startedAt);
   return Math.max(0, end - task.startedAt);
 }
 

@@ -14,11 +14,28 @@ type Phase = "idle" | "armed" | "sending" | "sent";
  * be resumed), so it asks twice, as G13's lasting answers do: the first press arms it, and the second counts only
  * after `settleMs` and only from a press that started then. Cancel, or the task ending, disarms it. One press sends
  * one `stop_task` command with its own command id; nothing more is sent while it is on its way or once it was taken.
+ * A taken command is followed to its end: the hub's receipt only says the keeper has it, and the agent can still
+ * refuse it or time out (`command.result` `ok: false`, or a `rejected` receipt); then the reason shows and Stop is
+ * offered again.
  */
 export function StopTask({ store, taskId, name, settleMs = STOP_SETTLE_MS }: { store: SessionStore; taskId: string; name: string; settleMs?: number }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  // What the hub says became of the command sent: null while nothing says it failed.
+  const failure = useSessionStore(store, (s) => {
+    const record = sent === null ? undefined : s.session.commands[sent];
+    if (record?.result !== undefined && !record.result.ok) return record.result.note || "The agent did not stop it.";
+    if (record?.receipt?.status === "rejected") return record.receipt.reason || "The hub refused it.";
+    return null;
+  });
+  useEffect(() => {
+    if (failure === null || phase !== "sent") return;
+    setSent(null);
+    setPhase("idle");
+    setError(failure);
+  }, [failure, phase]);
   const refusal = useSessionStore(store, (s) => s.refusal()?.message ?? null);
   const presses = usePresses();
 
@@ -35,8 +52,10 @@ export function StopTask({ store, taskId, name, settleMs = STOP_SETTLE_MS }: { s
     setPhase("sending");
     setError(null);
     const result = await store.getState().stopTask(taskId);
-    if (result.ok) setPhase("sent");
-    else {
+    if (result.ok) {
+      setSent(result.commandId);
+      setPhase("sent");
+    } else {
       setPhase("idle");
       setError(result.message);
     }

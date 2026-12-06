@@ -293,7 +293,9 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
     rows.push(...own);
     const turn = run.turnId === undefined ? undefined : turns.get(run.turnId);
     if (turn !== undefined && isLastRunOfTurn) {
-      const turnItems = runs.filter((other) => other.turnId === turn.id).flatMap((other) => other.items);
+      // A subagent's steps sit in its task row, but what they changed is still the turn's (G20).
+      const steps = ids.size === 0 ? [] : session.items.filter((item) => item.turnId === turn.id && isTaskStep(item, ids));
+      const turnItems = [...runs.filter((other) => other.turnId === turn.id).flatMap((other) => other.items), ...steps];
       const footer = footerFor(turn, turnItems);
       if (footer !== null) rows.push(footer);
     }

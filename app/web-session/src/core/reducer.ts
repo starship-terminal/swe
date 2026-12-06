@@ -212,6 +212,8 @@ function applyTimeline(s: SessionState, frame: Frame, live: boolean): void {
       return;
     }
     case "turn.ended": {
+      // The keeper was lost mid-turn: its agent, and every task the agent ran, went with it (G1, fault table).
+      if (frame.data.status === "keeper_lost") loseTasks(s, seq, frame.ts);
       const id = frame.turn_id;
       if (id === undefined) return;
       if (seq > 0 && s.turns.find((turn) => turn.id === id)?.endedSeq === seq) return; // the same event again
@@ -535,6 +537,21 @@ function applyTask(s: SessionState, frame: FrameOf<"task.updated">, seq: number)
   s.tasks = upsertBy(s.tasks, (t) => t.task_id === task.task_id, task);
 }
 
+/** The states in which a session's agent is gone, and every task it ran with it. */
+const AGENT_GONE = new Set(["agent_down", "parked", "closed"]);
+
+/**
+ * Every task still running whose first update came before `seq` (a frame with no seq: every one) ends with its
+ * agent (G20): the agent exited, parked or closed, or its keeper was lost. A restarted agent never reports on it.
+ */
+function loseTasks(s: SessionState, seq: number, ts: number): void {
+  const before = seq > 0 ? seq : Infinity;
+  if (!s.tasks.some((t) => t.status === "running" && t.lost !== true && (t.firstSeq ?? Infinity) < before)) return;
+  s.tasks = s.tasks.map((t) =>
+    t.status === "running" && t.lost !== true && (t.firstSeq ?? Infinity) < before ? { ...t, lost: true, endedAt: ts } : t,
+  );
+}
+
 /**
  * Where the plan card sits (G20). The newest `plan.updated` is the plan; the card sits at the earliest update of
  * the newest one's turn, so updates within a turn never move it and a later turn's update takes it. An older
@@ -775,6 +792,7 @@ function applyStateFrame(s: SessionState, frame: FrameOf<"session.state">, effec
   s.phase = data.state;
   s.phaseReason = data.reason ?? null;
   if (data.harness_session_id !== undefined) s.harnessSessionId = data.harness_session_id;
+  if (AGENT_GONE.has(data.state)) loseTasks(s, seqOf(frame), frame.ts);
   if (!sync) {
     mark(s, frame, "session.state");
     if (ENDS_LIVE.has(data.state)) {

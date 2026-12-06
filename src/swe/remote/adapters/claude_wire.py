@@ -953,10 +953,23 @@ class StreamState:
         self.started = True
         self._held = []
         self._retire(out, source)
+        self._stop_tasks(out)
         self._end_turn(out, status, turn_reason or reason)
         self._state(out, state, reason)
         self.done = True
         return out
+
+    def _stop_tasks(self, out: list) -> None:
+        """The CLI is gone: a task still running went with it, and a
+        restarted CLI never reports on it (G20). Each ends ``stopped``."""
+        for task_id, known in self.tasks.items():
+            if known["status"] != "running":
+                continue
+            known["status"] = "stopped"
+            self._out(out, ev.task_updated(
+                self.key, task_id, known["kind"], "stopped",
+                parent_turn_id=known["parent"], title=known["title"] or None,
+                can_stop=False, ts=self.clock()))
 
     # -- lines from the CLI ----------------------------------------------
 

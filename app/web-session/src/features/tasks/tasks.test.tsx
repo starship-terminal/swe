@@ -73,6 +73,40 @@ describe("a task in the state (reducer and rows)", () => {
     expect(paged.tasks[0]).toMatchObject({ firstSeq: 3, startedAt: T0 });
   });
 
+  it("an agent that went takes its running tasks with it, and they stay ended after it comes back", () => {
+    const s = state(caps(true), started(1), task(2, "running"), phase(3, "agent_down"), phase(4, "idle"), started(5, "t2"), phase(6, "running"));
+    const row = taskRow(s);
+    expect(s.tasks[0]).toMatchObject({ status: "running", lost: true, endedAt: T0 });
+    expect(row).toMatchObject({ canStop: false, sessionEnded: false });
+    expect(row?.kind === "task" && shownStatus(row)).toBe("ended");
+    // A task that started after the agent came back is not touched.
+    const later = reduceAll(s, [task(7, "running", { task_id: "b2" })]).state;
+    expect(later.tasks.find((t) => t.task_id === "b2")?.lost).toBeUndefined();
+  });
+
+  it("a lost keeper takes the tasks too, in a snapshot's messages as live", () => {
+    const body = bodyOf("default");
+    const lost = frame("turn.ended", 6, { status: "keeper_lost" }, { turn_id: "t1" });
+    const s = state(snapshotFrame({ ...body, messages: [started(1), task(2, "running"), lost] as never, tasks: [], state: "idle" }));
+    expect(s.tasks[0]).toMatchObject({ lost: true });
+    expect(taskRow(s)).toMatchObject({ canStop: false });
+  });
+
+  it("the footer counts what a subagent changed, though its steps sit in its row", () => {
+    const edit = { path: "src/a.ts", kind: "modify", diff: "@@ -1,1 +1,2 @@\n-a\n+b\n+c\n" };
+    const s = state(
+      caps(true),
+      started(1),
+      said(2, "go"),
+      task(3, "running"),
+      tool(4, "sub", { task_id: "a1" }),
+      frame("tool.completed", 5, { call_id: "sub", status: "ok", file_edits: [edit] }, { turn_id: "t1" }),
+      task(6, "completed"),
+      ended(7),
+    );
+    expect(rowsOf(s).find((row) => row.kind === "footer")).toMatchObject({ files: 1, added: 2, removed: 1 });
+  });
+
   it("a second device: the same events give the same rows", () => {
     const list = [caps(true), started(1), task(2, "running"), tool(3, "sub", { task_id: "a1" })];
     expect(rowsOf(state(...list))).toEqual(rowsOf(state(...list)));
@@ -217,6 +251,40 @@ describe("Stop", () => {
     await settle(() => stopBtn(t)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(stopBtn(t)?.getAttribute("data-armed")).toBeNull();
     expect(text(stopBtn(t))).toBe("Stop");
+  });
+
+  it("taken, then refused by the agent: the reason shows and Stop is offered again", async () => {
+    const t = await withTask();
+    t.transport.on("/command", ok, "POST");
+    await press(stopBtn(t));
+    await settle(() => wait(STOP_SETTLE_MS + 80));
+    await press(stopBtn(t));
+    expect(text(stopBtn(t))).toBe("Stopping");
+    await settle(() => void t.transport.last.send(frame("command.result", t.head + 5, { op: "stop_task", ok: false, note: "claude refused stop_task: no such task" }, { command_id: "id1" })));
+    expect(text(q(rowEl(t), '[role="status"]'))).toBe("Not stopped: claude refused stop_task: no such task");
+    expect(text(stopBtn(t))).toBe("Stop");
+    expect(stopBtn(t)?.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("taken, then rejected by the hub: the reason shows", async () => {
+    const t = await withTask();
+    t.transport.on("/command", ok, "POST");
+    await press(stopBtn(t));
+    await settle(() => wait(STOP_SETTLE_MS + 80));
+    await press(stopBtn(t));
+    await settle(() => void t.transport.last.send(frame("command.receipt", t.head + 5, { status: "rejected", reason: "unsupported", op: "stop_task" }, { command_id: "id1" })));
+    expect(text(q(rowEl(t), '[role="status"]'))).toBe("Not stopped: unsupported");
+    expect(text(stopBtn(t))).toBe("Stop");
+  });
+
+  it("a result for another command changes nothing", async () => {
+    const t = await withTask();
+    t.transport.on("/command", ok, "POST");
+    await press(stopBtn(t));
+    await settle(() => wait(STOP_SETTLE_MS + 80));
+    await press(stopBtn(t));
+    await settle(() => void t.transport.last.send(frame("command.result", t.head + 5, { op: "set_option", ok: false, note: "no" }, { command_id: "other" })));
+    expect(text(stopBtn(t))).toBe("Stopping");
   });
 
   it("Cancel disarms it", async () => {

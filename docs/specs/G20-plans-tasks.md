@@ -29,6 +29,7 @@ The session view now shows:
 | [`app/web-session/src/core/store.ts`](../../app/web-session/src/core/store.ts) | `stopTask(taskId)` |
 | [`app/web-session/src/session/model.ts`](../../app/web-session/src/session/model.ts), [`Timeline.tsx`](../../app/web-session/src/session/Timeline.tsx) | the `plan` and `task` rows, a subagent's steps taken out of the work groups; the rows drawn, each in its `RowBoundary` |
 | [`src/swe/remote/adapters/fallback.py`](../../src/swe/remote/adapters/fallback.py) | the `SESSION_SEED` rows for codex, opencode and qwen-code |
+| [`claude_wire.py`](../../src/swe/remote/adapters/claude_wire.py), [`sync.py`](../../src/swe/remote/sync.py) | a task still running when the CLI exits or closes ends `stopped`; the snapshot's `tasks` drops running tasks when the agent goes (`agent_down`, `parked`, `closed`) or the keeper is lost |
 | [`tests/test_remote_plans_tasks.py`](../../tests/test_remote_plans_tasks.py) | the seed rows, the per-adapter replays, the Claude adapter over the fake |
 | [`tests/fakes/fake_claude.py`](../../tests/fakes/fake_claude.py) | `script` mode: a message that says "plan" asks `ExitPlanMode`, one that says "subagent" starts a task |
 
@@ -114,7 +115,7 @@ planning" or the G12 reason.
 `parent_turn_id`'s turn. The row says the name (`title`, else
 "Subagent" or "Background task"), the status and the elapsed time, and
 holds the tool steps whose `task_id` is the task's (taken out of the
-work groups). Open while it runs, closed once it ends; a person's own
+work groups; what they changed still counts in the turn's footer). Open while it runs, closed once it ends; a person's own
 choice wins, as for a work group. Elapsed time runs from the first
 update seen to the update that ended it, and ticks each second while it
 runs; a task known only from a snapshot's `tasks` (its start is older
@@ -164,10 +165,11 @@ Each row is one test, named in the last column
 | State | Turn running | Idle (turn ended) | Reconnect | Snapshot | A second device |
 |---|---|---|---|---|---|
 | Running | row in its turn, spinner, time ticking, Stop if allowed | a background task outlives its turn: still running, Stop still offered | updates replayed; an older one is ignored | from the messages; or from `tasks` only: no time, at the top | same row; both offer Stop |
-| Running, session `agent_down` / `parked` / `closed` | | row says "Ended with the session", no Stop | | | |
+| Running, session `agent_down` / `parked` / `closed`, or `turn.ended keeper_lost` | | row says "Ended with the session", no Stop, and stays so after the agent comes back (`lost`): a restarted agent never reports on it | `claude_stream` ends each running task `stopped` at exit or close, so the journal says it too | the hub's snapshot drops it from `tasks`; from the messages it is `lost` | |
 | Stop armed | "Press again to stop" and Cancel | the same | the arm is kept while the task runs | | |
 | Stop sent | "Stopping", no second send | | | | |
 | Stop refused | the hub's reason under the row; Stop offered again | | | | |
+| Stop taken, then failed | the receipt only says the keeper has it: a later `command.result ok: false` or a `rejected` receipt for that command id shows its reason, and Stop is offered again | | | | |
 | Stopped elsewhere | the arm goes, the row says Stopped | | | | stops on device B: device A's row says Stopped, its Stop and arm go |
 | Completed / failed / stopped | mark and final time, no Stop, closed unless opened | | | | |
 

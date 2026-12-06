@@ -173,6 +173,11 @@ export interface TaskInfo extends TaskUpdatedData {
   startedAt?: number;
   /** When the update that ended it was made: absent while it runs. */
   endedAt?: number;
+  /**
+   * Its agent went while it still ran (the session went down, parked or closed, or its keeper was lost): no update
+   * will ever end it, and a restarted agent does not know it. Shown ended; never offered Stop again.
+   */
+  lost?: boolean;
 }
 
 /**

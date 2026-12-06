@@ -191,6 +191,41 @@ class TestClaudeReplays(unittest.TestCase):
         self.assertTrue(all(t["data"]["can_stop"] is False for t in tasks))
 
 
+class TestTasksEndWithTheirAgent(unittest.TestCase):
+    """A task still running when the CLI goes ends stopped: no restarted
+    CLI ever reports on it, and the hub's snapshot drops it."""
+
+    def test_an_exit_stops_every_running_task(self):
+        state = claude_wire.StreamState("s", clock=lambda: 9.0,
+                                        run_id="00000001")
+        out = []
+        state.tasks["t9"] = {"kind": "subagent", "status": "running",
+                             "title": "Count", "parent": "t-1"}
+        state.tasks["t8"] = {"kind": "subagent", "status": "completed",
+                             "title": "Done", "parent": "t-1"}
+        out += state.exited("claude exited with code 3")
+        stopped = _of(out, "task.updated")
+        self.assertEqual([(t["data"]["task_id"], t["data"]["status"],
+                           t["data"]["can_stop"]) for t in stopped],
+                         [("t9", "stopped", False)])
+        for event in out:
+            self.assertEqual(ev.validate(event), [], event)
+        # Once only: a close after the exit says nothing more.
+        self.assertEqual(_of(state.closed(), "task.updated"), [])
+
+    def test_the_snapshot_drops_tasks_whose_agent_went(self):
+        from swe.remote.sync import Fold
+
+        for gone in (ev.session_state("s", "agent_down"),
+                     ev.turn_ended("s", "t1", "keeper_lost")):
+            fold = Fold()
+            fold.add(ev.task_updated("s", "a1", "subagent", "running"))
+            fold.add(ev.session_state("s", "idle"))
+            self.assertEqual(len(fold.view()["tasks"]), 1)
+            fold.add(gone)
+            self.assertEqual(fold.view()["tasks"], [], gone["type"])
+
+
 def _inject(lines: list, after, extra: list) -> list:
     """``lines`` with ``extra`` server lines after the first that
     ``after`` accepts, at the same time and process."""
