@@ -47,13 +47,18 @@ checkpoint, and a restore never touches it. Elsewhere, a walk that never descend
 skipped in both, the walk included (the events are JSON). On a volume that ignores case (most Macs) the `.git`
 check and `SKIP_DIRS` compare names case-folded, so `.GIT` and `Node_Modules` are skipped too.
 
+A file the last state had stays in the next one while it is on disk, even when the listing no longer shows it
+(a turn that adds it to `.gitignore`): ignoring a file is no change to it, and a restore never tries to bring back
+a file that is still there.
+
 **What it did not look at.** A state also records the areas it left out, up to `HIDDEN_MAX` (10,000): in git, the
 ignored files and folders (`git ls-files -z --others --ignored --exclude-standard --directory`); elsewhere, the
 folders the walk skipped. A restore reads this list to tell a file the agent made from one that was there all
 along but out of sight (below).
 
 **Never outside the root.** Every look, read and write opens the path one folder at a time from the root, each with
-`O_NOFOLLOW`, and works through that folder's descriptor (a snapshot keeps the chain of folders open while it walks
+`O_NOFOLLOW` (reads also `O_NONBLOCK`, and check the type of what they opened, so a file swapped for a FIFO
+cannot hold the keeper's command loop), and works through that folder's descriptor (a snapshot keeps the chain of folders open while it walks
 the sorted paths) (`openat`, `renameat`, `unlinkat`, `symlinkat`), so a
 folder swapped for a symlink cannot lead a read or a write outside. A path with a `..` part, an absolute path,
 or a `.git` part is refused before anything is opened. Files the agent changed outside the root (`/tmp`,
@@ -194,7 +199,8 @@ what the restore wrote, is put back to its entry in P, temporary files and folde
 says "Nothing was restored: <why>". A path that changed under the restore itself is left as it is and named. A
 path the rollback cannot write (a full disk) keeps the journal: the next restore refuses until the rollback has
 been tried again and succeeded, and the next keeper start tries it too. Every small file the store writes is
-written in full (a short write is continued, never taken for the whole) and renamed into place.
+written in full (a short write is continued, never taken for the whole), renamed into place, and its folder
+synced, so the journal's name survives a power loss before any working file changes.
 
 **Crash half way.** A keeper that dies with a journal on disk leaves the rollback to the next keeper of the
 session, before it starts the agent; a journal kept by a rollback that could not write is tried again the same

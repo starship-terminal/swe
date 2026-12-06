@@ -105,8 +105,11 @@ TURN, RESTORE, OUTSIDE = "turn", "restore", "outside"
 
 _DIR_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
               | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+# O_NONBLOCK: a file swapped for a FIFO between its stat and its open must
+# not hold the keeper's command loop waiting for a writer. It changes
+# nothing for a regular file, and every open checks the type it got.
 _READ_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-               | getattr(os, "O_CLOEXEC", 0))
+               | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
 _NEW_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
               | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
 
@@ -330,6 +333,16 @@ class _Folders:
         self.chain = []
 
 
+def _fsync_dir(path: Path | str) -> None:
+    """Sync a folder, so the renames and new names in it survive a power
+    loss."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def probe(root: str, rel: str) -> Entry | None | str:
     """What is at ``rel`` now, read safely: an :class:`Entry`, None when
     nothing is there, ``"dir"`` for a folder, ``"other"`` for anything
@@ -359,6 +372,8 @@ def probe(root: str, rel: str) -> Entry | None | str:
                          st.st_ctime_ns, st.st_ino, 0)
         fd = os.open(name, _READ_FLAGS, dir_fd=pfd)
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return "other"  # swapped since its stat
             try:
                 digest, _data = _hash_fd(fd, MAX_FILE_BYTES)
             except _TooBig:
@@ -699,8 +714,11 @@ class Store:
         self._index: dict | None = None
 
     def ensure(self) -> None:
+        made = not self.dir.is_dir()
         for d in (self.dir, self.objects, self.states):
             os.makedirs(d, mode=0o700, exist_ok=True)
+        if made:  # the store's own name, durable before anything in it
+            _fsync_dir(self.dir.parent)
 
     # -- small atomic files ----------------------------------------
 
@@ -721,6 +739,10 @@ class Store:
             except OSError:
                 pass
             raise
+        # The rename itself is durable only once its folder is synced: a
+        # journal whose entry a power loss dropped would leave a half
+        # restore that no keeper knows to roll back.
+        _fsync_dir(path.parent)
 
     def index(self) -> dict:
         if self._index is None:
@@ -1170,6 +1192,16 @@ class Checkpoints:
         if listing is None:
             return self._skip(why or "time")
         paths = listing.paths
+        # A file the last state had stays tracked while it is there, even
+        # when the listing no longer shows it (a turn that added it to
+        # .gitignore): it was not deleted, and calling it deleted would
+        # make a restore bring back a file that is still on disk.
+        last = self._last_entries() or {}
+        if last:
+            listed = set(paths)
+            kept = [p for p in last if p not in listed and path_ok(p)]
+            if kept:
+                paths = sorted(listed.union(kept))
         self.store.ensure()
         cache = self._cache_map()
         t = time.time_ns()

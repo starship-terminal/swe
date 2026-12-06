@@ -1494,5 +1494,95 @@ class TestFinalReview(AllOrNothing):
         self.assertFalse(path_ok(".GIT/config"))
 
 
+
+class TestSecondReview(AllOrNothing):
+    """Greptile's review of the final-review fixes (PR 2021)."""
+
+    def test_ignoring_a_file_is_no_change_and_does_not_block_restore(self):
+        git(self.root, "init", "-q")
+        self.put(".gitignore", "*.log\n")
+        self.put("notes.txt", "mine\n")
+        git(self.root, "add", ".gitignore")
+        git(self.root, "commit", "-qm", "init")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1", lambda: self.put(
+            ".gitignore", "*.log\nnotes.txt\n"))
+        # The file is still there: ignoring it changed nothing about it.
+        self.assertEqual([(f["path"], f["kind"]) for f in changes["files"]],
+                         [(".gitignore", "modify")])
+        done = self.restore(cp, cid)
+        self.assertEqual(done.files, 1)
+        self.assertEqual((self.root / ".gitignore").read_bytes(), b"*.log\n")
+        self.assertEqual((self.root / "notes.txt").read_bytes(), b"mine\n")
+
+    def test_an_ignored_file_deleted_later_is_still_seen_as_deleted(self):
+        git(self.root, "init", "-q")
+        self.put("notes.txt", "mine\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put(".gitignore",
+                                                      "notes.txt\n"))
+        _cid2, changes = self.turn(cp, "t2", lambda: os.unlink(
+            self.root / "notes.txt"))
+        self.assertEqual([(f["path"], f["kind"]) for f in changes["files"]],
+                         [("notes.txt", "delete")])
+
+    def _fifo_reader_returns(self, read) -> bool:
+        import threading
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        got = []
+        worker = threading.Thread(target=lambda: got.append(read()),
+                                  daemon=True)
+        worker.start()
+        worker.join(3)
+        if worker.is_alive():  # free the blocked open, then fail
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            worker.join(3)
+            return False
+        return True
+
+    def test_a_file_swapped_for_a_fifo_never_blocks_a_read(self):
+        root = os.open(self.root, os.O_RDONLY)
+        try:
+            self.assertTrue(self._fifo_reader_returns(
+                lambda: Checkpoints._read_at(root, "pipe")))
+        finally:
+            os.close(root)
+
+    def test_a_probe_racing_a_fifo_swap_never_blocks(self):
+        # The stat saw a regular file; by the open it is a FIFO.
+        self.put("plain", "x\n")
+        regular = os.stat(self.root / "plain")
+        real_stat = os.stat
+
+        def racing(path, *a, **kw):
+            return regular if path == "pipe" else real_stat(path, *a, **kw)
+
+        got = []
+
+        def read():
+            with mock.patch.object(cp_mod.os, "stat", side_effect=racing):
+                got.append(cp_mod.probe(str(self.root), "pipe"))
+
+        self.assertTrue(self._fifo_reader_returns(read))
+        self.assertEqual(got, ["other"])
+
+    def test_the_journal_s_folder_is_synced_before_any_file_changes(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "b\n"))
+        prep = cp.prepare(cid)
+        order = []
+        real_sync, real_put = cp_mod._fsync_dir, cp._put
+        with mock.patch.object(cp_mod, "_fsync_dir", side_effect=lambda p: (
+                order.append(("sync", str(p))), real_sync(p))), \
+                mock.patch.object(cp, "_put", side_effect=lambda op: (
+                    order.append(("put", op.path)), real_put(op))):
+            cp.apply(prep)
+        first_put = order.index(("put", "a.txt"))
+        self.assertTrue(any(kind == "sync" and Path(p) == cp.store.dir
+                            for kind, p in order[:first_put]))
+
+
 if __name__ == "__main__":
     unittest.main()
