@@ -43,6 +43,7 @@
   --color-border-strong: var(--border-strong);
   --color-divider: var(--row-divider);
   --color-glass-border: var(--glass-border);
+  --color-scrim: var(--scrim);
 
   /* Roles */
   --color-accent: var(--accent);

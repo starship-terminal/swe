@@ -1,7 +1,7 @@
 # G34: a running session's options (model, effort, plan mode)
 
-Status: built (hub, keeper, adapters, client core). No UI: the picker
-is its own milestone after G13 (see "What the picker UI needs").
+Status: built (hub, keeper, adapters, client core). The picker is
+[G35](G35-session-settings.md) (see "What the picker UI needs" for its spec).
 
 A session view can now see, for a session a keeper runs, the options
 its agent lets it change while it runs (`model`, `effort`,

@@ -13,7 +13,7 @@ interface Recording {
 export interface SceneContext {
   key: string;
   store: SessionStore;
-  transport: { frames(...frames: Frame[]): void };
+  transport: { frames(...frames: Frame[]): void; on(match: string, handler: (path: string, request?: unknown) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown }, method?: "GET" | "POST"): void };
   env: { set(online: boolean): void };
   fixture(name: string): Recording;
   showSends(entries: OutboxEntry[], over?: Partial<OutboxView>): void;
