@@ -397,6 +397,28 @@ struct SessionWebModelTests {
         #expect(changes.kinds.isEmpty, "the busy page was covered: \(changes.kinds)")
     }
 
+    @Test func aPageThatDrawsByTheSecondCheckIsNotCalledBroken() async throws {
+        // X2: one "not drawn" answer is not enough. The view is missing at
+        // the first check and back before the second, one grace later.
+        let hub = Self.hub()
+        try await hub.start()
+        defer { hub.stop() }
+        let model = model(Source(.hub(origin: hub.origin, credential: Self.token)))
+        defer { model.stop() }
+        model.open(key: "claude:late")
+        await until("ready") { model.phase == .ready }
+        let web = try #require(model.controller?.webView)
+        _ = try await web.evaluateJavaScript("""
+            const v = document.querySelector('.swe-sv'); v.remove();
+            setTimeout(() => document.body.appendChild(v), 120); true
+            """)
+        let changes = PhaseLog(model)
+        model.handle(.loadFinished)
+        try? await Task.sleep(for: .milliseconds(1200))
+        #expect(model.phase == .ready)
+        #expect(changes.kinds.isEmpty, "a page drawn by the second check was covered: \(changes.kinds)")
+    }
+
     @Test func aPageThatNeverDrawsIsCalledBroken() async throws {
         let hub = TinyHub { _ in .html("<!doctype html><p>no view here</p>") }
         try await hub.start()

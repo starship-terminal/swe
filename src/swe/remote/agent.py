@@ -39,10 +39,6 @@ import sys
 import threading
 import time
 
-try:  # not on Windows: the local.json lock is then skipped
-    import fcntl
-except ImportError:  # pragma: no cover
-    fcntl = None  # type: ignore[assignment]
 import urllib.error
 import urllib.request
 from urllib.parse import quote, urlparse
@@ -560,7 +556,8 @@ class LocalApi:
         # the property here could take the file lock again, on a second
         # descriptor, and wait on itself.
         token = self._token
-        assert token is not None, "_record runs only after start made the token"
+        if token is None:
+            raise RuntimeError("_record runs only after start made the token")
         path = local_file_for(self.home)
         path.parent.mkdir(parents=True, exist_ok=True)
         with _local_lock(path):

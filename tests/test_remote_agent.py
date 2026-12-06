@@ -5218,6 +5218,13 @@ class TestLocalApi(SatelliteCase):
         finally:
             api.server = server
 
+    def test_no_record_without_a_token(self):
+        # A real check, not an assert: it must hold under python -O too,
+        # since reading local_token there would take the lock a second time.
+        api = agent_mod.LocalApi(None, self.sat_home)
+        with self.assertRaises(RuntimeError):
+            api._record(force=True)
+
     def test_closing_leaves_another_processs_record_alone(self):
         path = agent_mod.local_file_for(self.sat_home)
         other = {"token": self.token, "url": "http://127.0.0.1:1",
