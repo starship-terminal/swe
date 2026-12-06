@@ -53,12 +53,11 @@ const SessionFrame = (() => {
     // The open frame: its session key, element, generation, the timer that
     // waits for it to draw and the one that waits for it to load.
     key: null, frame: null, gen: 0, timer: null, loadTimer: null,
-    // Text the view's draft gave the old chat, by key (to tell a later
-    // return of that same text from a new draft), and the text waiting for
-    // the old chat that is about to open.
-    carried: new Map(), toOld: null,
-    // What the old chat's box now holds from the view's draft: { key, text }.
-    // Set when the text goes in, cleared whenever an old chat opens.
+    // The text waiting for the old chat that is about to open.
+    toOld: null,
+    // What the open old chat's box was given from the view's draft:
+    // { key, text }. It is the one record of a carry: set when the text goes
+    // in, replaced by the next old chat that opens (an empty box has none).
     boxed: null,
   };
 
@@ -203,14 +202,16 @@ const SessionFrame = (() => {
   function carryToView(key, text) {
     if (!key || !String(text || "").trim()) return true;
     const cur = readViewDraft(key);
-    const given = view.carried.get(key);
+    // What the box in front of the person was given from the view's draft,
+    // if anything: only text that came out of that box may replace it.
+    const given = view.boxed && view.boxed.key === key ? view.boxed.text : undefined;
     let stored;
     if (cur.text === text) stored = true;
     else if (cur.text === "" || (given !== undefined && cur.text === given)) stored = writeViewDraft(key, text, cur.files);
     else stored = writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
-    // The record of what the view gave the old chat is spent only once the
-    // text is stored: a retry after a failed write must still replace it.
-    if (stored) view.carried.delete(key);
+    // The record is spent only once the text is stored: a retry after a
+    // failed write must still replace it.
+    if (stored) view.boxed = null;
     return stored;
   }
 
@@ -220,7 +221,6 @@ const SessionFrame = (() => {
   function carryFromView(key) {
     const text = readViewDraft(key).text;
     if (!text.trim()) return;
-    view.carried.set(key, text);
     view.toOld = { key, text };
   }
 
@@ -233,10 +233,7 @@ const SessionFrame = (() => {
     // A new old chat has an empty box, whatever an earlier one held.
     view.boxed = null;
     if (!c || c.key !== key) return;
-    if (readViewDraft(key).text !== c.text) {
-      view.carried.delete(key);
-      return;
-    }
+    if (readViewDraft(key).text !== c.text) return;
     const box = document.getElementById("chat-text");
     if (!box) return;
     box.value = box.value ? `${box.value}\n\n${c.text}` : c.text;
@@ -262,7 +259,7 @@ const SessionFrame = (() => {
    * screen: the claim was made when the message left. */
   function sent(key, given) {
     if (typeof given !== "string") return;
-    view.carried.delete(key);
+    if (view.boxed && view.boxed.key === key && view.boxed.text === given) view.boxed = null;
     const cur = readViewDraft(key);
     if (cur.text !== given) return;
     if (cur.files.length) writeViewDraft(key, "", cur.files);
@@ -275,7 +272,6 @@ const SessionFrame = (() => {
   function forget() {
     view.toOld = null;
     view.boxed = null;
-    view.carried.clear();
   }
 
   /* ------------------------------------------------------------- the frame */

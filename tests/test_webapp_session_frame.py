@@ -330,6 +330,8 @@ class TestDrafts(NodeCase):
             const t = SessionFrame._test, K = 'claude:a';
             const put = (text, files = [], at = Date.now()) => store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: files, a: at }));
             const draft = () => t.readViewDraft(K);
+            // The old chat opens and takes the view's draft into its empty box.
+            const give = () => { t.carryFromView(K); elements['chat-text'] = { value: '', dispatchEvent() {} }; SessionFrame.carryIn(K); };
             """ + body)
 
     def test_the_prefix_is_the_one_the_view_reads(self):
@@ -369,6 +371,8 @@ class TestDrafts(NodeCase):
             put('draft one');
             SessionFrame._test.carryFromView(K);
             const waiting = SessionFrame._test.view.toOld;
+            elements['chat-text'] = { value: '', dispatchEvent() {} };
+            SessionFrame.carryIn(K);
             SessionFrame.carryToView(K, 'draft one, and more');
             return { waiting, now: draft() };""")
         self.assertEqual(out["waiting"], {"key": "claude:a", "text": "draft one"})
@@ -377,7 +381,7 @@ class TestDrafts(NodeCase):
     def test_text_the_view_gave_the_old_chat_and_that_came_back_unchanged_stays_one_copy(self):
         out = self.go("""
             put('draft one');
-            SessionFrame._test.carryFromView(K);
+            give();
             SessionFrame.carryToView(K, 'draft one');
             return draft();""")
         self.assertEqual(out["text"], "draft one")
@@ -385,7 +389,7 @@ class TestDrafts(NodeCase):
     def test_the_view_changed_meanwhile_so_both_are_kept(self):
         out = self.go("""
             put('draft one');
-            SessionFrame._test.carryFromView(K);
+            give();
             put('draft one, typed on in another tab');
             SessionFrame.carryToView(K, 'draft one, edited in the old chat');
             return draft();""")
@@ -403,14 +407,24 @@ class TestDrafts(NodeCase):
     def test_a_failed_store_keeps_the_record_so_a_retry_replaces_not_repeats(self):
         out = self.go("""
             put('draft one');
-            SessionFrame._test.carryFromView(K);
+            give();
             const real = localStorage.setItem;
             localStorage.setItem = () => { throw new Error('quota'); };
             const first = SessionFrame.carryToView(K, 'draft one, edited');
             localStorage.setItem = real;
             const second = SessionFrame.carryToView(K, 'draft one, edited');
-            return { first, second, now: draft().text, left: SessionFrame._test.view.carried.size };""")
-        self.assertEqual(out, {"first": False, "second": True, "now": "draft one, edited", "left": 0})
+            return { first, second, now: draft().text, left: SessionFrame._test.view.boxed };""")
+        self.assertEqual(out, {"first": False, "second": True, "now": "draft one, edited", "left": None})
+
+    def test_a_draft_given_to_an_earlier_old_chat_is_not_replaced_by_text_typed_in_a_later_one(self):
+        out = self.go("""
+            put('draft A');
+            give();                                                  // A is in the old chat's box; the person leaves unsent
+            elements['chat-text'] = { value: '', dispatchEvent() {} };
+            SessionFrame.carryIn(K);                                 // the same address opened again: an empty box
+            const stored = SessionFrame.carryToView(K, 'unrelated B');
+            return { stored, now: draft().text };""")
+        self.assertEqual(out, {"stored": True, "now": "draft A\n\nunrelated B"})
 
     def test_a_draft_sent_from_the_old_chat_is_not_offered_again_by_the_view(self):
         out = self.go("""
@@ -496,8 +510,8 @@ class TestDrafts(NodeCase):
             SessionFrame._test.carryFromView(K);
             store.delete(t.DRAFT_PREFIX + K);          // the draft went, though forget() was not called
             SessionFrame.carryIn(K);
-            return { afterForget, withoutForget: box.value, kept: t.view.carried.size, waiting: t.view.toOld };""")
-        self.assertEqual(out, {"afterForget": "", "withoutForget": "", "kept": 0, "waiting": None})
+            return { afterForget, withoutForget: box.value, kept: t.view.boxed, waiting: t.view.toOld };""")
+        self.assertEqual(out, {"afterForget": "", "withoutForget": "", "kept": None, "waiting": None})
 
     def test_text_given_to_a_box_that_already_has_text_is_joined_after_it(self):
         out = self.go("""
