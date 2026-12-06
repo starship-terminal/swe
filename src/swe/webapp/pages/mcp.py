@@ -131,6 +131,9 @@ def _add_gateway(servers: list[dict], raw_rows: list[dict]) -> dict:
     except (OSError, ValueError):
         holders = set()
     for row, raw in zip(servers, raw_rows):
+        # The server's logo, as the Warp-Gate view draws it (or None for
+        # its first letter).
+        row["icon"] = _mcp_gate.icon_file(row["name"])
         row["via_gate"] = _mcp_gate.via_gate(row["name"], hub, settings, reach)
         row["gate_entry"] = _mcp_gate.is_gate_entry(raw, holders)
         # Harnesses holding the gateway's entry under a name that is also

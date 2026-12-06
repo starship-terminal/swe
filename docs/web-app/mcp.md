@@ -413,7 +413,10 @@ only: no file is written and no gateway started.
 
 `services` and `not_through` are warp-gate's rows split on `gateable`;
 every field but `icon`, `in_hub` and `places` is warp-gate's, passed on
-(`docs/json-contracts.md`, `swe mcp gateway services`). `why_not` is
+(`docs/json-contracts.md`, `swe mcp gateway services`). `icon` is the
+shipped logo file: warp-gate's own `icon` id when the web app ships that
+logo, else `_mcp_gate.icon_file`'s map and the id, or null for the first
+letter; each Per harness row carries the same `icon`. `why_not` is
 warp-gate's word (`stateful`, `oauth`, `sse`, `invalid`) and the page words
 it itself (an unknown word shows as itself); a hub entry reached at a URL
 is `url` here whatever warp-gate says, because `swe mcp gateway share`
