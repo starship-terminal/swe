@@ -55,6 +55,10 @@ const SessionFrame = (() => {
     key: null, frame: null, gen: 0, timer: null, loadTimer: null,
     // The text waiting for the old chat that is about to open.
     toOld: null,
+    // A switch to the view that has copied the old chat's box and not yet
+    // replaced it: { key, before, wrote } (the view's own draft text ahead
+    // of the copy, and the whole draft as written).
+    pending: null,
     // What the open old chat's box was given from the view's draft:
     // { key, text }. It is the one record of a carry: set when the text goes
     // in, replaced by the next old chat that opens (an empty box has none).
@@ -205,14 +209,47 @@ const SessionFrame = (() => {
     // What the box in front of the person was given from the view's draft,
     // if anything: only text that came out of that box may replace it.
     const given = view.boxed && view.boxed.key === key ? view.boxed.text : undefined;
-    let stored;
+    let stored, before = "", wrote = text;
     if (cur.text === text) stored = true;
     else if (cur.text === "" || (given !== undefined && cur.text === given)) stored = writeViewDraft(key, text, cur.files);
-    else stored = writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
+    else {
+      before = cur.text;
+      wrote = `${cur.text}\n\n${text}`;
+      stored = writeViewDraft(key, wrote, cur.files);
+    }
     // The record is spent only once the text is stored: a retry after a
     // failed write must still replace it.
-    if (stored) view.boxed = null;
+    if (stored) {
+      view.boxed = null;
+      view.pending = { key, before, wrote };
+    }
     return stored;
+  }
+
+  /* The old chat's box is about to be replaced (sessions.js, once the choice
+   * is made): the link copied it when it was clicked, and the person may have
+   * typed on while the choice was out. Copy the latest text over that copy, in
+   * place, never beside it, and queue it for the old chat in case that is
+   * what opens (the view was refused or failed). */
+  function settle(key) {
+    const p = view.pending;
+    view.pending = null;
+    if (!p || p.key !== key) return;
+    const box = document.getElementById("chat-text");
+    const text = box ? String(box.value || "") : "";
+    const cur = readViewDraft(key);
+    let next;
+    if (cur.text === p.wrote) next = text.trim() ? (p.before ? `${p.before}\n\n${text}` : text) : p.before;
+    else next = text.trim() ? (cur.text ? `${cur.text}\n\n${text}` : text) : cur.text;
+    if (next !== cur.text) {
+      if (next === "" && !cur.files.length) {
+        try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* nothing to remove */ }
+      } else {
+        writeViewDraft(key, next, cur.files);
+      }
+    }
+    const now = readViewDraft(key).text;
+    if (now.trim()) view.toOld = { key, text: now };
   }
 
   /* View -> old chat: the text waits for the chat to open (carryIn).
@@ -418,7 +455,7 @@ const SessionFrame = (() => {
   });
 
   return {
-    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn, claim, sent, forget,
+    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn, claim, sent, forget, settle,
     get key() { return view.key; },
     // Pure helpers and the page's state, for tests.
     _test: { view, viewParam, chatKey, chatHash, flagOf, readFlag, readViewDraft, writeViewDraft, carryFromView,

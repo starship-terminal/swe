@@ -125,6 +125,9 @@ async function openChatRoute(chat, key) {
   };
   const verdict = await frame.choose(key, opts.row);
   if (gen !== sessionsPage.gen) return;
+  // A switch from this session's old chat copied its box when the link was
+  // clicked; whatever was typed since goes the same way, before the box goes.
+  if (chat.key === key) frame.settle(key);
   if (verdict.use === "gate") return renderGate();
   if (verdict.use === "new") {
     chat.close();

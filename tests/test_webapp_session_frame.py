@@ -808,6 +808,7 @@ class TestTheDispatch(NodeCase):
               choose: (key, row) => { calls.push(['choose', key, row]); return new Promise((r) => { release = () => r(verdict); if (!globalThis.holdChoose) release(); }); },
               open: (key, o) => { calls.push(['frame.open', key, !!o.fallback]); frame.opened = o; },
               close: () => calls.push(['frame.close']), note: (n) => calls.push(['note', n]), carryIn: (k) => calls.push(['carryIn', k]),
+              settle: (k) => calls.push(['settle', k]),
             };
             """ + body)
 
@@ -824,6 +825,23 @@ class TestTheDispatch(NodeCase):
             await openChatRoute(chat, 'claude:a');
             return calls.map((c) => c[0]);""")
         self.assertEqual(out, ["choose", "frame.close", "chat.open", "carryIn", "note"])
+
+    def test_the_box_is_settled_only_when_this_sessions_old_chat_is_open(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            await openChatRoute(chat, 'claude:a');
+            const closed = calls.map((c) => c[0]);
+            calls.length = 0;
+            chat.key = 'claude:a';
+            await openChatRoute(chat, 'claude:a');
+            const open = calls.map((c) => c[0]);
+            calls.length = 0;
+            chat.key = 'claude:other';
+            await openChatRoute(chat, 'claude:a');
+            return { closed, open, other: calls.map((c) => c[0]) };""")
+        self.assertNotIn("settle", out["closed"])
+        self.assertEqual(out["open"][:2], ["choose", "settle"])
+        self.assertNotIn("settle", out["other"])
 
     def test_the_new_view_closes_the_old_chat_first(self):
         out = self.run_js("""
@@ -926,6 +944,79 @@ class TestTheDispatchWithTheRealChoice(NodeCase):
             return { before, asked: statusAsked };""")
         self.assertEqual(out["before"], [["chat.open", "claude:a"]])
         self.assertEqual(out["asked"], 2)   # the first read, and the one behind the second chat
+
+    SWITCH = """
+        // The person is in the old chat of claude:a with the setting's answer stale (on), types, clicks the link,
+        // and types on while the status read is out.
+        const K = 'claude:a';
+        const t = SessionFrame._test;
+        const box = { value: 'first text', dispatchEvent() {} };
+        elements['chat-text'] = box;
+        chat.key = K;
+        t.view.flag = { on: true, at: Date.now() - 100000 };
+        const opened = [];
+        const frameOpen = SessionFrame.open;
+        SessionFrame.open = (k, o) => { opened.push(k); return frameOpen(k, o); };
+        elements.panel = { innerHTML: '' }; elements['sv-frame'] = { dataset: {}, addEventListener() {} };
+        elements['sv-frame-old'] = { addEventListener() {} };
+        globalThis.fetch = (url) => new Promise((r) => { statusAsked++; globalThis.answerStatus = () => r({ ok: true, json: async () => statusBody }); });
+        const draftText = () => (t.readViewDraft(K).text);
+        // the click: chat.js copies the box before the link is followed
+        const stored = SessionFrame.carryToView(K, box.value);
+        const pending = openChatRoute(chat, K);
+        await new Promise((r) => setImmediate(r));
+        box.value = 'first text, and more typed while waiting';
+    """
+
+    def test_text_typed_while_the_switch_waits_on_the_hub_goes_to_the_view_and_replaces_the_first_copy(self):
+        out = self.run_js(self.SWITCH + """
+            row = null;
+            statusBody = { ok: true, v: 1, protocols: [1, 2], features: [], session_view: true };
+            globalThis.api = async () => ({ status: 200, data: { sessions: [{ key: K }] } });
+            answerStatus();
+            await pending;
+            return { stored, opened, draft: draftText() };""")
+        self.assertEqual(out, {"stored": True, "opened": ["claude:a"],
+                               "draft": "first text, and more typed while waiting"})
+
+    def test_a_switch_the_hub_refuses_brings_the_latest_text_back_into_the_reopened_old_chat(self):
+        out = self.run_js(self.SWITCH + """
+            statusBody = { ok: true, v: 1, protocols: [1, 2], features: [], session_view: false };
+            chat.open = (k) => { calls.push(['chat.open', k]); box.value = ''; };   // the shell is painted again, empty
+            answerStatus();
+            await pending;
+            return { stored, calls, boxAfter: box.value, draft: draftText() };""")
+        self.assertEqual(out["boxAfter"], "first text, and more typed while waiting")
+        self.assertEqual(out["draft"], "first text, and more typed while waiting")
+        self.assertEqual(out["calls"], [["chat.open", "claude:a"]])
+
+    def test_a_switch_beside_an_earlier_view_draft_keeps_that_draft_once_and_the_latest_text_once(self):
+        out = self.run_js("""
+            const K = 'claude:a';
+            const t = SessionFrame._test;
+            store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: 'view draft', f: [], a: Date.now() }));
+            const box = { value: 'old chat text', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            chat.key = K;
+            SessionFrame.carryToView(K, box.value);
+            const afterClick = t.readViewDraft(K).text;
+            box.value = 'old chat text, edited';
+            SessionFrame.settle(K);
+            const settled = t.readViewDraft(K).text;
+            // The view was changed elsewhere meanwhile: the latest text is added, nothing is overwritten.
+            SessionFrame.carryToView(K, 'again');
+            store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: 'changed elsewhere', f: [], a: Date.now() }));
+            box.value = 'again, more';
+            SessionFrame.settle(K);
+            // And a box emptied while waiting takes its copy back out, leaving the view's own text.
+            store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: 'view draft', f: [], a: Date.now() }));
+            SessionFrame.carryToView(K, 'to be removed');
+            box.value = '';
+            SessionFrame.settle(K);
+            return { afterClick, settled, elsewhere: 'see below', final: t.readViewDraft(K).text };""")
+        self.assertEqual(out["afterClick"], "view draft\n\nold chat text")
+        self.assertEqual(out["settled"], "view draft\n\nold chat text, edited")
+        self.assertEqual(out["final"], "view draft")
 
     def test_a_hub_that_never_answers_holds_only_the_first_chat_and_only_for_the_status_deadline(self):
         out = self.run_js("""
