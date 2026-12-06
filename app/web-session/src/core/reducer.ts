@@ -31,6 +31,7 @@ import {
   type ErrorItem,
   type LiveText,
   type MessageItem,
+  type PlanAt,
   type RequestItem,
   type Resolution,
   type SessionState,
@@ -505,12 +506,51 @@ function resolve(s: SessionState, id: string, resolution: Resolution, atOrBefore
 // ---------------------------------------------------------------------
 // Snapshot
 
-/** A task's latest update. An older one (or the same one again) arriving later changes nothing. */
+/**
+ * A task's latest update. An older one (or the same one again) arriving later changes nothing but where the task
+ * started: the first update this client holds places its row and starts its clock (G20). A task known only from a
+ * snapshot's `tasks` has no start until an event older than that snapshot shows one (a page of history).
+ */
 function applyTask(s: SessionState, frame: FrameOf<"task.updated">, seq: number): void {
   const known = s.tasks.find((t) => t.task_id === frame.data.task_id);
-  if (known !== undefined && seq > 0 && known.seq >= seq) return;
-  const task: TaskInfo = { ...frame.data, seq };
+  let firstSeq = known?.firstSeq;
+  let startedAt = known?.startedAt;
+  if (seq > 0 && (known === undefined || (firstSeq !== undefined ? seq < firstSeq : seq <= known.seq))) {
+    firstSeq = seq;
+    startedAt = frame.ts;
+  }
+  if (known !== undefined && seq > 0 && known.seq >= seq) {
+    if (firstSeq !== known.firstSeq) s.tasks = upsertBy(s.tasks, (t) => t.task_id === known.task_id, defined<TaskInfo>({ ...known, firstSeq, startedAt }));
+    return;
+  }
+  const ended = frame.data.status !== "running";
+  const task = defined<TaskInfo>({
+    ...frame.data,
+    seq,
+    firstSeq,
+    startedAt,
+    // The first update that said it ended; a repeat of the end keeps the earlier time.
+    endedAt: ended ? Math.min(known?.endedAt ?? frame.ts, frame.ts) : undefined,
+  });
   s.tasks = upsertBy(s.tasks, (t) => t.task_id === task.task_id, task);
+}
+
+/**
+ * Where the plan card sits (G20). The newest `plan.updated` is the plan; the card sits at the earliest update of
+ * the newest one's turn, so updates within a turn never move it and a later turn's update takes it. An older
+ * update (a page of history, a replay) only moves the card earlier within that same turn.
+ */
+function applyPlanAt(s: SessionState, frame: FrameOf<"plan.updated">): void {
+  const seq = seqOf(frame);
+  if (seq <= 0) return;
+  const at = s.planAt;
+  const turnId = frame.turn_id;
+  if (at === null || seq > at.seq) {
+    const sameTurn = at !== null && turnId !== undefined && at.turnId === turnId;
+    s.planAt = defined<PlanAt>({ seq, turnId, firstSeq: sameTurn ? Math.min(at.firstSeq, seq) : seq });
+  } else if (turnId !== undefined && turnId === at.turnId && seq < at.firstSeq) {
+    s.planAt = { ...at, firstSeq: seq };
+  }
 }
 
 /** A checkpoint made, or restored. A repeat keeps what the checkpoint already says. */
@@ -544,6 +584,7 @@ function applyMessages(s: SessionState, messages: readonly Frame[]): void {
   for (const event of messages) {
     applyTimeline(s, event, false);
     if (event.type === "task.updated") applyTask(s, event, seqOf(event));
+    else if (event.type === "plan.updated") applyPlanAt(s, event);
     else if (event.type === "checkpoint.created" || event.type === "checkpoint.restored") {
       applyCheckpoint(s, event, seqOf(event));
     }
@@ -809,6 +850,7 @@ export function reduce(state: SessionState, frame: Frame): Reduced {
       }
       break;
     case "plan.updated":
+      applyPlanAt(s, frame);
       if (!stale(s, frame, "plan.updated")) {
         s.plan = frame.data;
         mark(s, frame, "plan.updated");

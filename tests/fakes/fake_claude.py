@@ -24,7 +24,11 @@ FAKE_CLAUDE_MODE
     with ``control_cancel_request``), ``linger`` (ignores the end of its
     stdin until it is terminated), ``deaf`` (answers ``initialize``,
     then never reads stdin again), ``slow-tool`` (like ``approval``, but
-    an allowed call keeps running until a steer cuts it).
+    an allowed call keeps running until a steer cuts it), ``script``
+    (each message picks: one that says "plan" asks ``ExitPlanMode``
+    with a plan, as the ``plan_mode`` and ``plan_approve`` recordings
+    show; one that says "subagent" acts as ``task``; any other is
+    ``ok``).
 
 A user message with ``priority: "now"`` mid-turn is a steer, answered
 the way the steer, steer_tool and steer_approval recordings show: in
@@ -208,10 +212,50 @@ def ask_tool():
         finish_turn()
 
 
+PLAN = ("# Plan: append done to notes.txt\n\n## Steps\n"
+        "1. Read **notes.txt**\n2. Append the line `done`\n")
+
+
+def ask_plan():
+    """``ExitPlanMode`` through ``can_use_tool``, its input the plan."""
+    tool = {"type": "tool_use", "id": "toolu_plan", "name": "ExitPlanMode",
+            "input": {"plan": PLAN, "planFilePath": "/tmp/plan.md"}}
+    assistant("msg_plan", [tool])
+    set_state("requires_action")
+    state["pending"] = "perm-plan"
+    out({"type": "control_request", "request_id": "perm-plan", "request": {
+        "subtype": "can_use_tool", "tool_name": "ExitPlanMode",
+        "display_name": "ExitPlanMode", "input": tool["input"],
+        "tool_use_id": "toolu_plan"}})
+
+
+def plan_answered(body):
+    """Allowed: the CLI leaves plan mode by itself and goes on; denied:
+    plan mode stays and the turn ends (``plan_approve``, ``plan_mode``)."""
+    ok = body.get("behavior") == "allow"
+    if ok:
+        state["mode"] = "default"
+        system("status", status=None, permissionMode="default")
+    out({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_plan",
+         "content": "User has approved your plan." if ok
+         else body.get("message", ""), "is_error": not ok}]},
+        "parent_tool_use_id": None, "session_id": SID})
+    say("Plan approved; appending done now." if ok
+        else "Keeping the plan as it is; tell me what to change.")
+    result()
+    set_state("idle")
+    state["busy"] = False
+
+
 def answered(resp):
     body = resp.get("response") or {}
+    plan = state["pending"] == "perm-plan"
     state["pending"] = None
     set_state("running")
+    if plan:
+        plan_answered(body)
+        return
     ok = body.get("behavior") == "allow"
     if ok and MODE == "slow-tool":
         state["running_tool"] = True  # until a steer cuts it
@@ -295,7 +339,14 @@ def start_turn(msg):
             os._exit(3)
         state["slow_api"] = api
         return
-    if MODE == "task":
+    words = json.dumps(msg.get("message", {}).get("content", "")).lower()
+    state["script"] = ("plan" if "plan" in words else "task"
+                       if "subagent" in words else None) \
+        if MODE == "script" else None
+    if state["script"] == "plan":
+        ask_plan()
+        return
+    if MODE == "task" or state["script"] == "task":
         assistant("msg_task", [{"type": "tool_use", "id": "toolu_agent",
                                 "name": "Task",
                                 "input": {"description": "Count"}}])
@@ -377,7 +428,7 @@ def control(msg):
         system("status", status=None, permissionMode=req.get("mode"))
     elif sub == "stop_task":
         ok({})
-        if state["busy"] and MODE == "task":
+        if state["busy"] and (MODE == "task" or state.get("script") == "task"):
             system("task_updated", task_id=req.get("task_id"),
                    patch={"status": "killed"})
             system("task_notification", task_id=req.get("task_id"),

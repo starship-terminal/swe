@@ -167,6 +167,22 @@ export interface TurnInfo {
 export interface TaskInfo extends TaskUpdatedData {
   /** The `seq` of its latest update. */
   seq: number;
+  /** The `seq` of the first update this client holds: where its row sits. Absent for a task known only from a snapshot's `tasks`. */
+  firstSeq?: number;
+  /** When that first update was made (the hub's `ts`, seconds). */
+  startedAt?: number;
+  /** When the update that ended it was made: absent while it runs. */
+  endedAt?: number;
+}
+
+/**
+ * Where the plan card sits (G20): the `seq` of the newest `plan.updated` this client holds, its turn, and the
+ * earliest `seq` of a plan update in that turn (the card stays there while the turn updates it).
+ */
+export interface PlanAt {
+  seq: number;
+  firstSeq: number;
+  turnId?: string;
 }
 
 export interface CheckpointInfo extends Checkpoint {
@@ -236,6 +252,8 @@ export interface SessionState {
   /** Answers that arrived before their request did (frames out of order), kept until it shows up. */
   earlyAnswers: Record<string, Resolution>;
   plan: PlanUpdatedData | null;
+  /** Where the plan card sits; null when no `plan.updated` this client holds says (a plan from before the loaded history). */
+  planAt: PlanAt | null;
   tasks: TaskInfo[];
   checkpoints: CheckpointInfo[];
   changes: ChangedFile[] | null;
@@ -276,6 +294,7 @@ export function emptySession(): SessionState {
     pending: [],
     earlyAnswers: {},
     plan: null,
+    planAt: null,
     tasks: [],
     checkpoints: [],
     changes: null,
