@@ -137,6 +137,24 @@ describe("a device paired after the list was read", () => {
   });
 });
 
+describe("a view that has gone", () => {
+  it("stops looking for the devices its captions wanted", async () => {
+    const due: (() => void)[] = [];
+    const cleared: unknown[] = [];
+    const m = mountView(async () => ({ status: 200, body: { devices: [MAC] } }), { timers: { set: (callback) => void due.push(callback) as unknown as number, clear: (h) => void cleared.push(h) } });
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("device-1")));
+    await settle();
+    expect(m.reads).toHaveLength(1);
+    const before = due.length;
+    expect(before).toBeGreaterThan(0);
+    m.unmount();
+    expect(cleared.length).toBeGreaterThan(0);
+    due.splice(0).forEach((run) => run());
+    await settle();
+    expect(m.reads).toHaveLength(1);
+  });
+});
+
 describe("a device that was renamed", () => {
   it("shows the name it was given, not the one it was paired with", async () => {
     const m = mountView(devices({ id: "device-1", name: "iPhone", display_name: "Kai's iPhone", this_device: false }, MAC));

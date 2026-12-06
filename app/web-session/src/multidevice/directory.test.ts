@@ -177,4 +177,38 @@ describe("DeviceDirectory", () => {
     await Promise.resolve();
     expect(calls()).toBe(after);
   });
+
+  it("stops looking when closed: the put-off look-up is cleared, and a read still out schedules none", async () => {
+    const { directory, calls, advance, waiting } = make([() => list("a")]);
+    await directory.load();
+    directory.want("b");
+    expect(waiting()).toBe(1);
+    directory.close();
+    expect(waiting()).toBe(0);
+    advance(REFRESH_MS * 5);
+    await Promise.resolve();
+    expect(calls()).toBe(1);
+    directory.want("c");
+    expect(waiting()).toBe(0);
+  });
+
+  it("does not schedule a retry from a read that finishes after it was closed", async () => {
+    let finish: (value: { status: number; body: unknown }) => void = () => {};
+    const time = clock();
+    const directory = new DeviceDirectory({ now: time.now, timers: time.timers, read: () => new Promise((resolve) => (finish = resolve)) });
+    directory.want("x");
+    directory.close();
+    finish({ status: 500, body: {} });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(time.waiting()).toBe(0);
+  });
+
+  it("looks again once opened again, as a strict-mode remount does", async () => {
+    const { directory, calls } = make([() => list("a")]);
+    directory.close();
+    directory.open();
+    await directory.load();
+    expect(calls()).toBe(1);
+  });
 });

@@ -34,6 +34,7 @@ export class DeviceDirectory {
   private gaveUp = new Set<string>();
   private retries = 0;
   private later: unknown = null;
+  private closed = false;
 
   constructor(private readonly options: DeviceDirectoryOptions) {}
 
@@ -42,6 +43,7 @@ export class DeviceDirectory {
   }
 
   private after(ms: number): void {
+    if (this.closed) return;
     const set = this.options.timers?.set ?? ((callback: () => void, delay: number) => globalThis.setTimeout(callback, delay));
     this.later = set(() => {
       this.later = null;
@@ -59,7 +61,7 @@ export class DeviceDirectory {
 
   /** Ask the hub, unless an answer is already on its way or came less than `REFRESH_MS` ago. */
   async load(): Promise<void> {
-    if (this.busy || this.now() - this.at < REFRESH_MS) return;
+    if (this.closed || this.busy || this.now() - this.at < REFRESH_MS) return;
     this.busy = true;
     this.at = this.now();
     try {
@@ -78,6 +80,20 @@ export class DeviceDirectory {
     }
   }
 
+  /** The view that used this directory is gone (or back, under a strict-mode remount): no look-up is put off or made while closed. */
+  close(): void {
+    this.closed = true;
+    if (this.later !== null) {
+      const clear = this.options.timers?.clear ?? ((handle: unknown) => globalThis.clearTimeout(handle as number));
+      clear(this.later);
+      this.later = null;
+    }
+  }
+
+  open(): void {
+    this.closed = false;
+  }
+
   /** After a read: forget the devices it found, and look again in a minute for the rest, a few times. */
   private settleWanted(): void {
     for (const id of this.wanted) if (this.list?.has(id) === true) this.wanted.delete(id);
@@ -93,7 +109,7 @@ export class DeviceDirectory {
 
   /** An event named `by`: read the list if it has not been read, or lacks that id (it may be a device paired since). */
   want(by: string): void {
-    if (this.list?.has(by) === true || this.wanted.has(by) || this.gaveUp.has(by)) return;
+    if (this.closed || this.list?.has(by) === true || this.wanted.has(by) || this.gaveUp.has(by)) return;
     if (this.wanted.size < WANTED_MAX) this.wanted.add(by);
     this.retries = 0;
     if (this.busy || this.later !== null) return;
@@ -114,6 +130,11 @@ export function hubDirectory(): DeviceDirectory {
 /** Gives every caption under it one directory. Nothing is asked of the hub until an event names a device. */
 export function DeviceDirectoryProvider({ directory, children }: { directory?: DeviceDirectory | undefined; children: ReactNode }) {
   const own = useMemo(() => directory ?? hubDirectory(), [directory]);
+  // Closing it when the view goes stops the look-ups it had put off, and a read still out schedules none.
+  useEffect(() => {
+    own.open();
+    return () => own.close();
+  }, [own]);
   return createElement(Context.Provider, { value: own }, children);
 }
 

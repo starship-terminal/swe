@@ -59,7 +59,7 @@ export function mountView(read: Read | null, over: { now?: () => number; provide
     root.render(over.provider === false ? view : <DeviceDirectoryProvider directory={directory}>{view}</DeviceDirectoryProvider>);
     store.getState().start();
   });
-  return { store, transport, el: host, directory, reads };
+  return { store, transport, el: host, directory, reads, unmount: () => act(() => root.unmount()) };
 }
 
 export async function settle(work: () => unknown = () => {}): Promise<void> {
