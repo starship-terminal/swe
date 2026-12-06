@@ -35,8 +35,8 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
   const [settled, setSettled] = useState(false);
   const presses = usePresses();
   const connection = useSessionStore(store, (s) => s.connection);
-  const session = useSessionStore(store, (s) => s.session);
-  const refusal = gateConnected(connection, session);
+  const caughtUp = useSessionStore(store, (s) => s.session.caughtUp);
+  const refusal = gateConnected(connection, { caughtUp });
   const live = refusal === null;
   const sending = useRef(false);
   const mounted = useRef(true);
@@ -68,7 +68,6 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
     if (sending.current) return;
     sending.current = true;
     setPhase({ name: "pending" });
-    if (timer.current !== null) clearTimeout(timer.current);
     try {
       const answer = await store.getState().continueInSwe();
       // The row changed meanwhile and the composer took this bar's place: nothing is left to draw.

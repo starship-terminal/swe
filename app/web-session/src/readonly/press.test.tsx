@@ -1,6 +1,6 @@
 // What one press of Continue in SWE may do, and what the bar says after it. Every guard here has a test that fails without it.
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { afterSettle, attachedRow, bar, barText, click, continueButton, flip, hasBox, isOff, mount, observed, posts, q, ROWS, settle, showRow, text } from "./harness";
 
@@ -97,6 +97,18 @@ describe("the press and settle rules", () => {
     expect(posts(m, "control")).toHaveLength(1);
   });
 
+  it("forgets a pointer that went down on the old bar's button when the bar says something else", async () => {
+    const m = mounted();
+    ok(m);
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    pointerDown(continueButton(m) as HTMLElement);
+    await flip(m, observed({ kept: true, tmux: "swe-ab12cd" }));
+    await afterSettle();
+    await mouseClick(continueButton(m) as HTMLElement);
+    expect(posts(m, "control")).toHaveLength(0);
+  });
+
   it("does not take a pointer that went down while the button was off", async () => {
     const m = mounted();
     ok(m);
@@ -128,6 +140,20 @@ describe("the press and settle rules", () => {
     const repeat = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, repeat: true });
     act(() => void continueButton(m)?.dispatchEvent(repeat));
     expect(repeat.defaultPrevented).toBe(true);
+  });
+
+  it("starts no wait for an answer that comes after the button is gone", async () => {
+    const m = mounted(77);
+    let answer: (value: { status: number; body: unknown }) => void = () => {};
+    m.transport.on("/control", () => new Promise((resolve) => (answer = resolve)), "POST");
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    await click(continueButton(m));
+    await flip(m, attachedRow());
+    const spy = vi.spyOn(globalThis, "setTimeout");
+    await settle(() => answer({ status: 202, body: { ok: true, queued: true } }));
+    expect(spy.mock.calls.filter((call) => call[1] === 77)).toHaveLength(0);
+    spy.mockRestore();
   });
 
   it("drops an answer that comes after the button is gone", async () => {

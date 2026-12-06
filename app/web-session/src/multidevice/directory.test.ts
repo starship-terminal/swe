@@ -50,6 +50,26 @@ describe("DeviceDirectory", () => {
     expect(calls()).toBe(2);
   });
 
+  it("does not start a second read while one is still out, even after the refresh time", async () => {
+    let finish: (value: { status: number; body: unknown }) => void = () => {};
+    let calls = 0;
+    let at = 1_000_000;
+    const directory = new DeviceDirectory({
+      now: () => at,
+      read: () => {
+        calls++;
+        return new Promise((resolve) => (finish = resolve));
+      },
+    });
+    const first = directory.load();
+    at += REFRESH_MS * 3;
+    await directory.load();
+    expect(calls).toBe(1);
+    finish(list("a"));
+    await first;
+    expect(directory.snapshot()?.has("a")).toBe(true);
+  });
+
   it("does not read again for an id it has", async () => {
     const { directory, calls, advance } = make([() => list("a")]);
     await directory.load();
