@@ -2,9 +2,12 @@
 """Normalise harness logos into SWECore's resources.
 
     app/mac/script/import-harness-icons.py SOURCES.tsv
+    app/mac/script/import-harness-icons.py --add SOURCES.tsv
 
 SOURCES.tsv has columns: id, kind, file, source_url, licence, notes (a
-header row first). `file` is a path to an SVG; `kind` is `color` or `mono`.
+header row first), and optionally plate. `file` is a path to an SVG; `kind`
+is `color` or `mono`; `plate` set to `keep` keeps a mono mark's full-bleed
+square, for a logo that is the square with its glyph cut out.
 
 - `color` logos keep their own colours, as TokenTracker shows them, and are
   written to `harness-<id>-color.svg`.
@@ -22,6 +25,11 @@ Every row is checked before anything is written, so a bad source leaves
 the resources as they were. The output is exactly the rows given: icons
 not listed are removed, and the provenance table is rewritten beside them
 as harness-icons.tsv (summarised in app/mac/THIRD_PARTY_NOTICES.md by hand).
+
+With --add the rows given join the set instead of replacing it: every
+icon already there keeps its file byte for byte and its provenance row,
+and a listed id replaces only its own icon and row. Use it to add a few
+logos without re-reading the sources of all the others.
 """
 
 import csv
@@ -166,7 +174,7 @@ def fmt(value):
     return f"{value:g}"
 
 
-def normalise(text, mono):
+def normalise(text, mono, keep_plate=False):
     if UNSAFE.search(text):
         raise ValueError("unsafe content")
     root = ET.fromstring(text)
@@ -194,7 +202,7 @@ def normalise(text, mono):
             if name in ("title", "desc", "metadata") or (mono and name == "style"):
                 parent.remove(child)
                 continue
-            if mono and parent is root and is_background(child, box):
+            if mono and not keep_plate and parent is root and is_background(child, box):
                 parent.remove(child)
                 continue
             if mono:
@@ -207,7 +215,7 @@ def normalise(text, mono):
             child.attrib.pop("class", None)
             if name == "path" and child.get("d"):
                 d = spell_out(child.get("d"))
-                child.set("d", drop_box_subpath(d, box) if mono else d)
+                child.set("d", drop_box_subpath(d, box) if mono and not keep_plate else d)
             walk(child)
 
     walk(root)
@@ -218,7 +226,7 @@ def normalise(text, mono):
 REQUIRED = ("id", "kind", "file", "source_url", "licence")
 
 
-def main(sources):
+def main(sources, add=False):
     with open(sources) as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         missing = [c for c in REQUIRED if c not in (reader.fieldnames or [])]
@@ -239,7 +247,7 @@ def main(sources):
         path = Path(row["file"])
         path = path if path.is_absolute() else base / path
         try:
-            svg = normalise(path.read_text(), mono=kind == "mono")
+            svg = normalise(path.read_text(), mono=kind == "mono", keep_plate=(row.get("plate") or "") == "keep")
         except (ValueError, ET.ParseError, OSError) as error:
             problems.append(f"{row['id']}: {error}")
             continue
@@ -250,11 +258,19 @@ def main(sources):
     if problems:
         # Nothing is written, so icons and their provenance stay in step.
         sys.exit("refusing to import:\n  " + "\n  ".join(problems))
+    listed = {row["id"] for row in rows}
     provenance = [[row["id"], row["kind"], row["source_url"], row["licence"], row.get("notes") or ""]
-                  for row in sorted(rows, key=lambda r: r["id"])]
+                  for row in rows]
+    if add:
+        # Keep every other icon's row as it is; a listed id's old row goes.
+        with open(OUT / "harness-icons.tsv") as handle:
+            kept = list(csv.reader(handle, delimiter="\t"))[1:]
+        provenance += [row for row in kept if row and row[0] not in listed]
+    provenance.sort(key=lambda r: r[0])
     # Everything is checked and built; only now is anything changed.
     for stale in OUT.glob("harness-*.svg"):
-        if stale.name not in outputs:
+        hid = stale.stem.removeprefix("harness-").removesuffix("-color")
+        if stale.name not in outputs and (not add or hid in listed):
             stale.unlink()
     for name, svg in outputs.items():
         (OUT / name).write_text(svg + "\n")
@@ -266,6 +282,10 @@ def main(sources):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    add = args[:1] == ["--add"]
+    if add:
+        args = args[1:]
+    if len(args) != 1:
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(args[0], add=add)

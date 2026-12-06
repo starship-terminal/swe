@@ -131,17 +131,21 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
     /// The pulled checkout a built-in service runs from, which
     /// `swe mcp gateway update` works on; nil for anything else.
     public let dir: String?
+    /// The logo id warp-gate's catalogue names for a built-in service
+    /// ("reddit"); nil for a custom one. `WarpGate.logoID` reads it.
+    public let icon: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, description, category, source, on, gateable, whyNot, state, error, tools
-        case toolsUnlisted, indexedAt, expose, keys, calls, callErrors, lastCall, dir
+        case toolsUnlisted, indexedAt, expose, keys, calls, callErrors, lastCall, dir, icon
     }
 
     public init(id: String, title: String? = nil, description: String = "", category: String = "other",
                 source: String = "custom", on: Bool = true, gateable: Bool = true, whyNot: String? = nil,
                 state: String = "idle", error: String? = nil, tools: Int? = nil, toolsUnlisted: Int = 0,
                 indexedAt: String? = nil, expose: String = WarpGate.onDemand, keys: [Key] = [],
-                calls: Int = 0, callErrors: Int = 0, lastCall: String? = nil, dir: String? = nil) {
+                calls: Int = 0, callErrors: Int = 0, lastCall: String? = nil, dir: String? = nil,
+                icon: String? = nil) {
         self.id = id
         self.title = title ?? id
         self.description = description
@@ -161,6 +165,7 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
         self.callErrors = callErrors
         self.lastCall = lastCall
         self.dir = dir
+        self.icon = icon
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,7 +189,8 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                   calls: try c.decodeIfPresent(Int.self, forKey: .calls) ?? 0,
                   callErrors: try c.decodeIfPresent(Int.self, forKey: .callErrors) ?? 0,
                   lastCall: try c.decodeIfPresent(String.self, forKey: .lastCall),
-                  dir: try c.decodeIfPresent(String.self, forKey: .dir))
+                  dir: try c.decodeIfPresent(String.self, forKey: .dir),
+                  icon: try? c.decodeIfPresent(String.self, forKey: .icon))
     }
 
     /// The same service, kept out of the gate for `reason`.
@@ -192,7 +198,7 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
         WarpGateService(id: id, title: title, description: description, category: category, source: source,
                         on: on, gateable: false, whyNot: reason, state: state, error: error, tools: tools,
                         toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
-                        calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir)
+                        calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir, icon: icon)
     }
 
     public var isBuiltIn: Bool { source == "builtin" }
@@ -208,16 +214,19 @@ public struct WarpGateCatalogueEntry: Decodable, Sendable, Equatable, Identifiab
     /// `swe mcp gateway add` can pull and build it.
     public let addable: Bool
     public let whyNot: String?
+    /// The logo id warp-gate names for it ("producthunt"), or nil.
+    public let icon: String?
 
-    private enum CodingKeys: String, CodingKey { case id, title, category, addable, whyNot }
+    private enum CodingKeys: String, CodingKey { case id, title, category, addable, whyNot, icon }
 
     public init(id: String, title: String? = nil, category: String = "other",
-                addable: Bool = false, whyNot: String? = "manual") {
+                addable: Bool = false, whyNot: String? = "manual", icon: String? = nil) {
         self.id = id
         self.title = title ?? id
         self.category = category
         self.addable = addable
         self.whyNot = whyNot
+        self.icon = icon
     }
 
     public init(from decoder: Decoder) throws {
@@ -226,7 +235,8 @@ public struct WarpGateCatalogueEntry: Decodable, Sendable, Equatable, Identifiab
                   title: try c.decodeIfPresent(String.self, forKey: .title),
                   category: try c.decodeIfPresent(String.self, forKey: .category) ?? "other",
                   addable: try c.decodeIfPresent(Bool.self, forKey: .addable) ?? false,
-                  whyNot: try c.decodeIfPresent(String.self, forKey: .whyNot))
+                  whyNot: try c.decodeIfPresent(String.self, forKey: .whyNot),
+                  icon: try? c.decodeIfPresent(String.self, forKey: .icon))
     }
 }
 
@@ -584,15 +594,27 @@ public enum WarpGate {
         return formatter.localizedString(for: date, relativeTo: now)
     }
 
-    /// The bundled logo for a service id, or nil: the id itself, else the
-    /// part after its prefix ("pd__notion" has Notion's).
-    public static func logoID(for service: String) -> String? {
+    /// Logo ids for hub servers whose id does not name their logo.
+    /// warp-gate's catalogue names the logo of each built-in service itself
+    /// (`icon`); this covers servers outside it. Keys are lowercase. Keep in
+    /// step with `SERVER_LOGOS` in the web app's `_mcp_gate.py`.
+    public static let serverLogos = [
+        "so__hn": "hackernews", "rf__phunt": "producthunt", "pd__gcalendar": "googlecalendar",
+        "pd__gdocs": "googledocs", "pd__gdrive": "googledrive", "pd__gslides": "googleslides",
+        "node_repl": "nodejs", "codex-computer-use": "codex", "openaideveloperdocs": "openai",
+    ]
+
+    /// The bundled logo for an MCP server, or nil for its first letter: the
+    /// first of warp-gate's `icon` for the service, swe's `serverLogos`
+    /// entry, the id itself, and the part after its prefix ("pd__notion"
+    /// has Notion's) that the bundle has a logo for.
+    public static func logoID(for service: String, icon: String? = nil) -> String? {
         let id = service.lowercased()
-        var candidates = [id]
+        var candidates = [icon?.lowercased() ?? "", serverLogos[id] ?? "", id]
         if let range = id.range(of: "__", options: .backwards) {
             candidates.append(String(id[range.upperBound...]))
         }
-        return candidates.first { !$0.isEmpty && HarnessIcons.icon(for: $0) != nil }
+        return candidates.first { $0.wholeMatch(of: /[a-z0-9-]+/) != nil && HarnessIcons.icon(for: $0) != nil }
     }
 
     /// Why a server stays per harness, or a catalogue entry cannot be

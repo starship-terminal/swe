@@ -351,6 +351,8 @@ private struct ServerTable: View {
 
     /// The name column takes whatever the cells leave, but never less than this.
     static let nameMinWidth: CGFloat = 180
+    /// The server logo's tile left of the name.
+    static let logoSize: CGFloat = 28
     /// The Type column: the widest tag, PRODUCTIVITY, fits inside it.
     static let typeWidth: CGFloat = 96
     /// Every harness column shares this width: a regular grid, wide
@@ -634,6 +636,9 @@ private struct ServerRow: View {
             HStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 8) {
                     master
+                    // The server's logo, or its first letter, as the
+                    // Warp-Gate view's cards draw it.
+                    WarpGateIcon(id: server.name, title: server.name, size: ServerTable.logoSize)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Text(server.name).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary).lineLimit(1)
@@ -1939,6 +1944,7 @@ private struct McpGridSkeleton: View {
             HStack(alignment: .top, spacing: 8) {
                 SkeletonBlock(width: 36, height: 20, radius: 10)
                     .padding(.top, 2)
+                SkeletonBlock(width: ServerTable.logoSize, height: ServerTable.logoSize, radius: Theme.controlRadius)
                 VStack(alignment: .leading, spacing: 4) {
                     SkeletonBlock(width: 130 - CGFloat(row % 3) * 22, height: 13)
                     SkeletonBlock(width: 180 - CGFloat(row % 2) * 44, height: 10)

@@ -68,10 +68,15 @@ forge	mono	https://forgecode.dev/shared/brand/favicon-light.svg	trademark, no li
 freebuff	mono	https://freebuff.com/logo.svg	trademark, no licence stated	white F on black rounded square, from Freebuff official site
 gemini	color	TokenTracker dashboard/public/brand-logos/gemini.svg	MIT (TokenTracker)	Google Gemini colour mark
 github	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/github.svg	MIT (LobeHub icons); GitHub trademark	GitHub Octocat-in-circle mark, for tokens
+googlecalendar	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googlecalendar.svg	CC0-1.0 (Simple Icons); Google trademark	Google Calendar mark, for its MCP server
+googledocs	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googledocs.svg	CC0-1.0 (Simple Icons); Google trademark	Google Docs mark, for its MCP server
+googledrive	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googledrive.svg	CC0-1.0 (Simple Icons); Google trademark	Google Drive mark, for its MCP server
+googleslides	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googleslides.svg	CC0-1.0 (Simple Icons); Google trademark	Google Slides mark, for its MCP server
 goose	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/goose.svg	MIT (LobeHub icons); Block/goose Apache-2.0 repo	goose silhouette matches block/goose docs logo; mono
 grafana	mono	https://unpkg.com/simple-icons@16.34.0/icons/grafana.svg	CC0-1.0 (Simple Icons); Grafana trademark	Grafana spiral, for Grafana Cloud's status page
 grok	mono	TokenTracker dashboard/public/brand-logos/grok.svg	MIT (TokenTracker)	xAI Grok mark
 groq	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/groq.svg	MIT (LobeHub icons); Groq trademark	Groq mark
+hackernews	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/ycombinator.svg	CC0-1.0 (Simple Icons); Y Combinator trademark	Y Combinator mark, which Hacker News shows as its logo (Simple Icons has no Hacker News entry), for its MCP server; the square is kept, the Y cut out of it
 hashicorp	mono	https://unpkg.com/simple-icons@16.34.0/icons/hashicorp.svg	CC0-1.0 (Simple Icons); HashiCorp trademark	HashiCorp mark, for its status page
 heroku	mono	https://cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/heroku/heroku-plain.svg	MIT (Devicon); Heroku trademark	Heroku glyph; the plain variant's plate subpaths were dropped, keeping the mark itself
 homebrew	mono	https://unpkg.com/simple-icons@16.34.0/icons/homebrew.svg	CC0-1.0 (Simple Icons); Homebrew trademark	Homebrew mug, for brew and cask installs
@@ -112,6 +117,7 @@ netlify	mono	https://unpkg.com/simple-icons@16.34.0/icons/netlify.svg	CC0-1.0 (S
 newrelic	mono	https://unpkg.com/simple-icons@16.34.0/icons/newrelic.svg	CC0-1.0 (Simple Icons); New Relic trademark	New Relic mark, for its status page
 ngrok	mono	https://unpkg.com/simple-icons@16.34.0/icons/ngrok.svg	CC0-1.0 (Simple Icons); ngrok trademark	ngrok mark, for its status page
 nix	mono	https://unpkg.com/simple-icons@16.34.0/icons/nixos.svg	CC0-1.0 (Simple Icons); NixOS trademark	NixOS snowflake, for nix profile installs
+nodejs	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/nodedotjs.svg	CC0-1.0 (Simple Icons); OpenJS Foundation trademark	Node.js mark, for its MCP server
 notion	mono	https://unpkg.com/simple-icons@16.34.0/icons/notion.svg	CC0-1.0 (Simple Icons); Notion trademark	Notion mark
 npm	mono	https://unpkg.com/simple-icons@16.34.0/icons/npm.svg	CC0-1.0 (Simple Icons); npm trademark	npm mark
 nvidia	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/nvidia-color.svg	MIT (LobeHub icons); NVIDIA trademark	NVIDIA colour mark
@@ -129,16 +135,19 @@ poe	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/poe.svg	MIT (L
 postman	mono	https://unpkg.com/simple-icons@16.34.0/icons/postman.svg	CC0-1.0 (Simple Icons); Postman trademark	Postman mark, for its status page
 prefect	mono	https://unpkg.com/simple-icons@16.36.0/icons/prefect.svg	CC0-1.0 (Simple Icons); Prefect trademark	Prefect mark, for its status page
 prisma	mono	https://unpkg.com/simple-icons@16.34.0/icons/prisma.svg	CC0-1.0 (Simple Icons); Prisma trademark	Prisma mark, for its status page
+producthunt	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/producthunt.svg	CC0-1.0 (Simple Icons); Product Hunt trademark	Product Hunt mark, for its MCP server
 pypi	mono	https://unpkg.com/simple-icons@16.34.0/icons/pypi.svg	CC0-1.0 (Simple Icons); PyPI trademark	PyPI mark, for its status page
 qoder	mono	TokenTracker dashboard/public/brand-logos/qoder.svg	MIT (TokenTracker)	Qoder mono mark (LobeHub icons)
 qoder-cn	color	TokenTracker dashboard/public/brand-logos/qoder-cn.svg	MIT (TokenTracker)	Qoder CN mark in its green
 qwen-code	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/qwen-color.svg	MIT (LobeHub icons); Qwen mark is Alibaba trademark	Qwen colour mark
 railway	mono	https://cdn.simpleicons.org/railway	CC0-1.0 (Simple Icons); Railway trademark	Railway mark
+reddit	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/reddit.svg	CC0-1.0 (Simple Icons); Reddit trademark	Reddit mark, for its MCP server
 render	mono	https://unpkg.com/simple-icons@16.34.0/icons/render.svg	CC0-1.0 (Simple Icons); Render trademark	Render mark
 replicate	mono	https://unpkg.com/simple-icons@16.36.0/icons/replicate.svg	CC0-1.0 (Simple Icons); Replicate trademark	Replicate mark
 replit	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/replit.svg	MIT (LobeHub icons); Replit trademark	Replit mark, for its status page
 revenuecat	mono	https://unpkg.com/simple-icons@16.34.0/icons/revenuecat.svg	CC0-1.0 (Simple Icons); RevenueCat trademark	RevenueCat mark, for its status page
 routing-run	mono	https://unpkg.com/@phosphor-icons/core@2.1.1/assets/bold/planet-bold.svg	MIT (Phosphor Icons)	Phosphor planet (bold); the same mark as routing.run's logo, which the site only publishes as a PNG (/logo_trans_black.png)
+rss	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/rss.svg	CC0-1.0 (Simple Icons)	RSS feed icon, for its MCP server
 rubygems	mono	https://unpkg.com/simple-icons@16.34.0/icons/rubygems.svg	CC0-1.0 (Simple Icons); RubyGems trademark	RubyGems mark, for its status page
 runloop	mono	https://docs.runloop.ai/favicon.svg	trademark, no licence stated	Runloop mark, from the docs favicon
 sambanova	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/sambanova.svg	MIT (LobeHub icons); SambaNova trademark	SambaNova mark, for its status page
@@ -161,6 +170,7 @@ synthetic	mono	https://synthetic.new/favicon.svg	trademark, no licence stated	fl
 tailscale	mono	https://tailscale.com/favicon.svg	trademark, no licence stated	dot-grid mark, taken out of the favicon's squircle plate so it templates like the rest
 taotoken	mono	https://static.taotoken.net/release/taotoken_fe/dist/logo.svg	trademark, no licence stated	site logo mark
 tavily	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/tavily.svg	MIT (LobeHub icons); Tavily trademark	Tavily mark, for its status page
+telegram	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/telegram.svg	CC0-1.0 (Simple Icons); Telegram trademark	Telegram mark, for its MCP server
 temporal	mono	https://unpkg.com/simple-icons@16.34.0/icons/temporal.svg	CC0-1.0 (Simple Icons); Temporal trademark	Temporal mark, for its status page
 tencentcloud	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/tencentcloud-color.svg	MIT (LobeHub icons); Tencent trademark	Tencent Cloud mark, for TokenHub plans
 tinyfish	color	https://docs.tinyfish.ai/logo/dark.svg	trademark, no licence stated	TinyFish fish mark; the logo file ships the mark and wordmark together, so the fish's paths were pulled out into a mark-only SVG
@@ -176,11 +186,14 @@ uv	mono	https://unpkg.com/simple-icons@16.34.0/icons/uv.svg	CC0-1.0 (Simple Icon
 v0	mono	https://unpkg.com/@lobehub/icons-static-svg@1.101.0/icons/v0.svg	MIT (LobeHub icons); Vercel trademark	v0 mark, for its status page
 vercel	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/vercel.svg	MIT (LobeHub icons); Vercel trademark	Vercel mark
 warp	mono	https://unpkg.com/simple-icons@16.34.0/icons/warp.svg	CC0-1.0 (Simple Icons); Warp trademark	Warp mark, for its status page
+whatsapp	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/whatsapp.svg	CC0-1.0 (Simple Icons); WhatsApp trademark	WhatsApp mark, for its MCP server
 windsurf	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/windsurf.svg	MIT (LobeHub icons); Windsurf trademark	Windsurf mark, for its status page
 workos	color	https://workos.com/ (inline header SVG)	trademark, no licence stated	WorkOS hexagon-W mark, from the site's inline header logo; the wordmark path was removed
 writer	mono	https://writer.com/wp-content/uploads/2024/12/logo.svg	trademark, no licence stated	Writer's 'W' letter mark, from the site's logo SVG; the wordmark paths were removed
+x	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/x.svg	CC0-1.0 (Simple Icons); X trademark	X mark, for its MCP server
 xiaomimimo	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/xiaomimimo.svg	MIT (LobeHub icons); Xiaomi trademark	Xiaomi MiMo mark
 yi	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/yi.svg	MIT (LobeHub icons); 01.AI trademark	01.AI Yi mark
+youtube	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/youtube.svg	CC0-1.0 (Simple Icons); YouTube trademark	YouTube mark, for its MCP server
 zai	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/zai.svg	MIT (LobeHub icons); Z.ai trademark	Z.ai mark
 zapier	color	https://unpkg.com/simple-icons@16.36.0/icons/zapier.svg	CC0-1.0 (Simple Icons); Zapier trademark	Zapier app tile, filled #FF4A00 as the mark ships, for its status page
 zcode	mono	TokenTracker dashboard/public/brand-logos/zcode.svg	MIT (TokenTracker)	ZCode mark

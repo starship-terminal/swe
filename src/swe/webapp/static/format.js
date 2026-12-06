@@ -82,11 +82,13 @@ const Fmt = (() => {
     + "statsig stepfun tinyfish upstage workos zapier").split(" "));
   const MONO_LOGOS = new Set(("agentmail ai21 anyscale assemblyai astronomer atlassian augment baseten bitbucket blackbox bolt braintrust browseruse buildkite "
     + "cerebras circleci clerk cline clickhouse cockroach codecov contentful convex copilot crates cursor datadog deepgram devin "
-    + "digitalocean discord docker droid e2b elevenlabs expo figma flyio freebuff grafana grok groq hashicorp heroku "
+    + "digitalocean discord docker droid e2b elevenlabs expo figma flyio freebuff github googlecalendar googledocs googledrive "
+    + "googleslides grafana grok groq hackernews hashicorp heroku "
     + "incidentio inngest kilo kimi lambda langfuse launchdarkly linear linode loom lovable mailgun make manus maven mongodb morph "
-    + "nebius neon netlify newrelic ngrok notion npm ona openai parallel pi pinecone planetscale poe postman prefect prisma pypi railway render replicate replit "
-    + "revenuecat rubygems runloop sambanova sanity semaphore sentry snowflake snyk sonatype stability supermemory supabase tailscale tavily "
-    + "temporal travisci turso twilio upstash v0 vercel warp windsurf writer xiaomimimo yi zai").split(" "));
+    + "nebius neon netlify newrelic ngrok nodejs notion npm ona openai parallel pi pinecone planetscale poe postman prefect prisma producthunt pypi "
+    + "railway reddit render replicate replit rss "
+    + "revenuecat rubygems runloop sambanova sanity semaphore sentry snowflake snyk sonatype stability supermemory supabase tailscale tavily telegram "
+    + "temporal travisci turso twilio upstash v0 vercel warp whatsapp windsurf writer x xiaomimimo yi youtube zai").split(" "));
   // HarnessIcons.aliases: other names the same harness goes by.
   const ALIASES = { "claude-code": "claude", "github-copilot": "copilot", factory: "droid", qwen: "qwen-code",
     mistral: "mistral-vibe", codebuff: "freebuff", "command-code": "commandcode", muse: "meta" };
