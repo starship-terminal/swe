@@ -125,8 +125,13 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
   // The result of the restore that was posted.
   useEffect(() => {
     if (state.kind !== "waiting") return;
-    const result = commands[state.commandId]?.result;
-    if (result === undefined) return;
+    const record = commands[state.commandId];
+    const result = record?.result;
+    if (result === undefined) {
+      // A refusal can arrive as the rejected receipt alone (a satellite's, uploaded before the route's answer).
+      if (record?.receipt?.status === "rejected") setState({ kind: "failed", message: record.receipt.reason ?? "The restore was refused." });
+      return;
+    }
     if (result.ok) setState({ kind: "done", message: doneMessage(result.note, state.plan.files.length) });
     else setState({ kind: "failed", message: result.note ?? "The restore did not run." });
   }, [state, commands]);
@@ -186,7 +191,7 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
     setState({ kind: "posting", plan: shown });
     let result: ActionResult;
     try {
-      result = await store.getState().restore(shown.checkpointId, shown.at, shown.complete ? shown.files.length : undefined);
+      result = await store.getState().restore(shown.checkpointId, shown.at, shown.complete ? shown.files.length + shown.kept.length : undefined);
     } finally {
       posting.current = false;
     }
@@ -264,7 +269,7 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
         <ul aria-label="Files that will change" className="max-h-48 space-y-0.5 overflow-y-auto rounded-block border border-border bg-subtle px-2 py-1.5">
           {shown.map((file) => (
             <li key={file.path} className="flex min-w-0 items-baseline gap-2 text-xs">
-              <span className={cx("shrink-0", file.action === "remove" ? "text-danger-text" : "text-secondary")}>{ACTION_LABEL[file.action]}</span>{" "}
+              <span className={cx("shrink-0", file.action === "remove" || file.action === "remove_if_new" ? "text-danger-text" : "text-secondary")}>{ACTION_LABEL[file.action]}</span>{" "}
               <code className="min-w-0 truncate font-mono text-primary" title={file.path}>
                 {cutPath(file.path)}
               </code>

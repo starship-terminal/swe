@@ -145,7 +145,7 @@ function restored(commandId: string, note: string): Frame[] {
   return [
     at("command.receipt", 100, { status: "accepted", op: "restore" }),
     at("checkpoint.created", 101, { checkpoint_id: "cp-pre", files: 41, note: "Saved before a restore" }),
-    at("changes.updated", 102, { files: CHANGED.map((f) => ({ ...f, from: f.to, to: f.from, diff: undefined, no_diff: undefined })), cause: "restore", checkpoint_id: "cp-pre" }),
+    at("changes.updated", 102, { files: CHANGED.map((f) => ({ ...f, from: f.to, to: f.from, diff: undefined, no_diff: undefined })), cause: "restore", checkpoint_id: "cp-9" }),
     at("checkpoint.restored", 103, { checkpoint_id: "cp-9", files: 3, undo_id: "cp-pre" }),
     at("command.result", 104, { op: "restore", ok: true, note }),
   ];

@@ -1149,12 +1149,17 @@ class Checkpoints:
         # done, and refuses new ones.
         self.active = True
         self.fold = _case_blind(self.root)
+        # SWE's own data folder (this store, the keeper's log), when the
+        # session runs above it (from $HOME): never part of a snapshot,
+        # or every scan would see its own bookkeeping as changes.
+        own = os.path.relpath(os.path.realpath(data_dir_for(home)), self.root)
+        self._own = None if own == ".." or own.startswith("../") \
+            or os.path.isabs(own) else own
         # How a file's birth time is read (a test seam).
         self.birth: Callable[[str, str], int | None] = birth_ns
         self._cache: dict[str, Entry] | None = None
         self._last: tuple[int, dict[str, Entry]] | None = None
         self._pending: tuple[str, Snapshot] | None = None
-        # The open turn's before state: (turn id, checkpoint id, entries).
         # The open turn's before state: (turn id, checkpoint id, snapshot).
         self._before: tuple[str, str, Snapshot] | None = None
         # Test hook: called with each op's path right before it is
@@ -1201,6 +1206,8 @@ class Checkpoints:
         if listing is None:
             return self._skip(why or "time")
         paths = listing.paths
+        if self._own is not None:
+            paths = [p for p in paths if not self._mine(p)]
         # A file the last state had stays tracked while it is there, even
         # when the listing no longer shows it (a turn that added it to
         # .gitignore): it was not deleted, and calling it deleted would
@@ -1208,7 +1215,11 @@ class Checkpoints:
         last = self._last_entries() or {}
         if last:
             listed = set(paths)
-            kept = [p for p in last if p not in listed and path_ok(p)]
+            # Only those still there count: a renamed folder's old names
+            # would double the count for files that exist once.
+            kept = [p for p in last if p not in listed and path_ok(p)
+                    and not self._mine(p)
+                    and os.path.lexists(os.path.join(self.root, p))]
             if kept:
                 paths = sorted(listed.union(kept))
                 if len(paths) > self.max_files:
@@ -1241,6 +1252,15 @@ class Checkpoints:
             del cache[gone]
         self.store.save_cache(cache)
         return Snapshot(entries, t, listing.hidden)
+
+    def _mine(self, rel: str) -> bool:
+        """Whether ``rel`` is in SWE's own data folder."""
+        own = self._own
+        if own is None:
+            return False
+        if self.fold:
+            rel, own = rel.casefold(), own.casefold()
+        return rel == own or rel.startswith(own + "/")
 
     def _skip(self, why: str) -> Skipped:
         notes = {
@@ -1584,7 +1604,10 @@ class Checkpoints:
         if not plan:
             raise Refused("Nothing to restore: the files already match that "
                           "checkpoint." + _kept_note(kept), "nothing")
-        if files is not None and files != len(plan):
+        # ``files`` counts every path the confirm named, kept ones too: the
+        # page cannot always tell which of the agent's new files a restore
+        # keeps, and says "Remove if new" for those.
+        if files is not None and files != len(plan) + len(kept):
             raise Refused("Nothing was restored: the files changed since "
                           "you looked. Look again.", "stale")
         conflicts = [p for p in plan if p in outside]

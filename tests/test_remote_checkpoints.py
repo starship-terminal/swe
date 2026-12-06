@@ -1645,5 +1645,66 @@ class TestThirdReview(AllOrNothing):
         self.assertEqual(got.reason, "files")
 
 
+
+class TestFourthReview(AllOrNothing):
+    """Greptile's review of the third-review fixes (PR 2021)."""
+
+    def test_renaming_a_folder_does_not_count_its_old_names(self):
+        for i in range(4):
+            self.put(f"lib/f{i}.txt", f"{i}\n")
+        cp = self.points(max_files=6)
+        cid, changes = self.turn(cp, "t1", lambda: os.rename(
+            self.root / "lib", self.root / "src"))
+        self.assertIsNotNone(changes)
+        self.assertEqual(sorted(f["kind"] for f in changes["files"]),
+                         ["add"] * 4 + ["delete"] * 4)
+        got = cp.scan(budget=False)
+        self.assertNotIsInstance(got, cp_mod.Skipped)
+        self.assertEqual(len(got.entries), 4)
+
+    def test_a_session_in_the_home_folder_leaves_swe_s_own_data_out(self):
+        # The working folder is the home whose ~/.swe/data holds the store.
+        self.put("notes.txt", "n\n")
+        cp = Checkpoints(KEY, str(self.root), home=self.root)
+        cid, changes = self.turn(cp, "t1", lambda: self.put("notes.txt",
+                                                            "m\n"))
+        self.assertTrue(any(cp.store.dir.rglob("*")))
+        self.assertEqual([f["path"] for f in changes["files"]],
+                         ["notes.txt"])
+        got = cp.scan(budget=False)
+        self.assertEqual(sorted(got.entries), ["notes.txt"])
+        done = self.restore(cp, cid)
+        self.assertEqual(done.files, 1)
+        self.assertEqual((self.root / "notes.txt").read_bytes(), b"n\n")
+
+    def test_a_store_from_before_the_fix_drops_swe_s_own_data(self):
+        # An older keeper put ~/.swe/data in its states; the next scan
+        # must not carry those paths forward.
+        self.put("notes.txt", "n\n")
+        cp = Checkpoints(KEY, str(self.root), home=self.root)
+        own, cp._own = cp._own, None
+        self.turn(cp, "t1", lambda: self.put("notes.txt", "m\n"))
+        self.assertTrue(any(p.startswith(own + "/")
+                            for p in cp._last_entries()))
+        cp._own = own
+        got = cp.scan(budget=False)
+        self.assertEqual(sorted(got.entries), ["notes.txt"])
+
+    def test_the_files_count_names_kept_files_too(self):
+        git(self.root, "init", "-q")
+        self.put(".gitignore", ".env\n")
+        self.put(".env", "API_KEY=sk-test\n")
+        self.put("a.txt", "a\n")
+        git(self.root, "add", ".gitignore", "a.txt")
+        git(self.root, "commit", "-qm", "init")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: (
+            self.put(".gitignore", "#\n"), self.put("a.txt", "b\n")))
+        # The page named three files: two to put back, .env kept.
+        self.assertEqual(self.refused(cp, cid, files=2).code, "stale")
+        done = self.restore(cp, cid, files=3)
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+
+
 if __name__ == "__main__":
     unittest.main()

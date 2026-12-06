@@ -290,6 +290,8 @@ describe("the final review's rules", () => {
     expect(text(q(group, "[data-kept]"))).toBe("Kept, since they may have been there before these turns: .env.");
     await wait(560);
     await click(restoreButton(t));
+    // The count names every file the confirm named, the kept one too.
+    expect(t.transport.posts("/restore")[0]).toMatchObject({ files: 4 });
     const commandId = t.transport.posts("/restore")[0]?.["command_id"] as string;
     const note = "Restored 3 files. Kept .env: it existed before these turns.";
     await settle(() =>
@@ -352,6 +354,82 @@ describe("the final review's rules", () => {
     const t = await scenario({ cp: { checkpoint_id: "cp-9", skipped: true, note: "No checkpoint: this folder has more than 50,000 files." } });
     const works = all(t.el, "[data-row-kind=work]").map(text);
     expect(works.some((w) => w.includes("Checkpoint skipped: this folder has more than 50,000 files."))).toBe(true);
+  });
+});
+
+describe("Greptile's fourth review", () => {
+  const pickSet = async (t: T, seq: number) => {
+    const select = q(panel(t) as HTMLElement, "select") as HTMLSelectElement;
+    select.focus();
+    await settle(() => {
+      select.value = String(seq);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+
+  it("leaves a later turn's doubtful new file to the keeper, and counts it", async () => {
+    const t = await scenario();
+    t.transport.on("/restore", () => ({ status: 200, body: { ok: true, receipt: "accepted", command_id: "x" } }), "POST");
+    await settle(() => void t.transport.last.send(...turn(11, [{ path: ".env", kind: "add", to: "E1", added: 1, removed: 0, unsure: true }])));
+    const footers = all(t.el, "[data-row=footer]");
+    await click(q(footers.at(-2) as HTMLElement, "[data-footer=restore]"));
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(all(group, "li").map(text)).toEqual(["Remove if new .env", "Put back a.txt", "Bring back old.md", "Remove src/new.py"]);
+    expect(q(group, "[data-kept]")).toBeNull();
+    await wait(560);
+    await click(button(panel(t) as HTMLElement, "Restore 4 files"));
+    expect(t.transport.posts("/restore")[0]).toMatchObject({ files: 4 });
+  });
+
+  it("does not hold a file too large in between against a restore of its ends", async () => {
+    const t = await scenario({ files: [{ path: "a.txt", kind: "modify", from: "A0", to: "A1", big: true }] });
+    await settle(() => void t.transport.last.send(...turn(11, [{ path: "a.txt", kind: "modify", from: "A1", to: "A2" }])));
+    const footers = all(t.el, "[data-row=footer]");
+    await click(q(footers.at(-2) as HTMLElement, "[data-footer=restore]"));
+    await wait(560);
+    expect((button(panel(t) as HTMLElement, "Restore 1 file") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("ends the wait on a rejected receipt with its reason", async () => {
+    const t = await scenario();
+    t.transport.on("/restore", () => ({ status: 202, body: { ok: true, receipt: "queued", command_id: "x" } }), "POST");
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    await click(restoreButton(t));
+    const commandId = t.transport.posts("/restore")[0]?.["command_id"] as string;
+    const why = "Nothing was restored: the files changed since you looked. Look again.";
+    await settle(() => void t.transport.last.send(frame("command.receipt", 100, { status: "rejected", op: "restore", reason: why }, { command_id: commandId })));
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=failed]"))).toBe(why);
+  });
+
+  it("offers Undo when another event came between a restore's change set and its checkpoint.restored", async () => {
+    const t = await scenario();
+    const id = { command_id: "cmd-r" };
+    await settle(() =>
+      void t.transport.last.send(
+        frame("checkpoint.created", 100, { checkpoint_id: "cp-pre", files: 3, note: "Saved before a restore" }, id),
+        frame("changes.updated", 101, { files: [{ path: "a.txt", kind: "modify", from: "A1", to: "A0", added: 1, removed: 2 }], cause: "restore", checkpoint_id: "cp-9" }, id),
+        frame("usage.updated", 102, { input_tokens: 1, output_tokens: 1 }),
+        frame("checkpoint.restored", 103, { checkpoint_id: "cp-9", files: 1, undo_id: "cp-pre" }, id),
+      ),
+    );
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    await pickSet(t, 101);
+    expect(button(panel(t) as HTMLElement, "Undo this restore")).toBeDefined();
+  });
+
+  it("gives focus back to the footer after the picker changed the set", async () => {
+    const t = await scenario();
+    await settle(() => void t.transport.last.send(...turn(11, [{ path: "b.txt", kind: "add", to: "B1", added: 1, removed: 0 }])));
+    const opener = q(footerOf(t), "[data-footer=changes]") as HTMLButtonElement;
+    opener.focus();
+    await click(opener);
+    await pickSet(t, 94);
+    const aside = panel(t) as HTMLElement;
+    await settle(() => aside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await wait(5);
+    expect(panel(t)).toBeNull();
+    expect(document.activeElement).toBe(q(footerOf(t), "[data-footer=changes]"));
   });
 });
 

@@ -6,7 +6,8 @@
 // the keeper refuses when the list it would act on is not this one.
 import type { ChangeSet, CheckpointInfo, SessionState } from "../../core";
 
-export type RestoreAction = "put_back" | "remove" | "bring_back";
+/** `remove_if_new`: a file a later turn added that may have been there before the checkpoint; the keeper decides. */
+export type RestoreAction = "put_back" | "remove" | "remove_if_new" | "bring_back";
 
 export interface PlanFile {
   path: string;
@@ -15,8 +16,8 @@ export interface PlanFile {
 
 export interface RestorePlan {
   checkpointId: string;
-  /** Files the change sets list as added that may have been there before (hidden from the checkpoint, or with no
-   * birth time): the keeper keeps them, so they are named and not counted. */
+  /** Files the checkpoint's own turn added that may have been there before it (hidden from the checkpoint, or with no
+   * birth time): the keeper keeps them. Named in the confirm and counted in the restore's `files`. */
   kept: string[];
   /** The `seq` of the newest checkpoint or change event the plan was drawn from: the restore's `at`. */
   at: number;
@@ -72,8 +73,12 @@ interface Track {
   to: string | undefined;
   broken: boolean;
   big: boolean;
+  /** How many change sets touch it. */
+  sets: number;
   /** Its first listing was an add the keeper was not sure the agent made. */
   unsure: boolean;
+  /** That first listing is the checkpoint's own turn's: `unsure` was judged against this checkpoint. */
+  own: boolean;
 }
 
 /**
@@ -90,11 +95,19 @@ export function restorePlan(session: Held, checkpoint: CheckpointInfo): RestoreP
     for (const file of set.files) {
       const known = tracks.get(file.path);
       if (known === undefined) {
-        tracks.set(file.path, { from: file.from, to: file.to, broken: false, big: file.big === true, unsure: file.kind === "add" && file.unsure === true });
+        tracks.set(file.path, {
+          from: file.from,
+          to: file.to,
+          broken: false,
+          big: file.big === true,
+          sets: 1,
+          unsure: file.kind === "add" && file.unsure === true,
+          own: set.cause !== "restore" && set.turnId !== undefined && set.turnId === checkpoint.turn_id,
+        });
       } else {
         if (known.to !== file.from) known.broken = true;
         known.to = file.to;
-        known.big = known.big || file.big === true;
+        known.sets += 1;
       }
     }
   }
@@ -104,14 +117,20 @@ export function restorePlan(session: Held, checkpoint: CheckpointInfo): RestoreP
   const kept: string[] = [];
   for (const [path, track] of [...tracks].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (track.from === track.to) continue;
-    // A restore removes a file only when sure the agent made it.
-    if (track.from === undefined && track.unsure) {
+    // A restore removes a file only when sure the agent made it. The keeper's doubt about a file the checkpoint's own
+    // turn added is this checkpoint's: kept. A later turn's doubt was about its own start, so the keeper decides.
+    if (track.from === undefined && track.unsure && track.own && track.sets === 1) {
       kept.push(path);
       continue;
     }
-    files.push({ path, action: track.from === undefined ? "remove" : track.to === undefined ? "bring_back" : "put_back" });
+    files.push({
+      path,
+      action: track.from === undefined ? (track.unsure ? "remove_if_new" : "remove") : track.to === undefined ? "bring_back" : "put_back",
+    });
     if (track.broken) conflicts.push(path);
-    if (track.big) big.push(path);
+    // `big` is about either side of one change set: it speaks for the checkpoint and now only when one set touches the
+    // file. Otherwise the keeper, which has both, decides.
+    if (track.big && track.sets === 1) big.push(path);
   }
   return {
     checkpointId: checkpoint.checkpoint_id,
@@ -133,5 +152,6 @@ export function checkpointLoaded(session: Pick<SessionState, "items">, checkpoin
 export const ACTION_LABEL: Record<RestoreAction, string> = {
   put_back: "Put back",
   remove: "Remove",
+  remove_if_new: "Remove if new",
   bring_back: "Bring back",
 };

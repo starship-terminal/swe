@@ -530,13 +530,14 @@ function applyCheckpoint(s: SessionState, frame: FrameOf<"checkpoint.created"> |
       turn_id: frame.turn_id,
       restoredSeq: known?.restoredSeq,
       undoId: known?.undoId,
+      restoredBy: known?.restoredBy,
     });
     s.checkpoints = upsertBy(s.checkpoints, (c) => c.checkpoint_id === info.checkpoint_id, info);
   } else {
     const undoId = frame.data.undo_id;
     s.checkpoints = s.checkpoints.map((c) =>
       c.checkpoint_id === frame.data.checkpoint_id && (c.restoredSeq ?? -1) < seq
-        ? defined<CheckpointInfo>({ ...c, restoredSeq: seq, undoId })
+        ? defined<CheckpointInfo>({ ...c, restoredSeq: seq, undoId, restoredBy: frame.command_id })
         : c,
     );
   }

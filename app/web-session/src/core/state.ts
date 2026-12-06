@@ -176,6 +176,8 @@ export interface CheckpointInfo extends Checkpoint {
   restoredSeq?: number;
   /** The checkpoint saved right before that restore (G19): restoring to it undoes the restore. */
   undoId?: string;
+  /** The command id of that restore: its change set carries the same one. */
+  restoredBy?: string;
 }
 
 /**

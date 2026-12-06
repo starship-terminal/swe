@@ -49,7 +49,9 @@ check and `SKIP_DIRS` compare names case-folded, so `.GIT` and `Node_Modules` ar
 
 A file the last state had stays in the next one while it is on disk, even when the listing no longer shows it
 (a turn that adds it to `.gitignore`): ignoring a file is no change to it, and a restore never tries to bring back
-a file that is still there. These files count toward `MAX_FILES` with the listed ones.
+a file that is still there. Those still on disk count toward `MAX_FILES` with the listed ones. SWE's own data
+folder (`~/.swe/data`, with this store and the keeper's log) is never in a snapshot, for a session that runs from
+the home folder.
 
 **What it did not look at.** A state also records the areas it left out, up to `HIDDEN_MAX` (10,000): in git, the
 ignored files and folders (`git ls-files -z --others --ignored --exclude-standard --directory`); elsewhere, the
@@ -164,8 +166,8 @@ start while it runs.
 2. **Refuse an unknown, skipped or pruned checkpoint**, and a stale view: the command carries `at`, the `seq` of
    the newest checkpoint or change event the client had when it drew the confirm. If the keeper has logged a
    newer one (a turn ran, another device restored), it refuses: "The files changed since you looked. Nothing
-   was restored; look again." The command may also carry `files`, the number of files the client listed; when
-   given, a different count is refused the same way.
+   was restored; look again." The command may also carry `files`, the number of files the client listed (the
+   kept ones of step 4 included); when given, a different count is refused the same way.
 3. **Take the `pre` snapshot P** of the folder as it is now (the full snapshot, not budgeted).
 4. **Plan.** The paths to restore are those changed in any **turn** or **restore** segment after C whose entry
    in C differs from P. For each: put back C's entry, remove the file (C had none), or bring back the file (P
@@ -271,7 +273,11 @@ the stream, a snapshot's `messages[]` and older pages. `session.changes` stays t
 **The plan the confirm shows** (`features/checkpoints/plan.ts`): for checkpoint C at `seq` s, the change sets
 after s in order; per path the first set's `from` and the last's `to`; a path whose `from` and `to` agree is left
 out (the agent changed it back); a path whose `from` differs from the `to` of the set before it changed between
-turns and is shown as a conflict, with Restore off. The keeper decides with the full picture, and refuses
+turns and is shown as a conflict, with Restore off. A file only the checkpoint's own turn touched, added `unsure`,
+is listed as kept (that doubt was judged against this checkpoint); an `unsure` add from a later turn is listed as
+"Remove if new" and the keeper decides. `big` says either side of one change set was too large, so it turns Restore
+off only for a file one change set touched; otherwise the keeper, which has both ends, decides. Undo pairs a
+restore's change set with its `checkpoint.restored` by their shared command id. The keeper decides with the full picture, and refuses
 whatever the client could not see (a change since the last turn ended).
 
 Restore is offered on a finished turn's footer when: the hub lists `checkpoint_restore`; the turn has a
@@ -285,7 +291,7 @@ unsure add is listed as kept in the confirm, not as a file to remove. A skipped 
 back", "Remove", "Bring back"), says that the conversation stays, and keeps its Restore button off for
 `SETTLE_MS` (500 ms), shown as a state; only a press of its own counts (`press.ts`). The second press posts once
 (a ref and an in-flight check), with `at` and `files`; the button then says "Restoring…" until the result or the
-refusal, which the confirm shows in place: the keeper's own note (so kept files are named), or after 90 s with no
+refusal (a rejected receipt alone counts as one), which the confirm shows in place: the keeper's own note (so kept files are named), or after 90 s with no
 result, "The restore has not reported back", never a wait for ever. A reconnect while it waits for the result catches up through a snapshot, which carries no command results: each
 catch-up then asks the hub for the command (`GET .../commands/{id}`, G31) and shows its stored result. A new
 change set while the confirm is open closes it ("The files

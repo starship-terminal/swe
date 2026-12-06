@@ -65,6 +65,13 @@ export function ChangesProvider({ store, children }: { store: SessionStore; chil
     }),
     [canRestore],
   );
+  // Another change set from the panel's own picker: the panel is drawn again, and focus still goes back to what first
+  // opened it.
+  const pick = useCallback((seq: number) => {
+    counter.current += 1;
+    const n = counter.current;
+    setSelection((now) => ({ seq, restore: false, n, from: now?.from ?? document.activeElement }));
+  }, []);
   const close = useCallback(() => {
     setSelection((now) => {
       const back = now?.from;
@@ -76,7 +83,7 @@ export function ChangesProvider({ store, children }: { store: SessionStore; chil
     <ChangesContext.Provider value={ui}>
       <div className="flex min-h-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
-        {selection !== null ? <ChangesPanel key={selection.n} onClose={close} onPick={(seq) => ui.open(seq)} selection={selection} store={store} /> : null}
+        {selection !== null ? <ChangesPanel key={selection.n} onClose={close} onPick={pick} selection={selection} store={store} /> : null}
       </div>
     </ChangesContext.Provider>
   );
@@ -203,7 +210,9 @@ function SetView({ store, set, checkpoints, armed }: { store: SessionStore; set:
     set.cause === "restore"
       ? (() => {
           const restored = checkpoints.find((c) => c.checkpoint_id === set.checkpointId);
-          const undoId = restored?.restoredSeq === set.seq + 1 ? restored.undoId : undefined;
+          // The restore's change set and its checkpoint.restored share a command id; other events may come between them.
+          const same = restored?.restoredBy !== undefined && set.commandId !== undefined ? restored.restoredBy === set.commandId : restored?.restoredSeq === set.seq + 1;
+          const undoId = same ? restored?.undoId : undefined;
           return undoId === undefined ? undefined : checkpoints.find((c) => c.checkpoint_id === undoId);
         })()
       : set.turnId !== undefined
