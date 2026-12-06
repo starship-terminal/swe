@@ -552,7 +552,7 @@ class TestChanges(GateHome, unittest.TestCase):
         # claude's own file did change; cursor is where it stopped, codex was never reached.
         self.assertEqual(self.entry_of(self.claude)["notion"]["command"], "npx")
 
-    def test_a_mode_change_previews_the_full_sync_and_a_narrowed_one_would_keep_the_entry(self):
+    def test_a_mode_change_previews_the_gateway_sync_and_a_narrowed_one_would_keep_the_entry(self):
         self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
         plan = self.preview(kind="mode", value="single")
         claude = next(r for r in plan["harnesses"] if r["harness"] == "claude")
@@ -570,6 +570,66 @@ class TestChanges(GateHome, unittest.TestCase):
         self.apply(back, kind="mode", value="per_server")
         self.assertNotIn("warp-gate", self.entry_of(self.claude))
         self.assertEqual(self.entry_of(self.claude)["notion"], {"url": f"http://127.0.0.1:{self.port}/mcp/notion"})
+
+    def test_a_mode_change_syncs_the_gateway_entries_and_offers_the_catch_up_apart(self):
+        """Cursor never got linear and codex holds nothing: a full sync
+        would add linear to both. The mode change does not, unless asked."""
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
+        plan = self.preview(kind="mode", value="single")
+        self.assertEqual(plan["services"], ["notion"])
+        rows = {r["harness"]: r for r in plan["harnesses"]}
+        self.assertEqual((rows["cursor"]["entry"], rows["cursor"]["removed"], rows["cursor"]["added"]),
+                         ("added", ["notion"], []))
+        self.assertFalse(rows["cursor"]["local_only"])
+        catch_up = {r["harness"]: r for r in plan["catch_up"]["harnesses"]}
+        self.assertIsNone(plan["catch_up"]["error"])
+        self.assertEqual(catch_up["cursor"]["added"], ["linear"])
+        self.assertEqual(catch_up["codex"]["added"], ["linear"])
+        self.assertNotIn("claude", catch_up)
+        reply = self.apply(plan, kind="mode", value="single")
+        self.assertEqual(reply["failed"], [])
+        self.assertEqual(set(self.entry_of(self.cursor)), {"warp-gate"})
+        # Ticked: the same change back also brings the rest in.
+        back = self.preview(kind="mode", value="per_server")
+        self.assertEqual({r["harness"] for r in back["catch_up"]["harnesses"]}, {"cursor", "codex"})
+        reply = self.post("gateway_apply", {"change": {"kind": "mode", "value": "per_server"},
+                                            "fingerprint": back["fingerprint"], "catch_up": True})
+        self.assertEqual(reply["failed"], [])
+        self.assertEqual(set(self.entry_of(self.cursor)), {"notion", "linear"})
+
+    def test_the_catch_up_box_takes_a_boolean_and_only_on_a_mode_change(self):
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "per_server"})
+        plan = self.preview(kind="mode", value="single")
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": {"kind": "mode", "value": "single"},
+                                        "fingerprint": plan["fingerprint"], "catch_up": "yes"})
+        self.assertEqual(caught.exception.status, 422)
+        plan = self.preview(kind="install")
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": {"kind": "install"},
+                                        "fingerprint": plan["fingerprint"], "catch_up": True})
+        self.assertEqual(caught.exception.code, "no_catch_up")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_catch_up_that_would_stop_cannot_be_ticked(self):
+        self.write_hub({**self.hub_data()["mcpServers"],
+                        "sentry": {"command": "node", "env": {"K": "${SENTRY_KEY}"}}},
+                       {"enabled": True, "port": self.port, "mode": "per_server"})
+        plan = self.preview(kind="mode", value="single")
+        self.assertIsNone(plan["error"])
+        self.assertIn("SENTRY_KEY", plan["catch_up"]["error"])
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": {"kind": "mode", "value": "single"},
+                                        "fingerprint": plan["fingerprint"], "catch_up": True})
+        self.assertEqual(caught.exception.code, "catch_up_failed")
+        self.assertEqual(self.hub_data()["gateway"]["mode"], "per_server")
+
+    def test_a_mode_change_still_owed_runs_the_gateway_entries_alone(self):
+        self.write_hub(self.hub_data()["mcpServers"], {"enabled": True, "port": self.port, "mode": "single"})
+        plan = self.preview(kind="sync", scope="gateway")
+        self.assertIn("catch_up", plan)
+        self.apply(plan, kind="sync", scope="gateway")
+        self.assertEqual(set(self.entry_of(self.cursor)), {"warp-gate"})
 
     def test_a_mode_change_with_the_gateway_off_names_no_sync(self):
         """`swe mcp gateway mode` names no sync while the gateway is off, so
@@ -1196,6 +1256,63 @@ class TestGateScript(unittest.TestCase):
         self.assertIn('<img class="logo mono" src="/harness-reddit.svg"', got[1])
         self.assertIn('class="mcp-gate-logo mcp-row-logo"><img class="logo" src="/harness-codex-color.svg"', got[2])
         self.assertEqual(got[3], '<span class="mcp-gate-logo glyph mcp-row-logo" aria-hidden="true">P</span>')
+
+    def test_the_mode_dialog_words(self):
+        """G25, "Turning one entry per harness on or off": the same words as
+        the Mac's WarpGateModePlan."""
+        got = self.run_js("""
+          globalThis.Fmt = { mark: (h) => ({ name: { codex: "Codex", cursor: "Cursor" }[h] || h }) };
+          const row = (o) => gateModeRow({ entry: null, local_only: false, added: [], updated: [], removed: [], skipped: [], ...o }).text;
+          const rows = [{ harness: "claude", entry: "added" }, { harness: "desktop", entry: "unsupported" },
+                        { harness: "cursor", entry: "kept" }, { harness: "codex", entry: "off" }];
+          const plan = { sync: true, services: ["a"], harnesses: rows, catch_up: { error: null, harnesses: [
+            { harness: "cursor", added: ["d", "c", "b", "e"], updated: [], removed: [] },
+            { harness: "codex", added: ["b"], updated: ["node_repl"], removed: ["api"] }] } };
+          process.stdout.write(JSON.stringify([
+            row({ entry: "added", removed: ["a", "b"] }), row({ entry: "added" }), row({ entry: "added", removed: ["a"] }),
+            row({ entry: "kept" }), row({ entry: "updated" }), row({ entry: "removed", added: ["a", "b"] }),
+            row({ entry: "removed", skipped: ["api"] }), row({ local_only: true, entry: "unsupported" }),
+            row({ entry: "conflict" }), row({ entry: "off" }), row({ entry: "off", updated: ["a"] }),
+            row({ entry: "off", updated: ["a", "b"] }), row({ entry: null }), row({ entry: null, updated: ["a"] }),
+            gateModeTitle(plan, true), gateModeTitle(plan, false), gateModeTitle(null, true),
+            gateModeTitle({ sync: true, harnesses: [{ entry: "removed" }] }, false),
+            gateModeLead(plan, true).replace(/<[^>]+>/g, ""), gateModeLead({ services: ["a", "b"] }, false).replace(/<[^>]+>/g, ""),
+            gateCatchUp(plan), gateCatchUp({ catch_up: { error: null, harnesses: [] } }),
+            gateCatchUp({ catch_up: { error: "Not syncing: no value for K", harnesses: [] } })]));""")
+        self.assertEqual(got[:14], [
+            "Adds warp-gate, removes 2 per-server entries", "Adds warp-gate",
+            "Adds warp-gate, removes 1 per-server entry", "Already has warp-gate",
+            "Moves warp-gate to the new port", "Removes warp-gate, puts back 2 per-server entries",
+            "Removes warp-gate, keeps its own api", "Skipped: takes local servers only",
+            "Skipped: has its own server named warp-gate", "Skipped: disconnected",
+            "Disconnected: 1 entry becomes its own copy", "Disconnected: 2 entries become their own copies",
+            "No change", "Rewrites 1 per-server entry"])
+        self.assertEqual(self.run_js("""process.stdout.write(JSON.stringify([
+          gateModeRow({ entry: null, local_only: false, added: ["a"], updated: [], removed: [], skipped: [] }),
+          gateModeRow({ entry: "kept", local_only: false, added: [], updated: [], removed: [], skipped: ["x", "y", "z"] }),
+          gateModeLead({ services: [] }, true).replace(/<[^>]+>/g, ""),
+          gateModeLead(null, false).replace(/<[^>]+>/g, ""),
+          gateModeRow({ entry: "conflict", local_only: false, added: [], updated: ["a", "b"], removed: [], skipped: [] })]));"""), [
+            {"text": "Adds 1 per-server entry", "skipped": False, "changes": True},
+            {"text": "Already has warp-gate, keeps its own x, y and z", "skipped": False, "changes": False},
+            "Each gets one entry, warp-gate, which reaches the shared services. Nothing else in their configs changes.",
+            "Each loses its warp-gate entry and gets its own entry back for each shared service. "
+            "Nothing else in their configs changes.",
+            {"text": "Keeps its own server named warp-gate, rewrites 2 per-server entries",
+             "skipped": False, "changes": True}])
+        self.assertEqual(got[14:20], [
+            "Turn on Warp-Gate for 2 harnesses", "Turn off Warp-Gate", "Turn on Warp-Gate",
+            "Turn off Warp-Gate for 1 harness",
+            "Each gets one entry, warp-gate, which reaches the 1 shared service. Nothing else in their configs changes.",
+            "Each loses its warp-gate entry and gets its own entry back for each of the 2 shared services. "
+            "Nothing else in their configs changes."])
+        self.assertEqual(got[20], {"label": "Add 4 hub servers missing from 2 harnesses",
+                                   "lines": ["b, c, d and 1 more", "Rewrite node_repl in Codex", "Remove api from Codex"],
+                                   "error": None})
+        self.assertIsNone(got[21])
+        self.assertEqual(got[22]["error"], "Not syncing: no value for K")
+        self.assertEqual((got[22]["label"], got[22]["lines"]),
+                         ("The full sync would stop: Not syncing: no value for K", []))
 
     def test_reasons_come_from_the_word_warp_gate_sent(self):
         got = self.run_js("""process.stdout.write(JSON.stringify(

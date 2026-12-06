@@ -3,6 +3,6 @@
   "data": {
     "mode": "per_server",
     "changed": true,
-    "sync": "swe mcp sync swe --all --force"
+    "sync": "swe mcp sync swe --all --gateway-only"
   }
 }

@@ -37,6 +37,7 @@
         ],
         "gateway_header": null,
         "disabled": [],
+        "local_only": false,
         "missing": {}
       }
     ]
