@@ -240,9 +240,9 @@ _PLAN_ITEM = _Obj({"text": TEXT, "status": _Enum(PLAN_ITEM_STATUSES)})
 _CHANGED_FILE = _Obj({"path": STR, "kind": _Enum(FILE_EDIT_KINDS)},
                      {"added": INT, "removed": INT, "from": STR, "to": STR,
                       "diff": TEXT, "binary": BOOL, "big": BOOL,
-                      # ``add`` that may have been there before (hidden
-                      # from the checkpoint, or no birth time): a
-                      # restore keeps it.
+                      # ``add`` the keeper cannot be sure the agent
+                      # made (the checkpoint did not look there, or its
+                      # dates say it may be older): a restore keeps it.
                       "unsure": BOOL,
                       "no_diff": _Enum(NO_DIFF_REASONS)})
 _QUEUED = _Obj({"command_id": STR, "text": TEXT},

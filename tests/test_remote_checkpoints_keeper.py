@@ -9,6 +9,7 @@ would). Checkpoints are on only where a test passes a
 folder outside any git repo; nothing sleeps.
 """
 
+import errno
 import os
 import threading
 import unittest
@@ -18,7 +19,7 @@ from unittest import mock
 from swe.remote import protocol
 from swe.remote.adapters import fake
 from swe.remote.adapters.base import StartSpec
-from swe.remote.checkpoints import Checkpoints
+from swe.remote.checkpoints import Checkpoints, Refused
 from swe.remote.keeper import discovery
 from swe.remote.keeper.process import CHECKPOINT_TYPES
 
@@ -497,6 +498,123 @@ class TestKeeperRestore(CpKeeperCase):
         reply = self.restore(feed, cid, command_id="r1")
         self.assertEqual((reply["status"], reply["reason"]), (
             "rejected", "This session takes no checkpoints."))
+
+
+class TestKeeperRecovery(CpKeeperCase):
+    """A restore left half done is settled, and said, before the next
+    turn, before the next restore, and at keeper start (second review of
+    PR 2021)."""
+
+    def stuck(self, cid: str) -> None:
+        """A restore whose rollback could not write: its journal stays."""
+        prep = self.points.prepare(cid)
+        real_put = self.points._put
+        calls = []
+
+        def put(op):
+            calls.append(op.path)
+            if len(calls) == 2:
+                raise OSError(errno.EIO, "Input/output error")
+            return real_put(op)
+        with mock.patch.object(self.points, "_put", side_effect=put), \
+                mock.patch.object(self.points, "_write_entry",
+                                  side_effect=OSError(errno.EACCES, "denied")):
+            with self.assertRaises(Refused):
+                self.points.apply(prep)
+        self.assertTrue(self.points.store.journal_file.exists())
+
+    def note(self, feed) -> dict:
+        notes = [e for e in feed.events("error")
+                 if e["data"]["code"] == "restore_interrupted"]
+        self.assertEqual(len(notes), 1, notes)
+        return notes[0]
+
+    def test_a_stuck_rollback_is_tried_again_before_the_next_turn(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn(),
+                                           [fake.say("again")]]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        after_turn = walk(self.work)
+        self.stuck(created["data"]["checkpoint_id"])
+        self.assertEqual(self.send(feed, "again")["status"], "accepted")
+        second = feed.event("checkpoint.created")
+        while second.get("turn_id") != "t2":
+            second = feed.until(lambda f: f["t"] == "event" and f["e"][
+                "type"] == "checkpoint.created" and f["e"].get(
+                    "turn_id") == "t2", "t2's checkpoint")["e"]
+        note = self.note(feed)
+        self.assertLess(note["seq"], second["seq"])
+        self.assertIn("put back as they were before it",
+                      note["data"]["message"])
+        self.assertFalse(self.points.store.journal_file.exists())
+        self.assertEqual(walk(self.work), after_turn)
+
+    def test_a_stuck_rollback_is_tried_again_before_the_next_restore(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        self.stuck(cid)
+        reply = self.restore(feed, cid, command_id="r1")
+        self.assertEqual(reply["status"], "accepted")
+        result = feed.result("r1")
+        self.assertTrue(result["data"]["ok"])
+        self.assertLess(self.note(feed)["seq"], result["seq"])
+        self.assertEqual(walk(self.work), self.original)
+
+    def test_a_restore_killed_after_its_commit_is_logged_with_undo(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        after_turn = walk(self.work)
+        kill(keeper)
+        crash_restore(self, self.home, self.work, S, cid, "commit")
+        self.assertEqual(walk(self.work), self.original)
+
+        second = self.cp_keeper()
+        feed = self.connect(second)
+        feed.live()
+        back, = [e for e in feed.events("changes.updated")
+                 if e["data"].get("cause") == "restore"]
+        self.assertEqual(back["data"]["checkpoint_id"], cid)
+        done, = feed.events("checkpoint.restored")
+        self.assertEqual((done["data"]["checkpoint_id"], done["data"]["files"]),
+                         (cid, 3))
+        self.assertIn("A restore finished",
+                      self.note(feed)["data"]["message"])
+        self.assertEqual(walk(self.work), self.original)
+        # Undo, from the id the keeper logged.
+        reply = self.restore(feed, done["data"]["undo_id"], command_id="u1")
+        self.assertEqual(reply["status"], "accepted")
+        self.assertTrue(feed.result("u1")["data"]["ok"])
+        self.assertEqual(walk(self.work), after_turn)
+
+    def test_the_undo_checkpoint_is_logged_before_any_file_changes(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        order = []
+        real_emit = keeper._emit
+
+        def emit(event, *a, **kw):
+            order.append(("event", event["type"],
+                          event.get("data", {}).get("note")))
+            return real_emit(event, *a, **kw)
+        self.points._before_apply = lambda path: order.append(("file", path))
+        with mock.patch.object(keeper, "_emit", side_effect=emit):
+            reply = self.restore(feed, cid, command_id="r1")
+            self.assertEqual(reply["status"], "accepted")
+            self.assertTrue(feed.result("r1")["data"]["ok"])
+        pre = order.index(("event", "checkpoint.created",
+                           "Saved before a restore"))
+        first_file = next(i for i, o in enumerate(order) if o[0] == "file")
+        self.assertLess(pre, first_file)
 
 
 # ---------------------------------------------------------------------

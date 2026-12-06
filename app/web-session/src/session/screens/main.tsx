@@ -230,7 +230,7 @@ async function run(): Promise<void> {
       transport.frames(...all, ...changedTurn([...CHANGED, APPEARED]));
       transport.on("/restore", (_path, request) => {
         const commandId = ((request as JsonRequest).body as { command_id: string }).command_id;
-        setTimeout(() => transport.frames(...restored(commandId, "Restored 3 files. Kept .env: it existed before these turns.")), 50);
+        setTimeout(() => transport.frames(...restored(commandId, "Restored 3 files. Kept .env: the checkpoint did not look there, so the restore cannot be sure the agent made it.")), 50);
         return { status: 200, body: { ok: true, receipt: "accepted", command_id: commandId } };
       }, "POST");
       break;

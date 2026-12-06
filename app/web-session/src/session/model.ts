@@ -231,11 +231,14 @@ function footerFor(
       measuredAdded += file.added ?? 0;
       measuredRemoved += file.removed ?? 0;
     }
+    const files = measured.files.length + (measured.more ?? 0);
+    // Measured, and the folder is as the turn found it: nothing to say, whatever the tools edited on the way.
+    if (files === 0 && (turn.status === undefined || turn.status === "completed") && extra.skippedNote === undefined) return null;
     return {
       kind: "footer",
       key: `footer-${turn.id}`,
       turn,
-      files: measured.files.length + (measured.more ?? 0),
+      files,
       added: measuredAdded,
       removed: measuredRemoved,
       ...extra,

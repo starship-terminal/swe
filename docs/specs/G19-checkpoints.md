@@ -53,10 +53,19 @@ a file that is still there. Those still on disk count toward `MAX_FILES` with th
 folder (`~/.swe/data`, with this store and the keeper's log) is never in a snapshot, for a session that runs from
 the home folder.
 
-**What it did not look at.** A state also records the areas it left out, up to `HIDDEN_MAX` (10,000): in git, the
-ignored files and folders (`git ls-files -z --others --ignored --exclude-standard --directory`); elsewhere, the
-folders the walk skipped. A restore reads this list to tell a file the agent made from one that was there all
-along but out of sight (below).
+**What it did not look at.** A state also records the areas it did not list in full, up to `HIDDEN_MAX` (10,000;
+past that, or when the root itself was not listed in full, it records that it cannot say, and counts as having
+seen nothing): in git, the ignored files and folders (`git ls-files -z --others --ignored --exclude-standard
+--directory`), nested repositories and anything git names with a `.git` part, submodules (a listed name that is a
+folder), and the folder of any name that is not UTF-8; elsewhere, the folders the walk skipped or could not read,
+and the folder of any name that is not UTF-8.
+
+**The removal rule.** This is why no restore deletes a file that existed before its checkpoint: a restore removes
+a path only when the target checkpoint positively recorded it as absent, that is its folder was listed in full by
+that checkpoint (not ignored, skipped, a nested repository or submodule, unreadable, or holding a name that is not
+UTF-8) and the path was not in it. Anything the checkpoint did not see is kept, and the result says so. The birth
+time (macOS `st_birthtime`, Linux `statx`) is a second guard on top, never the reason to remove: a file whose
+birth time is not after the checkpoint is kept too, and so is one whose birth time cannot be read.
 
 **Never outside the root.** Every look, read and write opens the path one folder at a time from the root, each with
 `O_NOFOLLOW` (reads also `O_NONBLOCK`, and check the type of what they opened, so a file swapped for a FIFO
@@ -71,8 +80,8 @@ or a `.git` part is refused before anything is opened. Files the agent changed o
 | Moment | State kind | Event |
 |---|---|---|
 | Right before the keeper hands a turn to the agent (`_send_now`, before `send_turn`: a new message or a queued one; the only place that sees the folder before the agent does) | `before` | `checkpoint.created {checkpoint_id, files, note?, skipped?}` with the turn's `turn_id`, logged once `send_turn` has returned the id |
-| When that turn ends (`turn.ended` of any status, or the agent going down mid-turn) | `after` | `changes.updated {cause: turn, checkpoint_id, files[], more?}` with the turn's `turn_id`, when the turn changed anything |
-| Right before a restore writes anything | `pre` (the recovery checkpoint) | `checkpoint.created {note: "Saved before a restore"}` with no turn |
+| When that turn ends (`turn.ended` of any status, or the agent going down mid-turn) | `after` | `changes.updated {cause: turn, checkpoint_id, files[], more?}` with the turn's `turn_id`; `files` is empty when the turn left the folder as it found it, so the footer says nothing instead of counting the tools' edits |
+| Right before a restore writes anything | `pre` (the recovery checkpoint) | `checkpoint.created {note: "Saved before a restore"}` with no turn, logged before any file changes |
 | Right after a restore | `restored` | `changes.updated {cause: restore, checkpoint_id}`, then `checkpoint.restored {checkpoint_id, files, by?, undo_id}` |
 
 Per tool call was rejected: the agent runs its own tools, and the keeper sees a tool's start only after the
@@ -118,14 +127,15 @@ with no diff says why in `no_diff`: `budget` (the time or file budget ran out), 
 or `secret` (below).
 
 A diff leaves the machine (the keeper's log, the hub's stream), so it goes through the same secret redaction as
-message text (`_redact_secrets`). A file whose name says it holds secrets (`.env` and `.env.*`, `*.pem`, `*.key`
-and other key files, `id_*`, `credentials*`, `.netrc` and the like: `secret_name`) never has a diff, nor does
-one where the redaction found anything: both get `no_diff: secret` and keep their `+N −M`, and the panel says
+message text (`_redact_secrets`). A file whose name says it holds secrets (`.env` and `.env.*`, `.envrc`, `*.pem`,
+`*.key` and other key files, `id_*`, `credentials*`, `.netrc` and the like: `secret_name`) never has a diff, nor
+does one where the redaction found anything, nor one whose diff adds or removes a line that looks like it sets a
+secret (`*SECRET*=`, `*_TOKEN=`, `*PASSWORD*=`, `*API_KEY=`, `*PRIVATE_KEY=` in any case, or a URL with
+`user:pass@`): all get `no_diff: secret` and keep their `+N −M`, and the panel says
 "Diff not shown for this file". The stored file contents are never redacted: they are what a restore writes back.
 
 **Added, or appeared.** A path in `after` with no entry in `before` is an add. It is `unsure: true` unless the
-keeper is sure the agent made it: the path was not in an area `before` left out, and its birth time (macOS
-`st_birthtime`, Linux `statx`) is after `before` was taken. The panel calls a sure add "Added" and an unsure one
+removal rule would let a restore to `before` remove it. The panel calls a sure add "Added" and an unsure one
 "Appeared".
 
 ## How it is stored and pruned
@@ -146,8 +156,10 @@ Pruning runs after each new state, never during a turn's start:
 - other sessions' folders are swept only when a keeper starts (after its own recovery), never after a state: a
   folder whose newest state is older than 30 days is removed, and while all sessions together hold more than
   `MAX_TOTAL_BYTES` (4 GiB) the folders used least recently go first. The starting keeper's own folder, a folder
-  whose session has a running keeper (its lock in `data/remote/keepers/<slug>/` is held) and a folder with a
-  journal are never removed.
+  whose session may have a running keeper and a folder with a journal are never removed. The sweep looks at
+  `data/remote/keepers/<slug>/` without taking that keeper's lock (so a keeper starting at that moment never finds
+  it taken): the pid in `keeper.json` is a live process, or the lock file was touched in the last ten minutes (a
+  keeper starting before it wrote `keeper.json`). When unsure, it keeps the folder.
 
 A restore to a pruned checkpoint is refused: "That checkpoint was removed to save space."
 
@@ -171,10 +183,12 @@ start while it runs.
 3. **Take the `pre` snapshot P** of the folder as it is now (the full snapshot, not budgeted).
 4. **Plan.** The paths to restore are those changed in any **turn** or **restore** segment after C whose entry
    in C differs from P. For each: put back C's entry, remove the file (C had none), or bring back the file (P
-   has none). A file C had none of is removed only when the keeper is sure the agent made it: the path was not in
-   an area C left out, and its birth time is after C was taken. Otherwise it is **kept** and the result names it:
-   "Kept .env: it existed before these turns." or "Kept build2/out.bin: could not tell when it was made." (a
-   file system with no birth time, or a file it cannot look at).
+   has none). A file C had none of is removed only under the removal rule above. Otherwise it is **kept**, and
+   the result names it with the reason, never claiming it existed before: "Kept .env: the checkpoint did not look
+   there, so the restore cannot be sure the agent made it.", "Kept vend.txt: its dates say it may be older than
+   the checkpoint, so ...", or "Kept new.txt: could not tell when it was made, so ...". A plan left with
+   nothing but kept files says so: "Nothing to restore: every file it would change is one it keeps." The confirm
+   lists kept files under the same phrase ("the restore cannot be sure the agent made them").
 5. **Refuse on conflict**, listing up to ten paths and a count of the rest:
    - a planned path changed in an **outside** segment after C (between turns, during a turn with no
      checkpoint, or since the last turn ended): "changed outside the agent's turns";
@@ -202,7 +216,9 @@ says "Nothing was restored: <why>". A path that changed under the restore itself
 path the rollback cannot write (a full disk) keeps the journal: the next restore refuses until the rollback has
 been tried again and succeeded, and the next keeper start tries it too. Every small file the store writes is
 written in full (a short write is continued, never taken for the whole), renamed into place, and its folder
-synced, so the journal's name survives a power loss before any working file changes. A journal that cannot be
+synced, so the journal's name survives a power loss before any working file changes. In the working folder, every
+folder whose entries a restore or a rollback changes is synced too: after a rename or removal, and after making a
+folder a restored file needs. A journal that cannot be
 synced restores nothing; for the store's other files the folder sync is best effort, since the file is already in
 place and its row already counts.
 
@@ -213,10 +229,20 @@ left, one that has neither is left and named. A path it cannot write keeps the j
 journal goes and an `error` event (`restore_interrupted`, not fatal) says "A restore did not finish. The files
 were put back as they were before it."
 
-A rollback never runs once the store holds a state saved after P (a turn ran on the files as the restore left
-them): it would undo that turn's work too. The journal goes, the files stay as they are, and the note says so,
-naming the files still as the restore wrote them: "A restore did not finish, and the folder has been worked on
-since, so it was not undone: the files are left as they are." The command had a receipt and no result; the hub's reconcile (G31) answers it "lost when the
+A journal whose restore saved its own `restored` state (the row names P as `of`) finished: the keeper stopped
+after the commit, before it removed the journal or logged the result. The next keeper removes the journal, logs
+the restore's `changes.updated` and `checkpoint.restored` (with `undo_id`), and says "A restore finished as the
+session's keeper stopped, before it could say so: N files restored." P itself is logged (`checkpoint.created`)
+before any file changes, so Undo is offered after any recovery.
+
+A rollback never runs once the store holds another state saved after P (a rollback that could not write kept the
+journal, and a turn has run since): it would undo that turn's work too. The journal goes, the files stay as they
+are, and the note says so, naming the files still as the restore wrote them: "A restore did not finish, and the
+folder has been worked on since, so it was not undone: the files are left as they are."
+
+A rollback that cannot write a path says which version it holds: "a.txt has the checkpoint's version: the rollback
+could not write it back. It is tried again before the next turn or restore." A path someone else changed during
+the restore is named as such: "Left as someone else changed it during the restore: notes.md." The command had a receipt and no result; the hub's reconcile (G31) answers it "lost when the
 session's keeper stopped".
 
 **Undo.** The `pre` state is a checkpoint like the others: `checkpoint.restored` carries its id as `undo_id`, and

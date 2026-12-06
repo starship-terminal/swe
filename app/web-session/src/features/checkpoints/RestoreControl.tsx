@@ -208,7 +208,7 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
       return (
         <p className="text-xs text-secondary" data-restore="nothing">
           {preview.kept.length > 0
-            ? `Nothing to restore: the agent did not surely make ${preview.kept.length === 1 ? "the file it added" : "the files it added"}, so a restore keeps ${preview.kept.length === 1 ? "it" : "them"}.`
+            ? `Nothing to restore: the restore cannot be sure the agent made ${preview.kept.length === 1 ? "the file it added, so it keeps it" : "the files it added, so it keeps them"}.`
             : preview.conflicts.length > 0 || preview.big.length > 0
               ? (blockedBy(supported, turnOpen, refusal, loaded, preview) ?? "Nothing to restore.")
               : "Nothing to restore: the files already match this checkpoint, or the session's keeper did not measure these changes."}
@@ -280,7 +280,7 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
       {rest > 0 ? <p className="text-xs text-secondary">and {plural(rest, "more file")}{(plan as RestorePlan).complete ? "" : " this list does not name"}.</p> : null}
       {(plan as RestorePlan).kept.length > 0 ? (
         <p className="text-xs text-secondary" data-kept="">
-          Kept, since they may have been there before these turns:{" "}
+          Kept, since the restore cannot be sure the agent made {(plan as RestorePlan).kept.length === 1 ? "it" : "them"}:{" "}
           {(plan as RestorePlan).kept.slice(0, 10).map((path, index) => (
             <span key={path}>
               {index > 0 ? ", " : ""}

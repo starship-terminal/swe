@@ -37,6 +37,7 @@ import errno
 import hashlib
 import json
 import logging
+import re
 import os
 import secrets
 import shutil
@@ -244,6 +245,8 @@ def _open_parent(root: str, rel: str, *, create: bool = False,
                 if not create:
                     raise
                 os.mkdir(part, 0o755, dir_fd=fd)
+                # The new folder's name is durable before anything in it.
+                os.fsync(fd)
                 if made is not None:
                     made.append("/".join(done + [part]))
                 nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
@@ -451,28 +454,38 @@ def under(hidden: Iterable[str], rel: str) -> bool:
     return any(rel == h or rel.startswith(h + "/") for h in hidden)
 
 
-# The reasons a restore keeps a file it would otherwise remove.
-KEPT_BEFORE = "it existed before these turns"
-KEPT_UNKNOWN = "could not tell when it was made"
+# Why a restore keeps a file the checkpoint lacks. The rule: a restore
+# removes a path only when the target checkpoint positively saw it
+# absent, that is its folder was listed in full by that checkpoint (not
+# ignored, skipped, a nested repository or submodule, unreadable, or
+# holding a name that is not UTF-8) and the path was not in it. The birth
+# time is a second guard on top, never the reason to remove.
+KEPT_UNSEEN = "unseen"
+KEPT_OLD = "old"
+KEPT_UNKNOWN = "unknown"
+_KEPT_WHY = {
+    KEPT_UNSEEN: ("the checkpoint did not look there",
+                  "the checkpoint did not look there"),
+    KEPT_OLD: ("its dates say it may be older than the checkpoint",
+               "their dates say they may be older than the checkpoint"),
+    KEPT_UNKNOWN: ("could not tell when it was made",
+                   "could not tell when they were made"),
+}
 
 
-def made_after(root: str, rel: str, since_ns: int,
-               hidden: list[str] | None,
-               birth: Callable[[str, str], int | None] = None  # type: ignore[assignment]
-               ) -> str | None:
-    """None when the file at ``rel`` was surely made after ``since_ns``
-    (a restore to a state that lacks it may remove it); else why not.
-    Absent from a listing is no proof of absent from the disk: a path
-    the listing hid (ignored, skipped) may have been there, and a file
-    with no birth time cannot be dated."""
-    if hidden is None:
-        return KEPT_UNKNOWN
-    if under(hidden, rel):
-        return KEPT_BEFORE
+def why_kept(root: str, rel: str, since_ns: int,
+             hidden: list[str] | None,
+             birth: Callable[[str, str], int | None] = None  # type: ignore[assignment]
+             ) -> str | None:
+    """None when a restore to the state taken at ``since_ns`` (whose
+    listing left out ``hidden``; None: it cannot say what it left out)
+    may remove the file at ``rel``; else why it keeps it."""
+    if hidden is None or under(hidden, rel):
+        return KEPT_UNSEEN
     made = (birth or birth_ns)(root, rel)
     if made is None:
         return KEPT_UNKNOWN
-    return None if made > since_ns else KEPT_BEFORE
+    return None if made > since_ns else KEPT_OLD
 
 
 def _case_blind(root: str) -> bool:
@@ -548,11 +561,21 @@ def list_paths(root: str, deadline: float, max_files: int,
         return None, "time"
     if proc is not None and proc.returncode == 0:
         out: set[str] = set()
+        unseen: list[str] = []
+        unseen_root = False
         for raw in proc.stdout.split(b"\x00"):
             if not raw:
                 continue
             rel = _utf8(raw)
             if rel is None or not path_ok(rel):
+                # Not named here, so not seen: a nested repository
+                # ("lib/"), a .git part, a name that is not UTF-8. What
+                # it covers is kept by any restore.
+                area = _unseen_area(raw)
+                if area is None:
+                    unseen_root = True
+                else:
+                    unseen.append(area)
                 continue
             out.add(rel)
             if len(out) > max_files:
@@ -564,8 +587,9 @@ def list_paths(root: str, deadline: float, max_files: int,
         except subprocess.TimeoutExpired:
             return None, "time"
         hidden: list[str] | None = None
-        if ignored is not None and ignored.returncode == 0:
-            hidden = []
+        if ignored is not None and ignored.returncode == 0 \
+                and not unseen_root:
+            hidden = list(unseen)
             for raw in ignored.stdout.split(b"\x00"):
                 rel = _utf8(raw.rstrip(b"/")) if raw else None
                 if rel:
@@ -575,6 +599,22 @@ def list_paths(root: str, deadline: float, max_files: int,
                     break
         return Listing(sorted(out), hidden), None
     return _walk(root, deadline, max_files, clock, fold)
+
+
+def _unseen_area(raw: bytes) -> str | None:
+    """The folder a listed name that cannot be a checkpoint path stands
+    for: ``lib/`` (a nested repository) is ``lib``; ``a/.git/x`` is
+    ``a/.git``; a name that is not UTF-8 stands for its whole folder.
+    None when that folder is the root."""
+    raw = raw.rstrip(b"/")
+    parts = raw.split(b"/")
+    for i, part in enumerate(parts):
+        name = _utf8(part)
+        if name is None:  # not UTF-8: its folder was not fully seen
+            return "/".join(_utf8(p) or "" for p in parts[:i]) or None
+        if name.casefold() in VCS_PARTS or name in ("", ".", ".."):
+            return "/".join(_utf8(p) or "" for p in parts[:i + 1]) or None
+    return _utf8(raw) or None
 
 
 def _open_dir(root: str, rel_dir: str) -> int:
@@ -607,6 +647,11 @@ def _walk(root: str, deadline: float, max_files: int,
         try:
             fd = _open_dir(root, rel_dir)
         except (OSError, Unsafe):
+            # Could not look in: not seen.
+            if not rel_dir:
+                hidden = None
+            elif hidden is not None:
+                hidden.append(rel_dir)
             continue
         try:
             with os.scandir(fd) as it:
@@ -614,6 +659,10 @@ def _walk(root: str, deadline: float, max_files: int,
                           d.is_file(follow_symlinks=False) or d.is_symlink())
                          for d in it]
         except OSError:
+            if not rel_dir:
+                hidden = None
+            elif hidden is not None:
+                hidden.append(rel_dir)
             continue
         finally:
             os.close(fd)
@@ -622,8 +671,12 @@ def _walk(root: str, deadline: float, max_files: int,
             try:
                 rel.encode("utf-8")
             except UnicodeEncodeError:
-                # Not valid UTF-8 (the events are JSON): left out, and
-                # what is under it counts as hidden.
+                # Not valid UTF-8 (the events are JSON): left out, so its
+                # folder was not fully seen.
+                if not rel_dir:
+                    hidden = None
+                elif hidden is not None:
+                    hidden.append(rel_dir)
                 continue
             if not path_ok(rel):
                 if hidden is not None:
@@ -831,7 +884,8 @@ class Store:
 
     def save_state(self, snap: Snapshot, kind: str, *, checkpoint_id: str,
                    turn: str = "", ts: float,
-                   prev_entries: dict[str, Entry] | None) -> dict:
+                   prev_entries: dict[str, Entry] | None,
+                   of: str = "") -> dict:
         """Save one state; its row in the index. ``prev_entries`` is the
         last state's (None when there is none or it is unknown: every
         path counts as changed)."""
@@ -861,6 +915,8 @@ class Store:
                 "utf-8", "surrogatepass"), 3))
         row = {"n": n, "id": checkpoint_id, "kind": kind, "turn": turn,
                "ts": ts, "seg": seg, "files": len(snap.entries)}
+        if of:  # a restore's result names the pre state it started from
+            row["of"] = of
         idx["next"] = n + 1
         idx["states"].append(row)
         idx["saves"] = int(idx.get("saves") or 0) + 1
@@ -949,26 +1005,37 @@ class Store:
 
 
 def _keeper_alive(home: Path | None, slug: str) -> bool:
-    """Whether a keeper holds the session with this slug: its lock in
-    ``data/remote/keepers/<slug>`` is taken (the same slug names both
-    folders)."""
+    """Whether a keeper may hold the session with this slug (its folder
+    ``data/remote/keepers/<slug>`` shares the slug). Looked at without
+    taking its lock, so a keeper starting at that moment never finds the
+    lock taken: the pid in its ``keeper.json`` is a live process, or its
+    lock file was touched in the last ten minutes (a keeper starting
+    before it wrote keeper.json). When unsure, it is alive."""
     folder = remote_dir_for(home) / "keepers" / slug
     if not folder.is_dir():
         return False
     try:
-        fd = os.open(folder / "keeper.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
+        raw = json.loads((folder / "keeper.json").read_text("utf-8"))
+        pid = int(raw.get("pid") or 0) if isinstance(raw, dict) else 0
+    except FileNotFoundError:
+        pid = 0
+    except (OSError, ValueError, TypeError):
         return True  # cannot tell: keep it
-    try:
-        import fcntl
+    if pid > 0:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+            os.kill(pid, 0)
             return True
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        except PermissionError:
+            return True  # someone else's process: alive
+        except OSError:
+            pass
+    try:
+        touched = os.stat(folder / "keeper.lock").st_mtime
+    except FileNotFoundError:
         return False
-    finally:
-        os.close(fd)
+    except OSError:
+        return True
+    return time.time() - touched < 600
 
 
 def diff_paths(a: dict[str, Entry], b: dict[str, Entry]) -> list[str]:
@@ -1036,10 +1103,26 @@ def _text(data: bytes) -> str | None:
 
 
 _SECRET_NAMES = ("credentials", "secrets", ".netrc", ".npmrc", ".pypirc",
+                 ".envrc",
                  ".pgpass", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa",
                  "id_ed25519")
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
                     ".kdbx", ".ppk", ".asc", ".gpg")
+
+
+# A changed line that looks like it sets a secret: NAME_SECRET=, *_TOKEN=,
+# *PASSWORD*=, *API_KEY=, *PRIVATE_KEY= (any case, any quoting), or a URL
+# that carries a user and password. Its file's diff stays on the machine.
+_SECRET_LINE = re.compile(
+    r"(?i)(?:[A-Z0-9_.-]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|API_?KEY|"
+    r"ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_.-]*[\"']?\s*[:=])"
+    r"|(?:[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@)")
+
+
+def secret_lines(diff: str) -> bool:
+    """Whether a diff adds or removes a line that looks like a secret."""
+    return any(line[:1] in "+-" and not line.startswith(("+++", "---"))
+               and _SECRET_LINE.search(line) for line in diff.splitlines())
 
 
 def secret_name(path: str) -> bool:
@@ -1098,14 +1181,39 @@ def _count(n: int, one: str, many: str | None = None) -> str:
 
 
 def _kept_note(kept: list[tuple[str, str]]) -> str:
-    """" Kept .env: it existed before these turns." for each reason."""
+    """" Kept .env: the checkpoint did not look there, so the restore
+    cannot be sure the agent made it." for each reason."""
     if not kept:
         return ""
     by: dict[str, list[str]] = {}
     for path, why in kept:
         by.setdefault(why, []).append(path)
-    return "".join(f" Kept {_named(paths)}: {why}." for why, paths in
-                   sorted(by.items()))
+    out = []
+    for why, paths in sorted(by.items()):
+        one = len(paths) == 1
+        text = _KEPT_WHY.get(why, (why, why))[0 if one else 1]
+        out.append(f" Kept {_named(paths)}: {text}, so the restore cannot "
+                   f"be sure the agent made {'it' if one else 'them'}.")
+    return "".join(out)
+
+
+def _rollback_note(left: list[str], stuck: list[str]) -> str:
+    """What a rollback could not undo, said exactly: a path it could not
+    write still holds what the restore wrote; one someone else changed
+    during the restore holds their version."""
+    out = ""
+    others = [p for p in left if p not in stuck]
+    if others:
+        out += (f" Left as someone else changed "
+                f"{'it' if len(others) == 1 else 'them'} during the restore: "
+                f"{_named(others)}.")
+    if stuck:
+        one = len(stuck) == 1
+        out += (f" {_named(stuck)} {'has' if one else 'have'} the "
+                f"checkpoint's version: the rollback could not write "
+                f"{'it' if one else 'them'} back. It is tried again before "
+                "the next turn or restore.")
+    return out
 
 
 def _named(paths: Iterable[str]) -> str:
@@ -1149,6 +1257,9 @@ class Checkpoints:
         # done, and refuses new ones.
         self.active = True
         self.fold = _case_blind(self.root)
+        # What recover() found already done (a restore whose result was
+        # saved before its keeper stopped), for the keeper to log.
+        self.finished: dict | None = None
         # SWE's own data folder (this store, the keeper's log), when the
         # session runs above it (from $HOME): never part of a snapshot,
         # or every scan would see its own bookkeeping as changes.
@@ -1225,6 +1336,7 @@ class Checkpoints:
                 if len(paths) > self.max_files:
                     return self._skip("files")
         self.store.ensure()
+        hidden = None if listing.hidden is None else list(listing.hidden)
         cache = self._cache_map()
         t = time.time_ns()
         entries: dict[str, Entry] = {}
@@ -1237,6 +1349,13 @@ class Checkpoints:
                     return self._skip("time")
                 entry, data = self._entry(rel, cache.get(rel), t, folders)
                 if entry is None:
+                    # A listed name that is a folder (a submodule): what
+                    # is in it was not seen.
+                    if hidden is not None and os.path.isdir(
+                            os.path.join(self.root, rel)) \
+                            and not os.path.islink(
+                                os.path.join(self.root, rel)):
+                        hidden.append(rel)
                     continue
                 if data is not None:
                     new_bytes += self.store.put_object(entry.d, data)
@@ -1251,7 +1370,9 @@ class Checkpoints:
         for gone in [p for p in cache if p not in entries]:
             del cache[gone]
         self.store.save_cache(cache)
-        return Snapshot(entries, t, listing.hidden)
+        if hidden is not None and len(hidden) > HIDDEN_MAX:
+            hidden = None
+        return Snapshot(entries, t, hidden)
 
     def _mine(self, rel: str) -> bool:
         """Whether ``rel`` is in SWE's own data folder."""
@@ -1421,9 +1542,11 @@ class Checkpoints:
 
     def after_turn(self, turn_id: str) -> dict | None:
         """Take the snapshot a turn ended with. Returns the
-        ``changes.updated`` data when the turn changed anything, else
-        None. A turn with no ``before`` state saves nothing: its changes
-        count as made outside a turn."""
+        ``changes.updated`` data, with no files when the turn left the
+        folder as it found it (the page then knows the keeper measured
+        nothing, rather than nothing measured). None when no snapshot was
+        taken: a turn with no ``before`` state saves nothing, and its
+        changes count as made outside a turn."""
         before, self._before = self._before, None
         if before is None or before[0] != turn_id:
             return None
@@ -1442,8 +1565,6 @@ class Checkpoints:
         self._last = (row["n"], got.entries)
         self._prune()
         changed = diff_paths(old, got.entries)
-        if not changed:
-            return None
         return self._changes(changed, old, got.entries, cause=TURN,
                              checkpoint_id=cid, since=start)
 
@@ -1465,7 +1586,7 @@ class Checkpoints:
                 item["from"] = a.token()
             if b is not None:
                 item["to"] = b.token()
-            if a is None and since is not None and made_after(
+            if a is None and since is not None and why_kept(
                     self.root, path, since.t, since.hidden, self.birth):
                 item["unsure"] = True
             if (a is not None and a.k == "b") or (b is not None and b.k == "b"):
@@ -1514,7 +1635,8 @@ class Checkpoints:
         if secret_name(path):
             item["no_diff"] = "secret"
             return
-        if text is not None and _redact_secrets(text) != text:
+        if text is not None and (_redact_secrets(text) != text
+                                 or secret_lines(text)):
             item["no_diff"] = "secret"
             return
         if text is not None:
@@ -1595,15 +1717,17 @@ class Checkpoints:
         kept = []
         for p in plan:
             if old.get(p) is None:
-                why = made_after(self.root, p, since, hidden, self.birth)
+                why = why_kept(self.root, p, since, hidden, self.birth)
                 if why:
                     kept.append((p, why))
         if kept:
             keep = {p for p, _why in kept}
             plan = [p for p in plan if p not in keep]
         if not plan:
-            raise Refused("Nothing to restore: the files already match that "
-                          "checkpoint." + _kept_note(kept), "nothing")
+            raise Refused(("Nothing to restore: every file it would change "
+                           "is one it keeps." if kept else
+                           "Nothing to restore: the files already match "
+                           "that checkpoint.") + _kept_note(kept), "nothing")
         # ``files`` counts every path the confirm named, kept ones too: the
         # page cannot always tell which of the agent's new files a restore
         # keeps, and says "Remove if new" for those.
@@ -1648,15 +1772,21 @@ class Checkpoints:
                               "checkpoint is missing.", "unreadable")
         return Prepared(target, got, ops, kept=kept)
 
-    def apply(self, prep: Prepared) -> Restored:
+    def apply(self, prep: Prepared,
+              on_pre: Callable[[str], None] | None = None) -> Restored:
         """Carry out a prepared restore. All or nothing: any failure
         rolls back what was done and raises :class:`Refused` with
-        "Nothing was restored: ...". Returns what to log."""
+        "Nothing was restored: ...". Returns what to log. ``on_pre`` is
+        called with the recovery checkpoint's id once it is saved and
+        before anything is written, so the keeper logs it first: Undo is
+        then offered whatever happens next."""
         pre_id = _new_id()
         prev = self._last_entries()
         row = self.store.save_state(prep.pre, PRE, checkpoint_id=pre_id,
                                     ts=self.wall(), prev_entries=prev)
         self._last = (row["n"], prep.pre.entries)
+        if on_pre is not None:
+            on_pre(pre_id)
         tag = secrets.token_hex(4)
         for i, op in enumerate(prep.ops):
             op.tmp = f"{TMP_PREFIX}{tag}-{i}"
@@ -1724,7 +1854,8 @@ class Checkpoints:
             snap = Snapshot(entries, time.time_ns())
             row = self.store.save_state(snap, RESTORED, checkpoint_id="",
                                         ts=self.wall(),
-                                        prev_entries=prep.pre.entries)
+                                        prev_entries=prep.pre.entries,
+                                        of=pre_id)
         except BaseException as exc:
             self.store._index = None  # reread: a failed save may be half in
             self._last = None
@@ -1736,22 +1867,18 @@ class Checkpoints:
                     pass
             # A path the rollback could not write keeps the journal: the
             # next restore, or the next keeper, tries it again.
+            tail = _rollback_note(left, stuck)
             if isinstance(exc, Refused):
-                if left:
-                    exc.message += f" Left as they were: {_named(left)}."
+                exc.message += tail
                 raise exc
             if isinstance(exc, Unsafe):
-                msg = (f"Nothing was restored: a folder on the way to "
-                       f"{exc} is now a symlink or a file.")
-                if left:
-                    msg += f" Left as they were: {_named(left)}."
-                raise Refused(msg, "changed") from exc
+                raise Refused(f"Nothing was restored: a folder on the way to "
+                              f"{exc} is now a symlink or a file." + tail,
+                              "changed") from exc
             if isinstance(exc, OSError):
                 why = exc.strerror or str(exc)
-                msg = f"Nothing was restored: {why}."
-                if left:
-                    msg += f" Left as they were: {_named(left)}."
-                raise Refused(msg, "failed") from exc
+                raise Refused(f"Nothing was restored: {why}." + tail,
+                              "failed") from exc
             raise
         self._last = (row["n"], entries)
         try:
@@ -1809,6 +1936,7 @@ class Checkpoints:
             pfd, name = _open_parent(self.root, rel)
             try:
                 os.unlink(name, dir_fd=pfd)
+                os.fsync(pfd)  # the removal survives a power loss
             except FileNotFoundError:
                 pass
             finally:
@@ -1905,7 +2033,13 @@ class Checkpoints:
         rows = self.store.rows()
         pre = next((r for r in rows if r.get("id") == journal.get("pre")),
                    None)
-        later = pre is None or any(r["n"] > pre["n"] for r in rows)
+        after = [] if pre is None else [r for r in rows if r["n"] > pre["n"]]
+        if after and after[0].get("kind") == RESTORED \
+                and after[0].get("of") == journal.get("pre"):
+            # The restore's own result is saved: it finished, and the
+            # keeper stopped before it removed the journal or said so.
+            return self._finished(journal, ops, pre, after[0])
+        later = pre is None or bool(after)
         if later:
             changed = []
             for op in ops:
@@ -1965,6 +2099,34 @@ class Checkpoints:
             msg += (f" {_count(len(left), 'file')} had changed since and "
                     f"were left as they are: {_named(left)}.")
         return msg
+
+    def _finished(self, journal: dict, ops: list[Op], pre: dict,
+                  result: dict) -> str:
+        """A restore whose result was saved before its keeper stopped:
+        its journal goes, and ``self.finished`` holds what the keeper
+        logs for it (its changes, and the Undo checkpoint)."""
+        self._clear(ops, [])
+        try:
+            os.unlink(self.store.journal_file)
+        except OSError:
+            pass
+        paths = sorted(op.path for op in ops)
+        try:
+            changes = self._changes(
+                paths, self.store.load_entries(pre["n"]),
+                self.store.load_entries(result["n"]), cause=RESTORE,
+                checkpoint_id=str(journal.get("target") or ""))
+        except Exception:  # the files are restored: say so, plainly
+            logger.exception("describing a finished restore's changes")
+            changes = {"files": [], "cause": RESTORE,
+                       "checkpoint_id": str(journal.get("target") or ""),
+                       "more": len(paths)}
+        self.finished = {"target": str(journal.get("target") or ""),
+                         "pre": str(journal.get("pre") or ""),
+                         "files": len(paths), "changes": changes}
+        return (f"A restore finished as the session's keeper stopped, "
+                f"before it could say so: {_count(len(paths), 'file')} "
+                "restored. Undo this restore is offered as usual.")
 
     def sweep(self) -> None:
         try:

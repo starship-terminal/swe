@@ -1271,6 +1271,17 @@ class Keeper:
                 logger.exception("recovering an unfinished restore")
                 note = ("A restore did not finish, and could not be undone. "
                         "Check the files the agent changed.")
+            done, cps.finished = cps.finished, None
+            if done is not None:
+                # It finished before its keeper stopped: what it would
+                # have logged, so the timeline shows it and offers Undo.
+                ch = done["changes"]
+                self._emit(ev.changes_updated(
+                    self.session_key, ch["files"], cause=ch["cause"],
+                    checkpoint_id=ch["checkpoint_id"], more=ch.get("more")))
+                self._emit(ev.checkpoint_restored(
+                    self.session_key, done["target"], files=done["files"],
+                    undo_id=done["pre"]))
             if note:
                 self._emit(ev.error(self.session_key, "restore_interrupted",
                                     note, fatal=False))
@@ -1328,8 +1339,15 @@ class Keeper:
             return
         if not self._receipt(conn, rpc, cid, "restore", "accepted"):
             return
+        def logged_pre(pre_id: str) -> None:
+            # Logged before any file changes, so Undo is offered after
+            # any recovery.
+            self._emit(ev.checkpoint_created(
+                self.session_key, pre_id, files=len(prep.pre.entries),
+                note="Saved before a restore", command_id=cid))
+
         try:
-            done = cps.apply(prep)
+            done = cps.apply(prep, on_pre=logged_pre)
         except checkpoints_mod.Refused as exc:
             self._result(cid, "restore", False, note=exc.message)
             return
@@ -1338,9 +1356,6 @@ class Keeper:
             self._result(cid, "restore", False,
                          note=f"Nothing was restored: {exc}.")
             return
-        self._emit(ev.checkpoint_created(
-            self.session_key, done.pre_id, files=len(prep.pre.entries),
-            note="Saved before a restore", command_id=cid))
         self._emit(ev.changes_updated(
             self.session_key, done.changes["files"],
             cause=done.changes["cause"],

@@ -287,13 +287,13 @@ describe("the final review's rules", () => {
     await click(button(panel(t) as HTMLElement, "Restore to before this turn"));
     const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
     expect(all(group, "li").map(text)).toEqual(["Put back a.txt", "Bring back old.md", "Remove src/new.py"]);
-    expect(text(q(group, "[data-kept]"))).toBe("Kept, since they may have been there before these turns: .env.");
+    expect(text(q(group, "[data-kept]"))).toBe("Kept, since the restore cannot be sure the agent made it: .env.");
     await wait(560);
     await click(restoreButton(t));
     // The count names every file the confirm named, the kept one too.
     expect(t.transport.posts("/restore")[0]).toMatchObject({ files: 4 });
     const commandId = t.transport.posts("/restore")[0]?.["command_id"] as string;
-    const note = "Restored 3 files. Kept .env: it existed before these turns.";
+    const note = "Restored 3 files. Kept .env: the checkpoint did not look there, so the restore cannot be sure the agent made it.";
     await settle(() =>
       void t.transport.last.send(
         frame("command.receipt", 100, { status: "accepted", op: "restore" }, { command_id: commandId }),
@@ -309,7 +309,7 @@ describe("the final review's rules", () => {
     expect(q(footerOf(t), "[data-footer=restore]")).toBeNull();
     await click(q(footerOf(t), "[data-footer=changes]"));
     const nothing = q(panel(t) as HTMLElement, "[data-restore=nothing]") as HTMLElement;
-    expect(text(nothing)).toContain("Nothing to restore: the agent did not surely make the file it added");
+    expect(text(nothing)).toContain("Nothing to restore: the restore cannot be sure the agent made the file it added");
     expect(all(panel(t) as HTMLElement, "button").filter((b) => text(b).startsWith("Restore"))).toEqual([]);
   });
 
@@ -430,6 +430,24 @@ describe("Greptile's fourth review", () => {
     await wait(5);
     expect(panel(t)).toBeNull();
     expect(document.activeElement).toBe(q(footerOf(t), "[data-footer=changes]"));
+  });
+});
+
+describe("Greptile's fifth review", () => {
+  it("says nothing under a turn the keeper measured as changing nothing, whatever its tools edited", async () => {
+    const t = await scenario({ files: [] });
+    const before = all(t.el, "[data-row=footer]").length;
+    await settle(() =>
+      void t.transport.last.send(
+        frame("turn.started", 100, {}, { turn_id: "t10" }),
+        frame("checkpoint.created", 101, { checkpoint_id: "cp-10", files: 3 }, { turn_id: "t10" }),
+        frame("tool.started", 102, { call_id: "e1", name: "Edit", summary: "Edit a.txt", input: { file_path: "a.txt" } }, { turn_id: "t10" }),
+        frame("tool.completed", 103, { call_id: "e1", name: "Edit", ok: true, file_edits: [{ path: "a.txt", diff: "@@ -1 +1 @@\n-a\n+b" }] }, { turn_id: "t10" }),
+        frame("turn.ended", 104, { status: "completed" }, { turn_id: "t10" }),
+        frame("changes.updated", 105, { files: [], cause: "turn", checkpoint_id: "cp-10" }, { turn_id: "t10" }),
+      ),
+    );
+    expect(all(t.el, "[data-row=footer]")).toHaveLength(before);
   });
 });
 

@@ -140,7 +140,8 @@ function ChangesPanel({
   const options = useMemo(() => {
     let turn = 0;
     const numbered = changeSets.map((c) => ({ set: c, n: c.cause === "restore" ? 0 : ++turn }));
-    return numbered.reverse();
+    // A turn the keeper measured as changing nothing has nothing to show.
+    return numbered.filter(({ set: c }) => c.files.length + (c.more ?? 0) > 0).reverse();
   }, [changeSets]);
 
   const body =

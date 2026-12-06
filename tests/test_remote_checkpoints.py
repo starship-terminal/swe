@@ -855,21 +855,31 @@ key, root, home, target, after = sys.argv[1:6]
 cp = Checkpoints(key, root, home=Path(home))
 prep = cp.prepare(target)
 print(len(prep.ops), flush=True)
-seen = [0]
-def hook(path):
-    if seen[0] >= int(after):
-        os._exit(1)
-    seen[0] += 1
-cp._before_apply = hook
+if after == "commit":  # die once the result is saved, before anything else
+    real = cp.store.save_state
+    def save(snap, kind, **kw):
+        row = real(snap, kind, **kw)
+        if kind == "restored":
+            os._exit(1)
+        return row
+    cp.store.save_state = save
+else:
+    seen = [0]
+    def hook(path):
+        if seen[0] >= int(after):
+            os._exit(1)
+        seen[0] += 1
+    cp._before_apply = hook
 cp.apply(prep)
 os._exit(3)
 """
 
 
 def crash_restore(case: unittest.TestCase, home: Path, root: Path,
-                  key: str, checkpoint_id: str, after: int) -> int:
+                  key: str, checkpoint_id: str, after: int | str) -> int:
     """Run a restore in a process that dies (``os._exit``) once
-    ``after`` ops are applied; the number of ops planned."""
+    ``after`` ops are applied (``"commit"``: once its result is saved);
+    the number of ops planned."""
     proc = subprocess.run(
         [sys.executable, "-c", CRASH, key, str(root), str(home),
          checkpoint_id, str(after)],
@@ -1042,7 +1052,7 @@ class TestCrashAndRollback(AllOrNothing):
         with self.assertRaises(Refused) as ctx:
             cp.apply(prep)
         self.assertEqual((self.root / "a.txt").read_bytes(), b"background\n")
-        self.assertIn("Left as they were: a.txt", ctx.exception.message)
+        self.assertIn("Left as someone else changed it during the restore: a.txt", ctx.exception.message)
 
 
 class TestScanReads(CpCase):
@@ -1186,15 +1196,42 @@ class TestReviewFixes(AllOrNothing):
         keeper_dir = discovery.keeper_dir_for(other, self.home)
         os.makedirs(keeper_dir, exist_ok=True)
         fd = discovery.take_lock(keeper_dir)
+        discovery.write_json(keeper_dir / "keeper.json", {"pid": os.getpid()})
+        # Its lock file untouched for long: only the live pid keeps it.
+        os.utime(keeper_dir / "keeper.lock", (1, 1))
+        import fcntl
         try:
-            removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
+            # The sweep never takes another keeper's lock: one starting
+            # at that moment must not find it taken.
+            with mock.patch.object(fcntl, "flock",
+                                   side_effect=AssertionError("locked")):
+                removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
         finally:
             os.close(fd)
         self.assertNotIn(cp_mod._slug(other), removed)
         self.assertTrue(other_cp.store.dir.exists())
-        # With its keeper gone, the same sweep may remove it.
+        # With its keeper gone (a dead pid, a lock untouched for long),
+        # the same sweep may remove it.
+        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                              capture_output=True, text=True, check=True)
+        discovery.write_json(keeper_dir / "keeper.json",
+                             {"pid": int(dead.stdout)})
+        os.utime(keeper_dir / "keeper.lock", (1, 1))
         removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
         self.assertIn(cp_mod._slug(other), removed)
+
+    def test_a_keeper_starting_before_its_keeper_json_is_spared(self):
+        from swe.remote.keeper import discovery
+        other = "claude:starting-session"
+        other_cp = Checkpoints(other, str(self.root), home=self.home)
+        self.put("a.txt", "a\n")
+        self.turn(other_cp, "t1", lambda: self.put("a.txt", "y\n"))
+        keeper_dir = discovery.keeper_dir_for(other, self.home)
+        os.makedirs(keeper_dir, exist_ok=True)
+        fd = discovery.take_lock(keeper_dir)  # no keeper.json yet
+        os.close(fd)
+        removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
+        self.assertNotIn(cp_mod._slug(other), removed)
 
     def test_the_diff_budget_stops_reading_once_spent(self):
         class Clock:
@@ -1316,7 +1353,7 @@ class TestFinalReview(AllOrNothing):
         done = self.restore(cp, cid)
         self.assertEqual((self.root / ".env").read_bytes(),
                          b"API_KEY=sk-test\n")
-        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_UNSEEN)])
         self.assertEqual((self.root / ".gitignore").read_bytes(), b".env\n")
 
     def test_renaming_a_skipped_folder_then_restore_keeps_the_files(self):
@@ -1329,8 +1366,11 @@ class TestFinalReview(AllOrNothing):
                           changes["files"]], [("build2/out.bin", True)])
         err = self.refused(cp, cid)
         self.assertEqual(err.code, "nothing")
-        self.assertIn("Kept build2/out.bin: it existed before these turns",
-                      err.message)
+        # build/ was skipped, so build2/out.bin was never seen; its dates
+        # (kept by the rename) are older than the checkpoint.
+        self.assertIn("Kept build2/out.bin: its dates say it may be older "
+                      "than the checkpoint", err.message)
+        self.assertNotIn("already match", err.message)
         self.assertEqual((self.root / "build2/out.bin").read_bytes(),
                          b"\x00artifact")
 
@@ -1361,7 +1401,7 @@ class TestFinalReview(AllOrNothing):
         done = self.restore(cp, cid)
         self.assertEqual((self.root / ".env").read_bytes(),
                          b"API_KEY=sk-test\n")
-        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_UNSEEN)])
 
     def test_a_checkpoint_with_no_hidden_list_keeps_new_files(self):
         # A state whose listing hid too much to record (or an older one)
@@ -1376,7 +1416,7 @@ class TestFinalReview(AllOrNothing):
             done = self.restore(cp, cid)
         self.assertTrue((self.root / "new.txt").exists())
         self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
-        self.assertEqual(done.kept, [("new.txt", cp_mod.KEPT_UNKNOWN)])
+        self.assertEqual(done.kept, [("new.txt", cp_mod.KEPT_UNSEEN)])
 
     def test_a_file_made_by_the_agent_is_removed(self):
         self.put("a.txt", "a\n")
@@ -1473,11 +1513,20 @@ class TestFinalReview(AllOrNothing):
         if sys.platform == "darwin":
             self.skipTest("APFS refuses file names that are not UTF-8")
         self.put("ok.txt", "ok\n")
+        self.put("d/fine.txt", "f\n")
+        os.close(os.open(os.fsencode(str(self.root)) + b"/d/bad\xff.txt",
+                         os.O_CREAT | os.O_WRONLY, 0o644))
+        listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
+                                     lambda: 0.0)
+        self.assertEqual(listing.paths, ["d/fine.txt", "ok.txt"])
+        # Its folder was not seen in full: a restore keeps what is there.
+        self.assertEqual(listing.hidden, ["d"])
+        # At the root, the walk cannot say what it left out.
         os.close(os.open(os.fsencode(str(self.root)) + b"/bad\xff.txt",
                          os.O_CREAT | os.O_WRONLY, 0o644))
         listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
                                      lambda: 0.0)
-        self.assertEqual(listing.paths, ["ok.txt"])
+        self.assertIsNone(listing.hidden)
 
     def test_skipped_folders_match_without_case_on_a_case_blind_volume(self):
         self.put("Node_Modules/x.js", "x\n")
@@ -1703,7 +1752,63 @@ class TestFourthReview(AllOrNothing):
         # The page named three files: two to put back, .env kept.
         self.assertEqual(self.refused(cp, cid, files=2).code, "stale")
         done = self.restore(cp, cid, files=3)
-        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_UNSEEN)])
+
+
+
+class TestFifthReview(AllOrNothing):
+    """Greptile's review of the fourth-review fixes (PR 2021)."""
+
+    def _synced(self):
+        """Patch os.fsync in the module to record each synced inode."""
+        inodes = []
+        real = os.fsync
+
+        def sync(fd):
+            inodes.append(os.fstat(fd).st_ino)
+            return real(fd)
+
+        return inodes, mock.patch.object(cp_mod.os, "fsync", side_effect=sync)
+
+    def test_a_turn_that_changed_nothing_says_so(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        _cid, changes = self.turn(cp, "t1", lambda: (
+            self.put("a.txt", "b\n"), self.put("a.txt", "a\n")))
+        self.assertEqual(changes["files"], [])
+        self.assertEqual(changes["cause"], cp_mod.TURN)
+
+    def test_a_folder_a_restore_makes_is_synced_in_its_parent(self):
+        self.put("sub/x.txt", "x\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: shutil.rmtree(self.root / "sub"))
+        inodes, patch = self._synced()
+        with patch:
+            self.restore(cp, cid)
+        self.assertEqual((self.root / "sub/x.txt").read_bytes(), b"x\n")
+        self.assertIn(os.stat(self.root).st_ino, inodes)
+
+    def test_a_rollback_removal_is_synced(self):
+        self.put("b/x.txt", "x\n")
+        self.put("c.txt", "c\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: (
+            os.unlink(self.root / "b/x.txt"), self.put("c.txt", "agent\n")))
+        prep = cp.prepare(cid)
+        inodes, patch = self._synced()
+        failed = []
+
+        def hook(path):
+            if path == "c.txt":
+                failed.append(len(inodes))
+                raise OSError(errno.EIO, "Input/output error")
+
+        cp._before_apply = hook
+        with patch:
+            with self.assertRaises(Refused):
+                cp.apply(prep)
+        self.assertFalse((self.root / "b/x.txt").exists())
+        self.assertIn(os.stat(self.root / "b").st_ino, inodes[failed[0]:])
 
 
 if __name__ == "__main__":

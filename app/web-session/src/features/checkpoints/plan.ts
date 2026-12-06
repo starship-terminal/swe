@@ -6,7 +6,7 @@
 // the keeper refuses when the list it would act on is not this one.
 import type { ChangeSet, CheckpointInfo, SessionState } from "../../core";
 
-/** `remove_if_new`: a file a later turn added that may have been there before the checkpoint; the keeper decides. */
+/** `remove_if_new`: a file a later turn added that the keeper was not sure that turn made; the keeper decides again. */
 export type RestoreAction = "put_back" | "remove" | "remove_if_new" | "bring_back";
 
 export interface PlanFile {
@@ -16,8 +16,9 @@ export interface PlanFile {
 
 export interface RestorePlan {
   checkpointId: string;
-  /** Files the checkpoint's own turn added that may have been there before it (hidden from the checkpoint, or with no
-   * birth time): the keeper keeps them. Named in the confirm and counted in the restore's `files`. */
+  /** Files the checkpoint's own turn added that the keeper cannot be sure it made (the checkpoint did not look where
+   * they are, or their dates say they may be older): the keeper keeps them. Named in the confirm and counted in the
+   * restore's `files`. */
   kept: string[];
   /** The `seq` of the newest checkpoint or change event the plan was drawn from: the restore's `at`. */
   at: number;
