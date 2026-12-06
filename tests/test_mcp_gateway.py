@@ -221,7 +221,7 @@ class GatewayCommandsInProcessTest(unittest.TestCase):
         gc._save_settings(enabled=True)
         code, out, _ = self.run_cmd("share", "api")
         self.assertEqual(code, 0)
-        self.assertIn("swe mcp sync swe --all --only=api --force", out)
+        self.assertIn("swe mcp sync swe --all --only=api --gateway-only", out)
 
     def test_sharing_without_a_daemon_points_at_warp_gate(self):
         code, out, _ = self.run_cmd("share", "api")
@@ -728,7 +728,7 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), {"schema": 1, "data": {
             "enabled": True, "port": 8478, "mode": "single",
-            "sync": "swe mcp sync swe --all --force"}})
+            "sync": "swe mcp sync swe --all --gateway-only"}})
         self.assertIn("installed /tmp/fake/com.starship-terminal.warp-gate.plist", err)
         self.assertEqual(self.hub_data()["gateway"],
                          {"mode": "single", "idle_minutes": 5, "enabled": True, "port": 8478})
@@ -736,7 +736,7 @@ class WarpGateCommandsTest(unittest.TestCase):
         code, out, _ = self.run_cmd("uninstall", "--json")
         self.assertEqual(json.loads(out)["data"],
                          {"enabled": False, "port": 8478, "mode": "single",
-                          "sync": "swe mcp sync swe --all --force"})
+                          "sync": "swe mcp sync swe --all --gateway-only"})
         # It was already off: nothing to bring in line.
         code, out, _ = self.run_cmd("uninstall", "--json")
         self.assertEqual(json.loads(out)["data"]["sync"], None)
@@ -835,6 +835,8 @@ class WarpGateCommandsTest(unittest.TestCase):
                          "swe mcp sync swe --all --only=x[*],y[?],z[[]1] --force")
         # A comma cannot be escaped in --only: the sync is not narrowed.
         self.assertEqual(sync_command(["a,b"]), "swe mcp sync swe --all --force")
+        self.assertEqual(sync_command(["a"], gateway_only=True),
+                         "swe mcp sync swe --all --only=a --gateway-only")
         self.assertEqual(sync_command([]), "swe mcp sync swe --all --force")
 
     def test_add_takes_one_catalogue_id_and_nothing_of_the_custom_form(self):
@@ -895,7 +897,7 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(json.loads(out)["data"], {
             "action": "share", "changed": ["api"],
-            "sync": "swe mcp sync swe --all --only=api --force"})
+            "sync": "swe mcp sync swe --all --only=api --gateway-only"})
         self.assertIs(self.hub_data()["mcpServers"]["api"]["shared"], True)
         code, out, _ = self.run_cmd("share", "api", "--json")
         self.assertEqual(json.loads(out)["data"],
@@ -1115,7 +1117,7 @@ class GatewayEndToEndTest(unittest.TestCase):
     def test_install_and_uninstall(self):
         data = self.check_fixture("swe-mcp-gateway-install.json", "install")
         self.assertEqual(data, {"enabled": True, "port": self.PORT, "mode": "single",
-                                "sync": "swe mcp sync swe --all --force"})
+                                "sync": "swe mcp sync swe --all --gateway-only"})
         result = self.run_mcp("gateway", "uninstall", "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["data"],
@@ -1163,7 +1165,7 @@ class GatewayEndToEndTest(unittest.TestCase):
         self.assertEqual((data["changed"], data["restarted"], data["tools"]), (True, True, 3))
         data = self.check_fixture("swe-mcp-gateway-share.json", "unshare", "pd__notion")
         self.assertEqual(data, {"action": "unshare", "changed": ["pd__notion"],
-                                "sync": "swe mcp sync swe --all --only=pd__notion --force"})
+                                "sync": "swe mcp sync swe --all --only=pd__notion --gateway-only"})
 
     def test_help_names_every_command(self):
         result = self.run_mcp("gateway", "help")
