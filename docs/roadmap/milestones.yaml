@@ -211,14 +211,18 @@
 
 - id: G17
   title: Mac embed behind a flag
-  status: todo
+  status: done
   depends_on: [G2, G13, G15]
   owns:
     - "app/shared/**"
     - "app/mac/Sources/SWEApp/Pages/SessionWebPage.swift"
     - "app/mac/Package.swift"
   questions: []
-  verify: ["swift test --filter SessionWeb", "screens: Mac"]
+  verify:
+    - "cd app/shared/SessionWebShell && swift test"
+    - "cd app/mac && swift test --filter SessionWebPageTests"
+    - "python3 -m unittest tests.test_remote_agent.TestLocalApi"
+    - "screens: Mac (docs/specs/G17-mac-embed.md, Verification)"
   tier: implement-hard
   est_runtime: 90m
 

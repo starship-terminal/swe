@@ -1740,7 +1740,7 @@ and with the hub down.
 
 | | |
 |---|---|
-| Address | `http://127.0.0.1:8476`, or the port in `remote.local_port` (`swe config set remote.local_port <n>`; `0` picks a free one). The address bound is written to `local.json` |
+| Address | `http://127.0.0.1:8476`, or the port in `remote.local_port` (`swe config set remote.local_port <n>`; `0` picks a free one). The address bound is written to `local.json` (`url`, `port`, `pid`) and taken out again when the API stops; the token stays. A client sends the token only while that `pid` is alive and serving the port (the Mac app checks, [G17](specs/G17-mac-embed.md)) |
 | Who may call | `Authorization: Bearer <token>`, the token in `~/.swe/data/remote/local.json` (mode 0600, made on first use). Being able to read that file is the proof. A paired device's credential is not accepted here, and the token is accepted nowhere else |
 | Routes | `/v1/sessions` and everything under it, `/v1/launches/*`, `/v1/events`, `/v1/status`, `/v1/machines`, `/v1/folders`, `/v1/inbox`, and the static files. Anything else under `/v1` answers 404 |
 | Host | a request whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` (with or without the port) answers 403 `bad_origin` |

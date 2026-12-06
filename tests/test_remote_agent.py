@@ -5036,6 +5036,70 @@ class TestLocalApi(SatelliteCase):
             (f"http://127.0.0.1:{self.port}", self.port, os.getpid(),
              self.token))
 
+    def test_closing_forgets_the_address_and_keeps_the_token(self):
+        # A record left behind would send the token to whatever binds
+        # the port next (the Mac app reads url from this file).
+        self.agent.api.close()
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertEqual(conf, {"token": self.token})
+        mine = agent_mod.local_file_for(self.sat_home)
+        self.assertEqual(stat.S_IMODE(mine.stat().st_mode), 0o600)
+        # Bound again: the same token, a fresh address.
+        port = self.agent.api.start(0)
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertEqual((conf["token"], conf["port"], conf["pid"]),
+                         (self.token, port, os.getpid()))
+
+    def test_the_address_is_gone_before_the_socket_closes(self):
+        seen = []
+        server = self.agent.api.server
+        real = server.server_close
+
+        def close_socket():
+            seen.append(agent_mod.load_local(self.sat_home))
+            real()
+
+        server.server_close = close_socket
+        self.agent.api.close()
+        self.assertEqual(seen, [{"token": self.token}])
+
+    def test_a_record_written_while_closing_is_kept(self):
+        # Another swe (remote.local_port 0) writes its record between this
+        # one's ownership check and its save: the lock makes it wait, and
+        # the newer record survives.
+        path = agent_mod.local_file_for(self.sat_home)
+        other = {"token": self.token, "url": "http://127.0.0.1:2",
+                 "port": 2, "pid": os.getpid() + 100000}
+        checked = threading.Event()
+        real_load = agent_mod.load_local
+
+        def slow_load(home=None):
+            conf = real_load(home)
+            if threading.current_thread() is threading.main_thread():
+                checked.set()
+                time.sleep(0.3)
+            return conf
+
+        def replacement():
+            checked.wait(WAIT)
+            with agent_mod.locked_beside(path):
+                agent_mod._save_local(self.sat_home, dict(other))
+
+        writer = threading.Thread(target=replacement)
+        writer.start()
+        with patch.object(agent_mod, "load_local", slow_load):
+            self.agent.api.close()
+        writer.join(WAIT)
+        self.assertEqual(agent_mod.load_local(self.sat_home), other)
+
+    def test_closing_leaves_another_processs_record_alone(self):
+        path = agent_mod.local_file_for(self.sat_home)
+        other = {"token": self.token, "url": "http://127.0.0.1:1",
+                 "port": 1, "pid": os.getpid() + 100000}
+        path.write_text(json.dumps(other))
+        self.agent.api.close()
+        self.assertEqual(agent_mod.load_local(self.sat_home), other)
+
     def test_the_token_is_in_no_log_line_and_no_response(self):
         self.seen = []
         records: list[str] = []

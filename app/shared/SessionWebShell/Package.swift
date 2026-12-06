@@ -5,8 +5,10 @@ import PackageDescription
 // (plan milestones G2, G17, G18): a `swe-hub://` scheme handler that
 // forwards the page's requests to one pinned hub and adds the device's
 // credential, the web view settings the session view needs, an offline
-// cache hook and the decode side of the `sweNative` bridge. No app wires
-// it in yet; `Proof/` is the throwaway iPhone harness that tested it.
+// cache hook, the decode side of the `sweNative` bridge, and the load
+// states a host draws (`SessionWebModel`). The Mac app links it (G17,
+// docs/specs/G17-mac-embed.md); the iPhone app is G18. `Proof/` is the
+// throwaway iPhone harness that tested the shell in G2.
 let package = Package(
     name: "SessionWebShell",
     // The deployment targets of the two apps that will link it:
