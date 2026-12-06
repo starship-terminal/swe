@@ -28,7 +28,8 @@
           "notes"
         ],
         "gateway_header": null,
-        "disabled": []
+        "disabled": [],
+        "local_only": false
       },
       {
         "name": "claude-desktop",
@@ -44,7 +45,8 @@
         "gateway_services": [],
         "gateway_removed": [],
         "gateway_header": null,
-        "disabled": []
+        "disabled": [],
+        "local_only": true
       },
       {
         "name": "cursor",
@@ -61,7 +63,8 @@
         "gateway_services": [],
         "gateway_removed": [],
         "gateway_header": null,
-        "disabled": []
+        "disabled": [],
+        "local_only": false
       },
       {
         "name": "codex",
@@ -81,7 +84,8 @@
         ],
         "gateway_removed": [],
         "gateway_header": null,
-        "disabled": []
+        "disabled": [],
+        "local_only": false
       }
     ],
     "adopted": []

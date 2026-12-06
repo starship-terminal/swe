@@ -38,6 +38,8 @@
    * Theme.swift yet. */
   --glass: rgba(254,254,254,.86); --glass-solid: #fefefe; --glass-border: rgba(6,6,6,.12);
   --glass-blur: 20px; --bar-radius: 24px; --glass-radius: 18px;
+  /* The dimming behind a phone's bottom sheet (the session settings). Not in Theme.swift yet. */
+  --scrim: rgba(0,0,0,.32);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -56,6 +58,7 @@
     --heat-0: #121212; --heat-1: #065f46; --heat-2: #059669; --heat-3: #10b981; --heat-4: #34d399;
     --logo-filter: invert(1);
     --glass: rgba(37,37,37,.84); --glass-solid: #252525; --glass-border: rgba(255,255,255,.14);
+    --scrim: rgba(0,0,0,.56);
   }
 }
 :root[data-theme="dark"] {
@@ -74,4 +77,5 @@
   --heat-0: #121212; --heat-1: #065f46; --heat-2: #059669; --heat-3: #10b981; --heat-4: #34d399;
   --logo-filter: invert(1);
   --glass: rgba(37,37,37,.84); --glass-solid: #252525; --glass-border: rgba(255,255,255,.14);
+  --scrim: rgba(0,0,0,.56);
 }

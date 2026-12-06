@@ -537,15 +537,19 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
         /// Servers left out because a key they need has no value, with
         /// the key names (`swe mcp gateway disconnect` and `swe setup`).
         public let missing: [String: [String]]
+        /// The harness's config takes local servers only (Claude Desktop),
+        /// so it can hold no URL entry. False in a report from an older swe.
+        public let localOnly: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved, missing
+            case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved, missing,
+                 localOnly
         }
 
         public init(name: String, added: [String] = [], updated: [String] = [],
                     skipped: [String] = [], pruned: [String] = [], gatewayEntry: String? = nil,
                     gatewayServices: [String] = [], gatewayRemoved: [String] = [],
-                    missing: [String: [String]] = [:]) {
+                    missing: [String: [String]] = [:], localOnly: Bool = false) {
             self.name = name
             self.added = added
             self.updated = updated
@@ -555,6 +559,7 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
             self.gatewayServices = gatewayServices
             self.gatewayRemoved = gatewayRemoved
             self.missing = missing
+            self.localOnly = localOnly
         }
 
         /// The three gateway fields came with the single-entry sync; a
@@ -569,15 +574,91 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
                       gatewayEntry: try c.decodeIfPresent(String.self, forKey: .gatewayEntry),
                       gatewayServices: try c.decodeIfPresent([String].self, forKey: .gatewayServices) ?? [],
                       gatewayRemoved: try c.decodeIfPresent([String].self, forKey: .gatewayRemoved) ?? [],
-                      missing: try c.decodeIfPresent([String: [String]].self, forKey: .missing) ?? [:])
+                      missing: try c.decodeIfPresent([String: [String]].self, forKey: .missing) ?? [:],
+                      localOnly: try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false)
         }
     }
 
-    public init(source: String?, dryRun: Bool, selected: [String], targets: [Target]) {
+    /// What the full sync would change on top of a `--gateway-only` dry
+    /// run: one row per harness with anything left, or no rows and the
+    /// full sync's last line when it would stop.
+    public struct CatchUp: Decodable, Sendable, Equatable {
+        public let targets: [Row]
+        public let error: String?
+
+        public struct Row: Decodable, Sendable, Equatable {
+            public let name: String
+            public let added: [String]
+            public let updated: [String]
+            /// Entries the full sync takes out (`gateway_removed` and `pruned`).
+            public let removed: [String]
+
+            private enum CodingKeys: String, CodingKey { case name, added, updated, removed }
+
+            public init(name: String, added: [String] = [], updated: [String] = [], removed: [String] = []) {
+                self.name = name
+                self.added = added
+                self.updated = updated
+                self.removed = removed
+            }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(name: try c.decode(String.self, forKey: .name),
+                          added: try c.decodeIfPresent([String].self, forKey: .added) ?? [],
+                          updated: try c.decodeIfPresent([String].self, forKey: .updated) ?? [],
+                          removed: try c.decodeIfPresent([String].self, forKey: .removed) ?? [])
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey { case targets, error }
+
+        public init(targets: [Row] = [], error: String? = nil) {
+            self.targets = targets
+            self.error = error
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(targets: try c.decodeIfPresent([Row].self, forKey: .targets) ?? [],
+                      error: try c.decodeIfPresent(String.self, forKey: .error))
+        }
+    }
+
+    /// The run changed only the gateway's own entries (`--gateway-only`).
+    public let gatewayOnly: Bool
+    /// The shared servers the `warp-gate` entry reaches after a
+    /// `--gateway-only` run, whatever each harness holds; [] otherwise.
+    public let gatewayServices: [String]
+    /// A `--gateway-only --dry-run`'s catch-up; nil otherwise.
+    public let catchUp: CatchUp?
+
+    private enum CodingKeys: String, CodingKey {
+        case source, dryRun, selected, targets, gatewayOnly, gatewayServices, catchUp
+    }
+
+    public init(source: String?, dryRun: Bool, selected: [String], targets: [Target],
+                gatewayOnly: Bool = false, gatewayServices: [String] = [], catchUp: CatchUp? = nil) {
         self.source = source
         self.dryRun = dryRun
         self.selected = selected
         self.targets = targets
+        self.gatewayOnly = gatewayOnly
+        self.gatewayServices = gatewayServices
+        self.catchUp = catchUp
+    }
+
+    /// The three `--gateway-only` fields came with it; an older report
+    /// reads as a full run with no catch-up.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(source: try c.decodeIfPresent(String.self, forKey: .source),
+                  dryRun: try c.decode(Bool.self, forKey: .dryRun),
+                  selected: try c.decode([String].self, forKey: .selected),
+                  targets: try c.decode([Target].self, forKey: .targets),
+                  gatewayOnly: try c.decodeIfPresent(Bool.self, forKey: .gatewayOnly) ?? false,
+                  gatewayServices: try c.decodeIfPresent([String].self, forKey: .gatewayServices) ?? [],
+                  catchUp: try c.decodeIfPresent(CatchUp.self, forKey: .catchUp))
     }
 
     /// One sentence for the page: "Added to cursor and cline. Updated codex."

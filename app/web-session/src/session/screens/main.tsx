@@ -10,8 +10,9 @@ import { createSessionStore, describeSends, MAYBE_SENT, type Frame, type OutboxE
 import { MemoryStorage } from "../../core/outbox-storage";
 import type { OutboxView } from "../../core/outbox";
 import type { Environment, Timers } from "../../core/supervisor";
-import type { StreamHandlers, Transport } from "../../core/transport";
+import type { JsonRequest, JsonResponse, StreamHandlers, Transport } from "../../core/transport";
 import { composerScene, seedDraft } from "../../composer/scenes";
+import { settingsScene } from "../../composer/settings/scenes";
 import { SessionView } from "../SessionView";
 
 const KEY = "claude:session-1";
@@ -34,8 +35,15 @@ class Script implements Transport {
     this.handlers = handlers;
     return { close() {} };
   }
-  async json() {
-    return { status: 404, body: undefined };
+  // Answers a scene gave for a route (a path that holds `match`); every other request is a 404. The newest answer wins.
+  private routes: { match: string; method: "GET" | "POST"; handler: (path: string, request?: unknown) => Promise<JsonResponse> | JsonResponse }[] = [];
+  on(match: string, handler: (path: string, request?: unknown) => Promise<JsonResponse> | JsonResponse, method: "GET" | "POST" = "GET"): void {
+    this.routes.unshift({ match, method, handler });
+  }
+  async json(path?: string, request?: JsonRequest): Promise<JsonResponse> {
+    const method = request?.method ?? "GET";
+    const route = this.routes.find((entry) => (path ?? "").includes(entry.match) && entry.method === method);
+    return route === undefined ? { status: 404, body: undefined } : route.handler(path ?? "", request);
   }
   frames(...frames: Frame[]): void {
     this.handlers?.onOpen();
@@ -132,6 +140,8 @@ async function run(): Promise<void> {
   await sleep(30);
   // G13: the composer's own scenes (src/composer/scenes.ts) script the whole state themselves.
   if (await composerScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
+  // G35: the settings chip and sheet's scenes.
+  if (await settingsScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
   switch (scene) {
     case "loading":
       break;
