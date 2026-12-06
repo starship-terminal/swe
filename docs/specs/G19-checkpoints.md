@@ -49,7 +49,7 @@ check and `SKIP_DIRS` compare names case-folded, so `.GIT` and `Node_Modules` ar
 
 A file the last state had stays in the next one while it is on disk, even when the listing no longer shows it
 (a turn that adds it to `.gitignore`): ignoring a file is no change to it, and a restore never tries to bring back
-a file that is still there.
+a file that is still there. These files count toward `MAX_FILES` with the listed ones.
 
 **What it did not look at.** A state also records the areas it left out, up to `HIDDEN_MAX` (10,000): in git, the
 ignored files and folders (`git ls-files -z --others --ignored --exclude-standard --directory`); elsewhere, the
@@ -200,7 +200,9 @@ says "Nothing was restored: <why>". A path that changed under the restore itself
 path the rollback cannot write (a full disk) keeps the journal: the next restore refuses until the rollback has
 been tried again and succeeded, and the next keeper start tries it too. Every small file the store writes is
 written in full (a short write is continued, never taken for the whole), renamed into place, and its folder
-synced, so the journal's name survives a power loss before any working file changes.
+synced, so the journal's name survives a power loss before any working file changes. A journal that cannot be
+synced restores nothing; for the store's other files the folder sync is best effort, since the file is already in
+place and its row already counts.
 
 **Crash half way.** A keeper that dies with a journal on disk leaves the rollback to the next keeper of the
 session, before it starts the agent; a journal kept by a rollback that could not write is tried again the same

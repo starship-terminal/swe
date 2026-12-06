@@ -1584,5 +1584,66 @@ class TestSecondReview(AllOrNothing):
                             for kind, p in order[:first_put]))
 
 
+
+class TestThirdReview(AllOrNothing):
+    """Greptile's review of the second-review fixes (PR 2021)."""
+
+    def test_a_folder_sync_failing_after_the_result_is_saved_keeps_it(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "b\n"))
+        prep = cp.prepare(cid)
+        wrote = []
+        real_put = cp._put
+
+        def put(op):
+            wrote.append(op.path)
+            real_put(op)
+
+        def sync(path):
+            if wrote:  # after the files changed: the result's save
+                raise OSError(errno.EIO, "Input/output error")
+
+        with mock.patch.object(cp, "_put", side_effect=put), \
+                mock.patch.object(cp_mod, "_fsync_dir", side_effect=sync):
+            done = cp.apply(prep)
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
+        cp.store._index = None
+        self.assertEqual(cp.store.rows()[-1]["kind"], cp_mod.RESTORED)
+        # The history matches the files: the undo is not refused.
+        self.restore(cp, done.pre_id)
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"b\n")
+
+    def test_a_journal_that_cannot_be_made_durable_restores_nothing(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "b\n"))
+        prep = cp.prepare(cid)
+        with mock.patch.object(cp_mod, "_fsync_dir", side_effect=OSError(
+                errno.EIO, "Input/output error")):
+            with self.assertRaises(Refused) as caught:
+                cp.apply(prep)
+        self.assertIn("Nothing was restored", caught.exception.message)
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"b\n")
+        self.assertFalse(cp.store.journal_file.exists())
+
+    def test_tracked_files_count_toward_the_file_cap(self):
+        git(self.root, "init", "-q")
+        for i in range(4):
+            self.put(f"old{i}.txt", "o\n")
+        cp = self.points(max_files=6)
+        self.assertNotIsInstance(cp.scan(budget=False), cp_mod.Skipped)
+
+        def ignore_and_add():
+            self.put(".gitignore", "old*.txt\n")
+            for i in range(4):
+                self.put(f"new{i}.txt", "n\n")
+
+        cid, _ = self.turn(cp, "t1", ignore_and_add)
+        got = cp.scan(budget=False)
+        self.assertIsInstance(got, cp_mod.Skipped)
+        self.assertEqual(got.reason, "files")
+
+
 if __name__ == "__main__":
     unittest.main()

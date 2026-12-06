@@ -723,7 +723,12 @@ class Store:
     # -- small atomic files ----------------------------------------
 
     @staticmethod
-    def _write(path: Path, data: bytes) -> None:
+    def _write(path: Path, data: bytes, *, sync_dir: bool = False) -> None:
+        """Write ``path`` whole and rename it into place, then sync its
+        folder. Only a ``sync_dir`` write (the restore journal, which
+        must be durable before any working file changes) raises when the
+        folder sync fails: for the rest the new file is already in place,
+        and a raise after the rename would tell the caller it was not."""
         tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -742,7 +747,11 @@ class Store:
         # The rename itself is durable only once its folder is synced: a
         # journal whose entry a power loss dropped would leave a half
         # restore that no keeper knows to roll back.
-        _fsync_dir(path.parent)
+        try:
+            _fsync_dir(path.parent)
+        except OSError:
+            if sync_dir:
+                raise
 
     def index(self) -> dict:
         if self._index is None:
@@ -1202,6 +1211,8 @@ class Checkpoints:
             kept = [p for p in last if p not in listed and path_ok(p)]
             if kept:
                 paths = sorted(listed.union(kept))
+                if len(paths) > self.max_files:
+                    return self._skip("files")
         self.store.ensure()
         cache = self._cache_map()
         t = time.time_ns()
@@ -1632,9 +1643,20 @@ class Checkpoints:
                             "to": op.to.pack() if op.to else None,
                             "tmp": op.tmp} for op in prep.ops],
                    "dirs": []}
-        self.store._write(self.store.journal_file,
-                          json.dumps(journal).encode("utf-8",
-                                                     "surrogatepass"))
+        try:
+            self.store._write(self.store.journal_file,
+                              json.dumps(journal).encode("utf-8",
+                                                         "surrogatepass"),
+                              sync_dir=True)
+        except OSError as exc:
+            # No working file has changed yet: no journal, no restore.
+            try:
+                os.unlink(self.store.journal_file)
+            except OSError:
+                pass
+            raise Refused("Nothing was restored: the restore's record "
+                          f"could not be saved ({exc.strerror or exc}).",
+                          "failed") from None
         done: list[Op] = []
         made: list[str] = []
         try:
@@ -1645,7 +1667,7 @@ class Checkpoints:
             if made:
                 journal["dirs"] = made
                 self.store._write(self.store.journal_file, json.dumps(
-                    journal).encode("utf-8", "surrogatepass"))
+                    journal).encode("utf-8", "surrogatepass"), sync_dir=True)
             # Removals first, then the renames.
             order = [op for op in prep.ops if op.to is None] + \
                 [op for op in prep.ops if op.to is not None]
