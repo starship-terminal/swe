@@ -175,13 +175,32 @@ class TestKills(CpCase):
         self.assertEqual(walk(self.root), restored)
         self.assertNotIn("worked on since", note or "")
         self.assertIn("A restore finished", note)
-        self.assertFalse(fresh.store.journal_file.exists())
+        # The journal stays until the keeper has logged the events.
+        self.assertTrue(fresh.store.journal_file.exists())
         # What the keeper logs for it, Undo included.
         self.assertEqual((fresh.finished["target"], fresh.finished["pre"],
                           fresh.finished["files"]), (cid, done.pre_id, 2))
         self.assertEqual(sorted(f["path"] for f in
                                 fresh.finished["changes"]["files"]),
                          ["a.txt", "b.txt"])
+        fresh.close_restore()
+        self.assertFalse(fresh.store.journal_file.exists())
+        self.assertIsNone(fresh.recover())
+
+    def test_a_keeper_s_apply_keeps_the_journal_until_it_is_closed(self):
+        cp, cid = self.setup_turn()
+        cp.apply(cp.prepare(cid), close=False)
+        self.assertTrue(cp.store.journal_file.exists())
+        self.assertEqual(leftovers(self.root), [])
+        fresh = Checkpoints(KEY, str(self.root), home=self.home)
+        self.assertIn("A restore finished", fresh.recover())
+        # A store-level prepare (no keeper to log) closes it itself,
+        # and is not refused as stuck.
+        again = Checkpoints(KEY, str(self.root), home=self.home)
+        with self.assertRaises(Refused) as ctx:
+            again.prepare(cid)
+        self.assertEqual(ctx.exception.code, "nothing")
+        self.assertFalse(again.store.journal_file.exists())
 
     def test_a_process_killed_after_the_commit(self):
         cp, cid = self.setup_turn()
@@ -297,6 +316,26 @@ class TestRemovals(CpCase):
         self.assertEqual(cp_mod._unseen_area(b"a/.git/x"), "a/.git")
         self.assertEqual(cp_mod._unseen_area(b"d/bad\xff.txt"), "d")
         self.assertIsNone(cp_mod._unseen_area(b"bad\xff.txt"))
+
+    def test_a_file_the_checkpoint_could_not_read_is_kept(self):
+        self.put("locked.txt", "the person's\n")
+        os.chmod(self.root / "locked.txt", 0o000)
+        self.addCleanup(lambda: os.path.exists(self.root / "locked.txt")
+                        and os.chmod(self.root / "locked.txt", 0o644))
+        self.put("a.txt", "a\n")
+        cp = self.points()
+
+        def edit():
+            os.unlink(self.root / "locked.txt")
+            self.put("locked.txt", "a readable copy\n")
+            self.put("a.txt", "b\n")
+        cid, changes = self.turn(cp, "t1", edit)
+        self.assertIn(("locked.txt", "add", True),
+                      [(f["path"], f["kind"], f.get("unsure"))
+                       for f in changes["files"]])
+        done = self.restore(cp, cid)
+        self.assertEqual(done.kept, [("locked.txt", cp_mod.KEPT_UNSEEN)])
+        self.assertTrue((self.root / "locked.txt").exists())
 
     def test_no_birth_time_keeps_and_says_so(self):
         self.put("keep.txt", "k\n")

@@ -593,6 +593,32 @@ class TestKeeperRecovery(CpKeeperCase):
         self.assertTrue(feed.result("u1")["data"]["ok"])
         self.assertEqual(walk(self.work), after_turn)
 
+    def test_a_keeper_that_logged_its_restore_and_died_is_not_logged_twice(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        saved = {}
+        real_close = self.points.close_restore
+
+        def close():
+            saved["j"] = self.points.store.journal_file.read_bytes()
+            real_close()
+        with mock.patch.object(self.points, "close_restore", side_effect=close):
+            self.assertEqual(self.restore(feed, cid, command_id="r1")["status"],
+                             "accepted")
+            self.assertTrue(feed.result("r1")["data"]["ok"])
+        kill(keeper)
+        # It died right after logging, before the journal went.
+        self.points.store.journal_file.write_bytes(saved["j"])
+
+        second = self.cp_keeper()
+        feed = self.connect(second)
+        feed.live()
+        self.assertEqual(len(feed.events("checkpoint.restored")), 1)
+        self.assertFalse(self.points.store.journal_file.exists())
+
     def test_the_undo_checkpoint_is_logged_before_any_file_changes(self):
         keeper = self.cp_keeper({"turns": [self.agent_turn()]})
         feed = self.connect(keeper)

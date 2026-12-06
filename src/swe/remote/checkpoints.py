@@ -1349,12 +1349,11 @@ class Checkpoints:
                     return self._skip("time")
                 entry, data = self._entry(rel, cache.get(rel), t, folders)
                 if entry is None:
-                    # A listed name that is a folder (a submodule): what
-                    # is in it was not seen.
-                    if hidden is not None and os.path.isdir(
-                            os.path.join(self.root, rel)) \
-                            and not os.path.islink(
-                                os.path.join(self.root, rel)):
+                    # Listed, still there, yet no entry: a folder (a
+                    # submodule), a file it could not read, anything
+                    # else. Not seen, so never recorded as absent.
+                    if hidden is not None and os.path.lexists(
+                            os.path.join(self.root, rel)):
                         hidden.append(rel)
                     continue
                 if data is not None:
@@ -1672,6 +1671,10 @@ class Checkpoints:
         the folder."""
         if self.store.journal_file.exists():
             note = self.recover()
+            if self.finished is not None:
+                # Finished already; a keeper logs its events before it
+                # prepares, so here nothing is left to say.
+                self.close_restore()
             if self.store.journal_file.exists():
                 raise Refused("Nothing was restored: " + (
                     note or "an earlier restore could not be undone yet."),
@@ -1773,13 +1776,16 @@ class Checkpoints:
         return Prepared(target, got, ops, kept=kept)
 
     def apply(self, prep: Prepared,
-              on_pre: Callable[[str], None] | None = None) -> Restored:
+              on_pre: Callable[[str], None] | None = None, *,
+              close: bool = True) -> Restored:
         """Carry out a prepared restore. All or nothing: any failure
         rolls back what was done and raises :class:`Refused` with
         "Nothing was restored: ...". Returns what to log. ``on_pre`` is
         called with the recovery checkpoint's id once it is saved and
         before anything is written, so the keeper logs it first: Undo is
-        then offered whatever happens next."""
+        then offered whatever happens next. ``close=False`` keeps the
+        journal after success until :meth:`close_restore`, for a caller
+        that logs the restore first (the keeper)."""
         pre_id = _new_id()
         prev = self._last_entries()
         row = self.store.save_state(prep.pre, PRE, checkpoint_id=pre_id,
@@ -1881,10 +1887,13 @@ class Checkpoints:
                               "failed") from exc
             raise
         self._last = (row["n"], entries)
-        try:
-            os.unlink(self.store.journal_file)
-        except OSError:
-            pass
+        # Without ``close``, the journal stays until the keeper has logged
+        # the restore's events (close_restore): a keeper that dies before
+        # then leaves it to the next one, which finds the result saved
+        # and logs them.
+        self._clear(prep.ops, [])
+        if close:
+            self.close_restore()
         self._prune()
         paths = sorted(op.path for op in prep.ops)
         try:
@@ -2103,13 +2112,10 @@ class Checkpoints:
     def _finished(self, journal: dict, ops: list[Op], pre: dict,
                   result: dict) -> str:
         """A restore whose result was saved before its keeper stopped:
-        its journal goes, and ``self.finished`` holds what the keeper
-        logs for it (its changes, and the Undo checkpoint)."""
+        ``self.finished`` holds what the keeper logs for it (its changes,
+        and the Undo checkpoint); the journal stays until it has
+        (close_restore)."""
         self._clear(ops, [])
-        try:
-            os.unlink(self.store.journal_file)
-        except OSError:
-            pass
         paths = sorted(op.path for op in ops)
         try:
             changes = self._changes(
@@ -2127,6 +2133,14 @@ class Checkpoints:
         return (f"A restore finished as the session's keeper stopped, "
                 f"before it could say so: {_count(len(paths), 'file')} "
                 "restored. Undo this restore is offered as usual.")
+
+    def close_restore(self) -> None:
+        """A finished restore's events are logged: its journal goes."""
+        self.finished = None
+        try:
+            os.unlink(self.store.journal_file)
+        except OSError:
+            pass
 
     def sweep(self) -> None:
         try:

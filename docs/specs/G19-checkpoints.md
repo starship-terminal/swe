@@ -56,8 +56,8 @@ the home folder.
 **What it did not look at.** A state also records the areas it did not list in full, up to `HIDDEN_MAX` (10,000;
 past that, or when the root itself was not listed in full, it records that it cannot say, and counts as having
 seen nothing): in git, the ignored files and folders (`git ls-files -z --others --ignored --exclude-standard
---directory`), nested repositories and anything git names with a `.git` part, submodules (a listed name that is a
-folder), and the folder of any name that is not UTF-8; elsewhere, the folders the walk skipped or could not read,
+--directory`), nested repositories and anything git names with a `.git` part, any listed name that is still there
+but gave no entry (a submodule's folder, a file it could not read), and the folder of any name that is not UTF-8; elsewhere, the folders the walk skipped or could not read,
 and the folder of any name that is not UTF-8.
 
 **The removal rule.** This is why no restore deletes a file that existed before its checkpoint: a restore removes
@@ -205,8 +205,8 @@ start while it runs.
    and the content's hash when it is a file) and requires P's entry; then `renameat` (atomic per file) or
    `unlinkat`.
 9. **Commit**: look at every planned path once more and require C's entry; the `restored` state is P with those
-   paths' entries, as just looked at, put in (not a new snapshot of the whole folder); save it, delete the
-   journal. The keeper then logs the events.
+   paths' entries, as just looked at, put in (not a new snapshot of the whole folder); save it. The keeper then
+   logs the events and deletes the journal.
 
 **Failure half way.** Any error from staging to saving the `restored` state (a full disk, a permission, a file
 that changed in the moment between its check and its rename, a path that is not as step 9 requires) rolls back
@@ -229,9 +229,11 @@ left, one that has neither is left and named. A path it cannot write keeps the j
 journal goes and an `error` event (`restore_interrupted`, not fatal) says "A restore did not finish. The files
 were put back as they were before it."
 
-A journal whose restore saved its own `restored` state (the row names P as `of`) finished: the keeper stopped
-after the commit, before it removed the journal or logged the result. The next keeper removes the journal, logs
-the restore's `changes.updated` and `checkpoint.restored` (with `undo_id`), and says "A restore finished as the
+The journal stays after the commit until the keeper has logged the restore's `changes.updated` and
+`checkpoint.restored`; only then does it go. A journal whose restore saved its own `restored` state (the row names
+P as `of`) therefore means the restore finished and its keeper stopped before it logged that or before it removed
+the journal. The next keeper logs those two events (with `undo_id`) unless its log already holds that
+`checkpoint.restored`, removes the journal, and says "A restore finished as the
 session's keeper stopped, before it could say so: N files restored." P itself is logged (`checkpoint.created`)
 before any file changes, so Undo is offered after any recovery.
 
