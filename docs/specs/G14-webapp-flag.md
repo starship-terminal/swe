@@ -196,9 +196,12 @@ empty since, or from another session's, spends nothing; the claim is made as
 the message leaves, so a 202 that arrives after the old chat was left still
 counts. If the view is open in this tab when the send is accepted, it holds
 the text in memory and would write it back: it is asked to save, and when
-its draft is still what was given, its frame is taken away, the draft
-removed and the frame opened again (the view's scroll position and stream
-start over):
+its draft is still what was given and its own message box shows that same
+text (the box is the view's word for its current draft: storage may hold less
+than the box when it is full, off, or the draft is too long to keep), its
+frame is taken away, the draft removed and the frame opened again (the
+view's scroll position and stream start over). A box with other text, or a
+view not drawn yet, is never reloaded:
 
 | From | To | What happens |
 |---|---|---|

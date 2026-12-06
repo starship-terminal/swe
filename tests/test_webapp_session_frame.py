@@ -679,13 +679,13 @@ class TestTheFrame(NodeCase):
 
     SETUP = """
         const handlers = {}, oldClicks = [], pagehides = [];
-        let removed = 0, onPagehide = null;
+        let removed = 0, onPagehide = null, boxValue = null;
         let drawn = false, hasRoot = true, hasView = true, pathname = '/session/', noDocument = false;
         const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; }, remove: () => { removed++; },
           get contentWindow() { return { location: { pathname }, SWESessionView: hasView ? {} : undefined,
             dispatchEvent: (e) => { pagehides.push(e.type); if (onPagehide) onPagehide(); } }; },
           get contentDocument() { return noDocument ? null : { getElementById: (id) => (id === 'root' && hasRoot ? {} : null),
-            querySelector: (sel) => (sel === '.swe-sv' && drawn ? {} : null) }; } };
+            querySelector: (sel) => (sel === '.swe-sv' ? (drawn ? {} : null) : (sel.startsWith('textarea') && boxValue !== null ? { value: boxValue } : null)) }; } };
         const panel = { innerHTML: '' };
         elements.panel = panel; elements['sv-frame'] = frame;
         elements['sv-frame-old'] = { addEventListener: (t, f) => { oldClicks.push(f); } };
@@ -878,7 +878,7 @@ class TestTheFrame(NodeCase):
             const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
             put('sent text');
             open(K);
-            const openedFrames = [panel.innerHTML];
+            boxValue = 'sent text';                                // the view's box still shows it
             onPagehide = () => {};                                 // the view saves what it holds: the same text
             SessionFrame.sent(K, 'sent text');
             return { pagehides, removed, stored: store.has(SessionFrame._test.DRAFT_PREFIX + K), key: SessionFrame.key,
@@ -894,10 +894,35 @@ class TestTheFrame(NodeCase):
             const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
             put('sent text');
             open(K);
+            boxValue = 'sent text, typed on in the view';
             onPagehide = () => put('sent text, typed on in the view');    // the view saves more than was given
             SessionFrame.sent(K, 'sent text');
             return { removed, draft: JSON.parse(store.get(SessionFrame._test.DRAFT_PREFIX + K)).t };""")
         self.assertEqual(out, {"removed": 0, "draft": "sent text, typed on in the view"})
+
+    def test_newer_text_the_view_could_not_save_is_not_lost_to_the_refresh(self):
+        # Storage full or off, or a draft too long to keep: the view's box alone holds the newer text, and storage
+        # still equals what was given. The box is what counts.
+        out = self.go("""
+            const K = 'claude:a';
+            const P = SessionFrame._test.DRAFT_PREFIX;
+            store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
+            open(K);
+            boxValue = 'sent text, and more that was never saved';
+            onPagehide = () => {};                                 // the save did not reach storage
+            SessionFrame.sent(K, 'sent text');
+            return { removed, kept: JSON.parse(store.get(P + K)).t };""")
+        self.assertEqual(out, {"removed": 0, "kept": "sent text"})
+
+    def test_a_view_whose_box_is_not_drawn_yet_just_loses_the_stored_copy_and_is_not_reloaded(self):
+        out = self.go("""
+            const K = 'claude:a';
+            const P = SessionFrame._test.DRAFT_PREFIX;
+            store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
+            open(K);                                               // no textarea yet: boxValue stays null
+            SessionFrame.sent(K, 'sent text');
+            return { removed, stored: store.has(P + K), key: SessionFrame.key };""")
+        self.assertEqual(out, {"removed": 0, "stored": False, "key": "claude:a"})
 
     def test_a_late_load_after_the_frame_was_left_does_nothing(self):
         out = self.go("""

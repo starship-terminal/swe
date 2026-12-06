@@ -308,13 +308,31 @@ const SessionFrame = (() => {
     const cur = readViewDraft(key);
     if (cur.text !== given) return;
     if (showing) {
-      const again = view.args;
-      if (view.frame.remove) view.frame.remove();
-      dropViewDraft(key, cur);
-      open(key, again);
-      return;
+      // Storage may hold only what the view could save: when it cannot (full,
+      // off, a very long draft) newer text lives in the view's box alone. The
+      // box is the view's own word for its current draft.
+      const inBox = viewBoxText();
+      if (inBox !== null && inBox !== given) return;
+      if (inBox !== null) {
+        const again = view.args;
+        if (view.frame.remove) view.frame.remove();
+        dropViewDraft(key, cur);
+        open(key, again);
+        return;
+      }
     }
     dropViewDraft(key, cur);
+  }
+
+  /* What the view's message box holds now, or null when it is not drawn
+   * (same origin: the frame's document can be read). */
+  function viewBoxText() {
+    try {
+      const box = view.frame.contentDocument.querySelector('textarea[aria-label="Message"]');
+      return box ? String(box.value) : null;
+    } catch {
+      return null;
+    }
   }
 
   function dropViewDraft(key, cur) {
