@@ -33,6 +33,7 @@ import {
   type ErrorItem,
   type LiveText,
   type MessageItem,
+  type PlanAt,
   type RequestItem,
   type Resolution,
   type SessionState,
@@ -213,6 +214,8 @@ function applyTimeline(s: SessionState, frame: Frame, live: boolean): void {
       return;
     }
     case "turn.ended": {
+      // The keeper was lost mid-turn: its agent, and every task the agent ran, went with it (G1, fault table).
+      if (frame.data.status === "keeper_lost") loseTasks(s, seq, frame.ts);
       const id = frame.turn_id;
       if (id === undefined) return;
       if (seq > 0 && s.turns.find((turn) => turn.id === id)?.endedSeq === seq) return; // the same event again
@@ -508,12 +511,66 @@ function resolve(s: SessionState, id: string, resolution: Resolution, atOrBefore
 // ---------------------------------------------------------------------
 // Snapshot
 
-/** A task's latest update. An older one (or the same one again) arriving later changes nothing. */
+/**
+ * A task's latest update. An older one (or the same one again) arriving later changes nothing but where the task
+ * started: the first update this client holds places its row and starts its clock (G20). A task known only from a
+ * snapshot's `tasks` has no start until an event older than that snapshot shows one (a page of history).
+ */
 function applyTask(s: SessionState, frame: FrameOf<"task.updated">, seq: number): void {
   const known = s.tasks.find((t) => t.task_id === frame.data.task_id);
-  if (known !== undefined && seq > 0 && known.seq >= seq) return;
-  const task: TaskInfo = { ...frame.data, seq };
+  let firstSeq = known?.firstSeq;
+  let startedAt = known?.startedAt;
+  if (seq > 0 && (known === undefined || (firstSeq !== undefined ? seq < firstSeq : seq <= known.seq))) {
+    firstSeq = seq;
+    startedAt = frame.ts;
+  }
+  if (known !== undefined && seq > 0 && known.seq >= seq) {
+    if (firstSeq !== known.firstSeq) s.tasks = upsertBy(s.tasks, (t) => t.task_id === known.task_id, defined<TaskInfo>({ ...known, firstSeq, startedAt }));
+    return;
+  }
+  const ended = frame.data.status !== "running";
+  const task = defined<TaskInfo>({
+    ...frame.data,
+    seq,
+    firstSeq,
+    startedAt,
+    // The first update that said it ended; a repeat of the end keeps the earlier time.
+    endedAt: ended ? Math.min(known?.endedAt ?? frame.ts, frame.ts) : undefined,
+  });
   s.tasks = upsertBy(s.tasks, (t) => t.task_id === task.task_id, task);
+}
+
+/** The states in which a session's agent is gone, and every task it ran with it. */
+const AGENT_GONE = new Set(["agent_down", "parked", "closed"]);
+
+/**
+ * Every task still running whose first update came before `seq` (a frame with no seq: every one) ends with its
+ * agent (G20): the agent exited, parked or closed, or its keeper was lost. A restarted agent never reports on it.
+ */
+function loseTasks(s: SessionState, seq: number, ts: number): void {
+  const before = seq > 0 ? seq : Infinity;
+  // A task known only from a snapshot's `tasks` was running at that snapshot's head (its `seq`).
+  const ran = (t: TaskInfo) => t.status === "running" && t.lost !== true && (t.firstSeq ?? t.seq) < before;
+  if (!s.tasks.some(ran)) return;
+  s.tasks = s.tasks.map((t) => (ran(t) ? { ...t, lost: true, endedAt: ts } : t));
+}
+
+/**
+ * Where the plan card sits (G20). The newest `plan.updated` is the plan; the card sits at the earliest update of
+ * the newest one's turn, so updates within a turn never move it and a later turn's update takes it. An older
+ * update (a page of history, a replay) only moves the card earlier within that same turn.
+ */
+function applyPlanAt(s: SessionState, frame: FrameOf<"plan.updated">): void {
+  const seq = seqOf(frame);
+  if (seq <= 0) return;
+  const at = s.planAt;
+  const turnId = frame.turn_id;
+  if (at === null || seq > at.seq) {
+    const sameTurn = at !== null && turnId !== undefined && at.turnId === turnId;
+    s.planAt = defined<PlanAt>({ seq, turnId, firstSeq: sameTurn ? Math.min(at.firstSeq, seq) : seq });
+  } else if (turnId !== undefined && turnId === at.turnId && seq < at.firstSeq) {
+    s.planAt = { ...at, firstSeq: seq };
+  }
 }
 
 /** A checkpoint made, or restored. A repeat keeps what the checkpoint already says. */
@@ -572,6 +629,7 @@ function applyMessages(s: SessionState, messages: readonly Frame[]): void {
   for (const event of messages) {
     applyTimeline(s, event, false);
     if (event.type === "task.updated") applyTask(s, event, seqOf(event));
+    else if (event.type === "plan.updated") applyPlanAt(s, event);
     else if (event.type === "checkpoint.created" || event.type === "checkpoint.restored") {
       applyCheckpoint(s, event, seqOf(event));
     } else if (event.type === "changes.updated") applyChangeSet(s, event, seqOf(event));
@@ -762,6 +820,7 @@ function applyStateFrame(s: SessionState, frame: FrameOf<"session.state">, effec
   s.phase = data.state;
   s.phaseReason = data.reason ?? null;
   if (data.harness_session_id !== undefined) s.harnessSessionId = data.harness_session_id;
+  if (AGENT_GONE.has(data.state)) loseTasks(s, seqOf(frame), frame.ts);
   if (!sync) {
     mark(s, frame, "session.state");
     if (ENDS_LIVE.has(data.state)) {
@@ -837,6 +896,7 @@ export function reduce(state: SessionState, frame: Frame): Reduced {
       }
       break;
     case "plan.updated":
+      applyPlanAt(s, frame);
       if (!stale(s, frame, "plan.updated")) {
         s.plan = frame.data;
         mark(s, frame, "plan.updated");

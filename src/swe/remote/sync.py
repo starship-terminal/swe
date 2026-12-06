@@ -73,6 +73,8 @@ TIMELINE_TYPES = ev.DURABLE_TYPES - BOOKKEEPING_TYPES
 
 # States in which nothing is being written (``keeper/log.py``'s rule).
 _AT_REST = frozenset({"idle", "agent_down", "parked", "closed"})
+# States in which the agent is gone, and every task it ran with it.
+_AGENT_GONE = frozenset({"agent_down", "parked", "closed"})
 
 # v1 events that change a session's row, not its timeline.
 _ROW_TYPES = frozenset({"session.ownership", "session.meta"})
@@ -187,6 +189,9 @@ class Fold:
             self.reason = data.get("reason") or None
             if self.state in _AT_REST:
                 self.open_turn = None
+            if self.state in _AGENT_GONE:
+                # Its tasks went with the agent (G20).
+                self.tasks.clear()
         elif etype == "session.caps":
             if isinstance(data.get("caps"), dict):
                 self.caps = dict(data["caps"])
@@ -198,6 +203,8 @@ class Fold:
         elif etype == "turn.ended":
             if self.open_turn == event.get("turn_id"):
                 self.open_turn = None
+            if data.get("status") == "keeper_lost":
+                self.tasks.clear()
         elif etype in ("approval.requested", "input.requested"):
             rid = data.get("request_id")
             if isinstance(rid, str) and rid:

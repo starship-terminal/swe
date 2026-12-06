@@ -9,6 +9,8 @@ import { FooterRow, LiveRow, NoticeRow, RequestRow, WorkingRow } from "./Rows";
 import { describeConnection } from "./connection";
 import { EmptyState, LoadingState, UnavailableState } from "./States";
 import { useToggles, WorkGroupView, type Toggles } from "./WorkGroup";
+import { isPlanRequest, PlanCard, PlanRequestRow } from "../features/plan";
+import { TaskRow } from "../features/tasks";
 
 /** How far from the end still counts as "reading the latest". */
 const STICK_PX = 64;
@@ -22,12 +24,14 @@ const reducedMotion = (): boolean =>
 /** Drawn again only when its row, the toggles, or the sends' refusals change (see `rowsEqual`). */
 const RowView = memo(function RowView({
   row,
+  store,
   toggles,
   onDiscard,
   onRetry,
   refused,
 }: {
   row: Row;
+  store: SessionStore;
   toggles: Toggles;
   onDiscard(id: string): void;
   onRetry(id: string): void;
@@ -43,7 +47,7 @@ const RowView = memo(function RowView({
     case "work":
       return <WorkGroupView group={row} toggles={toggles} />;
     case "request":
-      return <RequestRow item={row.item} />;
+      return isPlanRequest(row.item) ? <PlanRequestRow item={row.item} toggles={toggles} /> : <RequestRow item={row.item} />;
     case "notice":
       return <NoticeRow item={row.item} />;
     case "live":
@@ -54,8 +58,12 @@ const RowView = memo(function RowView({
       return <FooterRow footer={row} />;
     case "send":
       return <SendBubble note={refused[row.send.commandId]} onDiscard={onDiscard} onRetry={onRetry} send={row.send} />;
+    case "plan":
+      return <PlanCard row={row} />;
+    case "task":
+      return <TaskRow row={row} store={store} toggles={toggles} />;
   }
-}, (before, after) => rowsEqual(before.row, after.row) && before.toggles === after.toggles && before.refused === after.refused && before.onDiscard === after.onDiscard && before.onRetry === after.onRetry);
+}, (before, after) => rowsEqual(before.row, after.row) && before.store === after.store && before.toggles === after.toggles && before.refused === after.refused && before.onDiscard === after.onDiscard && before.onRetry === after.onRetry);
 
 /**
  * The turns of the session: what the person and the agent said, the work between, live text as it is
@@ -75,6 +83,10 @@ export function Timeline({ store }: { store: SessionStore }) {
   const allSends = useSessionStore(store, (s) => s.sends);
   const queue = useSessionStore(store, (s) => s.session.queue);
   const connection = useSessionStore(store, (s) => s.connection);
+  const plan = useSessionStore(store, (s) => s.session.plan);
+  const planAt = useSessionStore(store, (s) => s.session.planAt);
+  const tasks = useSessionStore(store, (s) => s.session.tasks);
+  const caps = useSessionStore(store, (s) => s.session.caps);
 
   // A send the hub holds in its queue is drawn by the composer's queued tray (G13), not twice.
   const sends = useMemo(() => {
@@ -86,8 +98,8 @@ export function Timeline({ store }: { store: SessionStore }) {
   const changeSets = useSessionStore(store, (s) => s.session.changeSets);
   const checkpoints = useSessionStore(store, (s) => s.session.checkpoints);
   const rows = useMemo(
-    () => buildRows({ items, live, turns, stopped, openTurn, phase, changeSets, checkpoints }, sends),
-    [items, live, turns, stopped, openTurn, phase, changeSets, checkpoints, sends],
+    () => buildRows({ items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints }, sends),
+    [items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints, sends],
   );
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -231,7 +243,7 @@ export function Timeline({ store }: { store: SessionStore }) {
             data-row-kind={row.kind}
           >
             <RowBoundary resetKey={subject(row)}>
-              <RowView onDiscard={discard} onRetry={retry} refused={refused} row={row} toggles={toggles} />
+              <RowView store={store} onDiscard={discard} onRetry={retry} refused={refused} row={row} toggles={toggles} />
             </RowBoundary>
           </div>
         ))}
@@ -285,6 +297,10 @@ export function subject(row: Row): unknown {
       return row.send.reason + row.send.shown;
     case "working":
       return row.key;
+    case "plan":
+      return row.plan;
+    case "task":
+      return `${objectId(row.task)}:${row.steps.map(objectId).join(",")}`;
     default:
       return row.item;
   }

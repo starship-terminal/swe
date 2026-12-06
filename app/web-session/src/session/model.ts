@@ -20,6 +20,8 @@ import type {
 } from "../core";
 import { changeSetOfTurn, checkpointOfTurn } from "../features/checkpoints/plan";
 import { diffStat } from "./format";
+import { planAnchor, type Anchored, type PlanRow } from "../features/plan/model";
+import { isTaskStep, taskAnchors, taskIds, type TaskRow } from "../features/tasks/model";
 
 /** What a work group holds: the steps between two pieces of prose. */
 export type WorkEntry = ThinkingItem | ToolItem | CheckpointItem;
@@ -70,7 +72,19 @@ export type Row =
   | { kind: "live"; key: string; live: LiveText; stopped: boolean }
   | { kind: "working"; key: string }
   | TurnFooter
-  | { kind: "send"; key: string; send: SendView };
+  | { kind: "send"; key: string; send: SendView }
+  | PlanRow
+  | TaskRow;
+
+/** A row the core holds no item for (the plan card, a task), placed among the items by `seq` (G20). */
+interface AnchorItem {
+  kind: "anchor";
+  seq: number;
+  turnId: undefined;
+  row: PlanRow | TaskRow;
+}
+
+type RunItem = TimelineItem | AnchorItem;
 
 /** The `commandId`s whose message is already in the timeline. */
 function deliveredIds(items: readonly TimelineItem[]): Set<string> {
@@ -131,21 +145,39 @@ function group(entries: WorkEntry[], turnId: string | undefined): WorkGroup {
 
 interface Segment {
   turnId: string | undefined;
-  items: TimelineItem[];
+  items: RunItem[];
   /** A restore's own run (G19): nothing that comes after joins it. */
   closed?: boolean;
 }
 
 /** A checkpoint event with no turn: a restore's (G19), which belongs to no turn's work. */
-function restoreEvent(item: TimelineItem): boolean {
+function restoreEvent(item: RunItem): boolean {
   return item.kind === "checkpoint" && item.turnId === undefined;
 }
 
+/** The items with the anchored rows between them, by `seq` (an anchor at -1 goes first). */
+function merged(items: readonly TimelineItem[], anchors: readonly Anchored<PlanRow | TaskRow>[]): readonly RunItem[] {
+  if (anchors.length === 0) return items;
+  const sorted = [...anchors].sort((a, b) => a.seq - b.seq);
+  const out: RunItem[] = [];
+  let next = 0;
+  for (const item of items) {
+    while (next < sorted.length && (sorted[next] as Anchored<PlanRow | TaskRow>).seq < item.seq) {
+      const anchor = sorted[next++] as Anchored<PlanRow | TaskRow>;
+      out.push({ kind: "anchor", seq: anchor.seq, turnId: undefined, row: anchor.row });
+    }
+    out.push(item);
+  }
+  for (const anchor of sorted.slice(next)) out.push({ kind: "anchor", seq: anchor.seq, turnId: undefined, row: anchor.row });
+  return out;
+}
+
 /**
- * Split the journal into runs of one turn. An item with no turn (an error, say) stays with the run before it, except
- * a restore's checkpoint events, which make a run of their own: they would stretch that turn's "Worked for" otherwise.
+ * Split the journal into runs of one turn. An item with no turn (an error, say, or an anchored row) stays with the run
+ * before it, except a restore's checkpoint events, which make a run of their own: they would stretch that turn's
+ * "Worked for" otherwise.
  */
-function segments(items: readonly TimelineItem[]): Segment[] {
+function segments(items: readonly RunItem[]): Segment[] {
   const out: Segment[] = [];
   for (const item of items) {
     const last = out[out.length - 1];
@@ -175,7 +207,7 @@ function restorable(set: ChangeSet | undefined): boolean {
 
 function footerFor(
   turn: TurnInfo,
-  items: readonly TimelineItem[],
+  items: readonly RunItem[],
   sets: readonly ChangeSet[] = [],
   checkpoints: readonly CheckpointInfo[] = [],
 ): TurnFooter | null {
@@ -236,9 +268,14 @@ function footerFor(
 function segmentRows(segment: Segment): Row[] {
   const rows: Row[] = [];
   let run: WorkEntry[] = [];
+  // An anchored row (the plan card, a task) that falls among work steps waits for the group to end, so it never
+  // splits a work group: it goes right after the steps it came among (G20).
+  let held: Row[] = [];
   const close = () => {
     if (run.length > 0) rows.push(group(run, segment.turnId));
     run = [];
+    rows.push(...held);
+    held = [];
   };
   for (const item of segment.items) {
     switch (item.kind) {
@@ -260,6 +297,10 @@ function segmentRows(segment: Segment): Row[] {
         close();
         rows.push({ kind: "notice", key: `item-${item.seq}`, item });
         break;
+      case "anchor":
+        if (run.length > 0) held.push(item.row);
+        else rows.push(item.row);
+        break;
     }
   }
   close();
@@ -268,12 +309,27 @@ function segmentRows(segment: Segment): Row[] {
 
 /** The parts of the session the timeline reads: a view selects these one by one, so a ping redraws nothing. */
 export type TimelineInput = Pick<SessionState, "items" | "live" | "turns" | "stopped" | "openTurn" | "phase"> &
-  Partial<Pick<SessionState, "changeSets" | "checkpoints">>;
+  Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps" | "changeSets" | "checkpoints">>;
+
+/** The last row that is not an anchored one (the plan card, a task): an anchored row never says whether work goes on. */
+function lastFlowRow(rows: readonly Row[]): Row | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i] as Row;
+    if (row.kind !== "plan" && row.kind !== "task") return row;
+  }
+  return undefined;
+}
 
 /** Every row of the timeline, top to bottom: the journal's items, live text, turn footers, then unfinished sends. */
 export function buildRows(session: TimelineInput, sends: readonly SendView[]): Row[] {
   const turns = new Map(session.turns.map((turn) => [turn.id, turn]));
-  const runs = segments(session.items);
+  // G20: the plan card and the task rows go among the items; a task's own steps go in its row, not in a work group.
+  const tasks = session.tasks ?? [];
+  const ids = taskIds(tasks);
+  const items = ids.size === 0 ? session.items : session.items.filter((item) => !isTaskStep(item, ids));
+  const plan = planAnchor({ plan: session.plan ?? null, planAt: session.planAt ?? null, openTurn: session.openTurn });
+  const anchors = [...(plan === null ? [] : [plan]), ...taskAnchors({ tasks, items: session.items, caps: session.caps ?? null, phase: session.phase })];
+  const runs = segments(merged(items, anchors));
   // A live reply whose turn has no item yet still needs a place: a run of its own turn, or, for text
   // with no turn on it (the protocol allows that, and a legacy session's live text has none), the last run.
   for (const live of session.live) {
@@ -295,7 +351,7 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
     const turnOf = run.turnId === undefined ? undefined : turns.get(run.turnId);
     const finished = turnOf !== undefined && (turnOf.status !== undefined || turnOf.endedAt !== undefined);
     if (finished) for (const row of own) if (row.kind === "work") row.ended = true;
-    const tail = own[own.length - 1];
+    const tail = lastFlowRow(own);
     if (open && isLastRunOfTurn && tail?.kind === "work") {
       tail.running = true;
       tail.span = null;
@@ -303,13 +359,15 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
     rows.push(...own);
     const turn = run.turnId === undefined ? undefined : turns.get(run.turnId);
     if (turn !== undefined && isLastRunOfTurn) {
-      const turnItems = runs.filter((other) => other.turnId === turn.id).flatMap((other) => other.items);
+      // A subagent's steps sit in its task row, but what they changed is still the turn's (G20).
+      const steps = ids.size === 0 ? [] : session.items.filter((item) => item.turnId === turn.id && isTaskStep(item, ids));
+      const turnItems = [...runs.filter((other) => other.turnId === turn.id).flatMap((other) => other.items), ...steps];
       const footer = footerFor(turn, turnItems, session.changeSets, session.checkpoints);
       if (footer !== null) rows.push(footer);
     }
   });
   // The agent is between steps: nothing is streaming and no group says it is working.
-  const last = rows[rows.length - 1];
+  const last = lastFlowRow(rows);
   const idle = last === undefined || (last.kind !== "live" && !(last.kind === "work" && last.running));
   if (session.openTurn !== null && session.phase === "running" && idle && !rows.some((row) => row.kind === "request" && row.item.resolution === undefined)) {
     rows.push({ kind: "working", key: "working" });
@@ -380,6 +438,20 @@ export function rowsEqual(a: Row, b: Row): boolean {
     }
     case "working":
       return true;
+    case "plan": {
+      const other = b as PlanRow;
+      return a.plan === other.plan && a.live === other.live && a.earlier === other.earlier;
+    }
+    case "task": {
+      const other = b as TaskRow;
+      return (
+        a.task === other.task &&
+        a.sessionEnded === other.sessionEnded &&
+        a.canStop === other.canStop &&
+        a.steps.length === other.steps.length &&
+        a.steps.every((step, index) => step === other.steps[index])
+      );
+    }
     case "send": {
       const other = (b as typeof a).send;
       const own = a.send;

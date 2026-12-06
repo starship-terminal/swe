@@ -140,7 +140,7 @@ function StatusMark({ status }: { status: ToolItem["status"] | "stopped" }) {
 
 const STATUS_WORD: Record<ToolItem["status"] | "stopped", string> = { running: "Running", ok: "Done", error: "Failed", cancelled: "Cancelled", stopped: "Stopped" };
 
-function ToolRow({ tool, ended, toggles }: { tool: ToolItem; ended: boolean; toggles: Toggles }) {
+export function ToolRow({ tool, ended, toggles }: { tool: ToolItem; ended: boolean; toggles: Toggles }) {
   const id = `tool-${tool.seq}`;
   const open = toggles.isOpen(id, false);
   // A call still "running" in a turn that ended never finished: it is shown stopped, not spinning for ever.

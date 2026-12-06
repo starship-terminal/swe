@@ -787,7 +787,9 @@ class TestStreamState(unittest.TestCase):
         self.assertNotIn(key, text)
         titles = [e["data"]["title"] for e in out
                   if e["type"] == "task.updated"]
-        self.assertEqual(titles, ["Use [REDACTED]", "Still [REDACTED]"])
+        # The third: the exit ends the task still running (G20), title kept.
+        self.assertEqual(titles, ["Use [REDACTED]", "Still [REDACTED]",
+                                  "Still [REDACTED]"])
         self.assertEqual(st.tasks["a"]["title"], "Still [REDACTED]")
 
     def test_turn_ids_differ_across_starts(self):

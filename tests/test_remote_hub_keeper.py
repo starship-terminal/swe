@@ -2065,7 +2065,8 @@ class TestCapabilitySeed(unittest.TestCase):
         saved = {}
         reg = {"claude": {"command": "claude",
                           "capabilities": {"model": {"flag": "--model"}}},
-               "codex": {"command": "codex"}}
+               # No seed row: only recorded agents get one (G20).
+               "gemini": {"command": "gemini"}}
         hub = mock.Mock(home=None)
         rt = runtime_mod.SessionRuntime(hub, on=True)
         with mock.patch("swe.harness.registry.load_registry_if_present",
@@ -2078,7 +2079,7 @@ class TestCapabilitySeed(unittest.TestCase):
                 dict(SESSION_SEED["claude"]))))
             self.assertEqual(saved["claude"]["capabilities"]["model"],
                              {"flag": "--model"})
-            self.assertNotIn("capabilities", saved["codex"])
+            self.assertNotIn("capabilities", saved["gemini"])
             # Once it declares one, it is never touched again.
             session["steer"] = False
             self.assertEqual(rt.seed_capabilities(), [])
