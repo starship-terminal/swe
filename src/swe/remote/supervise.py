@@ -1332,14 +1332,51 @@ class WriterCheckFailed(Exception):
     harness is still open in a folder is unknown."""
 
 
+def _proc_table(root: str = "/proc") -> list[tuple[int, int, int, str]]:
+    """The process table read from ``/proc`` (Linux), with no ``ps``: a
+    service's PATH, or a minimal image, may not have one."""
+    table = []
+    try:
+        names = os.listdir(root)
+    except OSError as exc:
+        raise WriterCheckFailed("/proc could not be listed") from exc
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"{root}/{name}/cmdline", "rb") as fh:
+                raw = fh.read()
+            with open(f"{root}/{name}/status", encoding="utf-8",
+                      errors="replace") as fh:
+                status = fh.read()
+        except OSError:
+            continue  # exited since the listing
+        fields = {}
+        for line in status.splitlines():
+            key, _sep, value = line.partition(":")
+            if key in ("PPid", "Uid"):
+                fields[key] = value.split()
+        try:
+            ppid, uid = int(fields["PPid"][0]), int(fields["Uid"][0])
+        except (KeyError, IndexError, ValueError):
+            continue
+        command = raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        if command:
+            table.append((int(name), ppid, uid, command))
+    return table
+
+
 def _process_table() -> list[tuple[int, int, int, str]]:
-    """``(pid, ppid, uid, command)`` of every process, from ``ps``.
+    """``(pid, ppid, uid, command)`` of every process: ``/proc`` on Linux,
+    ``ps`` elsewhere.
 
     ``command`` is ``ps``'s text, never split by shell rules: ``ps``
     prints a process's arguments, it does not quote them, so a harness
     run as ``claude "what's next?"`` would not survive ``shlex``.
     Raises :class:`WriterCheckFailed` when ``ps`` does not answer.
     """
+    if os.path.isdir("/proc/self"):
+        return _proc_table()
     try:
         done = subprocess.run(
             ["ps", "-axo", "pid=,ppid=,uid=,command="],

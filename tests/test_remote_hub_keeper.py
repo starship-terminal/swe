@@ -1720,11 +1720,13 @@ class TestContinueInSwe(KeeperHubCase):
     def test_without_the_flag_the_old_path_is_unchanged(self):
         rt = self.srv.state.runtime
         with mock.patch.object(rt, "can_drive", return_value=False), \
+                mock.patch.object(hub_mod.supervise, "resolve_mode",
+                                  return_value="headless"), \
                 mock.patch.object(hub_mod.supervise, "attach",
-                                  return_value=(True, "attached (tmux)")) \
+                                  return_value=(True, "attached (headless)")) \
                 as attach:
             status, out = self.post(self.key, "control", {"op": "attach"})
-        self.assertEqual((status, out["note"]), (200, "attached (tmux)"))
+        self.assertEqual((status, out["note"]), (200, "attached (headless)"))
         attach.assert_called_once()
 
     def test_refused_while_the_session_is_busy_or_just_wrote(self):

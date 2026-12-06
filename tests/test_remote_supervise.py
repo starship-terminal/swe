@@ -2144,7 +2144,8 @@ class TestFolderWriters(unittest.TestCase):
         text = (f"  812     1 {me} /usr/local/bin/claude \"what's next?\"\n"
                 f"  813     1 {me} /usr/bin/vim notes.txt\n")
         done = MagicMock(returncode=0, stdout=text)
-        with patch("swe.remote.supervise.subprocess.run", return_value=done), \
+        with patch("os.path.isdir", return_value=False), \
+                patch("swe.remote.supervise.subprocess.run", return_value=done), \
                 patch.object(supervise, "_process_cwds",
                              side_effect=lambda pids: {p: str(self.work)
                                                        for p in pids}):
@@ -2234,14 +2235,41 @@ class TestFolderWriters(unittest.TestCase):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise.local_folder_writer_pids(self.session)
 
+    def test_the_proc_table_reads_pid_parent_owner_and_command(self):
+        root = self.tmp / "proc"
+        for pid, ppid, uid, argv in [
+                (812, 1, 501, [b"/usr/local/bin/claude", b"what's next?"]),
+                (813, 812, 501, [b"vim"]), (814, 1, 0, [])]:
+            (root / str(pid)).mkdir(parents=True)
+            (root / str(pid) / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+            (root / str(pid) / "status").write_text(
+                f"Name:\tx\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        (root / "self").mkdir()  # not a process
+        (root / "900").mkdir()   # gone before it was read
+        self.assertEqual(sorted(supervise._proc_table(str(root))), [
+            (812, 1, 501, "/usr/local/bin/claude what's next?"),
+            (813, 812, 501, "vim")])
+
+    def test_the_table_comes_from_proc_on_linux_and_from_ps_elsewhere(self):
+        with patch("os.path.isdir", return_value=True), \
+                patch.object(supervise, "_proc_table",
+                             return_value=[(1, 0, 0, "init")]) as proc:
+            self.assertEqual(supervise._process_table(), [(1, 0, 0, "init")])
+        proc.assert_called_once()
+        with patch("os.listdir", side_effect=OSError("no /proc")), \
+                self.assertRaises(supervise.WriterCheckFailed):
+            supervise._proc_table()
+
     def test_ps_and_lsof_failures_raise(self):
         failed = MagicMock(returncode=1, stdout="", stderr="boom")
-        with patch("swe.remote.supervise.subprocess.run",
-                   side_effect=OSError("no ps")):
+        with patch("os.path.isdir", return_value=False), \
+                patch("swe.remote.supervise.subprocess.run",
+                      side_effect=OSError("no ps")):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise._process_table()
-        with patch("swe.remote.supervise.subprocess.run",
-                   return_value=failed):
+        with patch("os.path.isdir", return_value=False), \
+                patch("swe.remote.supervise.subprocess.run",
+                      return_value=failed):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise._process_table()
 
