@@ -198,10 +198,12 @@ counts. If the view is open in this tab when the send is accepted, it holds
 the text in memory and would write it back: it is asked to save, and when
 its draft is still what was given and its own message box shows that same
 text (the box is the view's word for its current draft: storage may hold less
-than the box when it is full, off, or the draft is too long to keep), its
-frame is taken away, the draft removed and the frame opened again (the
-view's scroll position and stream start over). A box with other text, or a
-view not drawn yet, is never reloaded:
+than the box when it is full, off, or the draft is too long to keep), the box
+is emptied the way typing would, through the native setter and an `input`
+event, so the view drops its draft itself. The frame is never reloaded, so
+what else the view holds (an upload under way, the scroll position, its
+stream) stays. A box with other text, or a
+view not drawn yet, is left alone:
 
 | From | To | What happens |
 |---|---|---|
@@ -215,7 +217,11 @@ view not drawn yet, is never reloaded:
 Going by the browser's back button, or by typing an address, carries
 nothing: the view's draft is still stored, and the old chat has none to
 lose. Signing out clears the drafts (`pairForget`) and the text waiting in
-memory for the old chat (`SessionFrame.forget()`).
+memory for the old chat (`SessionFrame.forget()`). A sign-out in another tab
+is heard through the storage event for the saved pairing (and a credential
+kept under the other name is not a sign-out). A switch that was started
+before a sign-out writes nothing after it: its copy of the box was private
+text the sign-out deleted.
 
 ## Navigation
 

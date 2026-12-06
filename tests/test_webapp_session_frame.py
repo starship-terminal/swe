@@ -590,6 +590,42 @@ class TestDrafts(NodeCase):
             return t.view.pending && t.view.pending.key;""")
         self.assertEqual(out, "claude:a")
 
+    def test_a_sign_out_while_the_switch_waited_leaves_the_deleted_draft_deleted(self):
+        out = self.go("""
+            const box = { value: 'private text', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            SessionFrame.carryToView(K, box.value);                          // the link is clicked; the choice is out
+            store.delete(t.DRAFT_PREFIX + K);                                // another tab signs out: pairForget removes every draft
+            store.delete('swe.remote');
+            windowHandlers.storage({ key: 'swe.remote', newValue: null });   // and this tab hears of it
+            fireTimers(0);
+            const ended = t.view.pending;
+            SessionFrame.settle(K);                                          // the choice comes back
+            return { ended, stored: store.has(t.DRAFT_PREFIX + K), toOld: t.view.toOld };""")
+        self.assertEqual(out, {"ended": None, "stored": False, "toOld": None})
+
+    def test_a_credential_key_removed_while_another_is_kept_is_not_a_sign_out(self):
+        out = self.go("""
+            store.set('swe.remote', JSON.stringify({ credential: 'c' }));     // a re-pair banked the new key
+            SessionFrame.carryToView(K, 'typed');
+            windowHandlers.storage({ key: 'quiver.remote', newValue: null });
+            fireTimers(0);
+            windowHandlers.storage({ key: 'swe.appearance', newValue: null });  // another key: nothing
+            fireTimers(0);
+            return t.view.pending && t.view.pending.key;""")
+        self.assertEqual(out, "claude:a")
+
+    def test_this_tabs_own_sign_out_also_ends_a_waiting_switch(self):
+        out = self.go("""
+            const box = { value: 'private', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            SessionFrame.carryToView(K, box.value);
+            store.delete(t.DRAFT_PREFIX + K);
+            SessionFrame.forget();                                           // app.js pairForget
+            SessionFrame.settle(K);
+            return store.has(t.DRAFT_PREFIX + K);""")
+        self.assertFalse(out)
+
     def test_a_box_emptied_while_the_switch_waited_takes_its_copy_back_out_and_removes_an_empty_draft(self):
         out = self.go("""
             const box = { value: 'only text', dispatchEvent() {} };
@@ -679,13 +715,17 @@ class TestTheFrame(NodeCase):
 
     SETUP = """
         const handlers = {}, oldClicks = [], pagehides = [];
-        let removed = 0, onPagehide = null, boxValue = null;
+        let onPagehide = null;
+        // The view's message box, a textarea whose value the page may set only through the prototype's setter.
+        class FakeTextarea { constructor(v) { this._v = v; this.events = []; } get value() { return this._v; } set value(x) { this._v = x; }
+          dispatchEvent(e) { this.events.push(e.type); return true; } }
+        let viewBox = null;
         let drawn = false, hasRoot = true, hasView = true, pathname = '/session/', noDocument = false;
-        const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; }, remove: () => { removed++; },
-          get contentWindow() { return { location: { pathname }, SWESessionView: hasView ? {} : undefined,
-            dispatchEvent: (e) => { pagehides.push(e.type); if (onPagehide) onPagehide(); } }; },
+        const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; },           get contentWindow() { return { location: { pathname }, SWESessionView: hasView ? {} : undefined,
+            dispatchEvent: (e) => { pagehides.push(e.type); if (onPagehide) onPagehide(); },
+            HTMLTextAreaElement: FakeTextarea, Event }; },
           get contentDocument() { return noDocument ? null : { getElementById: (id) => (id === 'root' && hasRoot ? {} : null),
-            querySelector: (sel) => (sel === '.swe-sv' ? (drawn ? {} : null) : (sel.startsWith('textarea') && boxValue !== null ? { value: boxValue } : null)) }; } };
+            querySelector: (sel) => (sel === '.swe-sv' ? (drawn ? {} : null) : (sel.startsWith('textarea') ? viewBox : null)) }; } };
         const panel = { innerHTML: '' };
         elements.panel = panel; elements['sv-frame'] = frame;
         elements['sv-frame-old'] = { addEventListener: (t, f) => { oldClicks.push(f); } };
@@ -872,33 +912,34 @@ class TestTheFrame(NodeCase):
             return { polling: intervals.filter((i) => i.live).length, fallbacks: fallbacks.length };""")
         self.assertEqual(out, {"polling": 0, "fallbacks": 0})
 
-    def test_a_send_accepted_while_the_view_is_open_takes_the_spent_text_out_of_it(self):
+    def test_a_send_accepted_while_the_view_is_open_empties_its_box_as_typing_would_and_keeps_the_frame(self):
         out = self.go("""
             const K = 'claude:a';
-            const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
-            put('sent text');
+            const P = SessionFrame._test.DRAFT_PREFIX;
+            store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
             open(K);
-            boxValue = 'sent text';                                // the view's box still shows it
-            onPagehide = () => {};                                 // the view saves what it holds: the same text
+            viewBox = new FakeTextarea('sent text');                  // the view's box still shows it
             SessionFrame.sent(K, 'sent text');
-            return { pagehides, removed, stored: store.has(SessionFrame._test.DRAFT_PREFIX + K), key: SessionFrame.key,
-              shell: classes.has('chat-open'), opened: unreadCalls.filter((c) => c[0] === 'opened').length };""")
+            return { pagehides, value: viewBox.value, events: viewBox.events, stored: store.has(P + K), key: SessionFrame.key,
+              opened: unreadCalls.filter((c) => c[0] === 'opened').length };""")
         self.assertEqual(out["pagehides"], ["pagehide"])
-        self.assertEqual(out["removed"], 1)
+        self.assertEqual((out["value"], out["events"]), ("", ["input"]))
         self.assertFalse(out["stored"])
-        self.assertEqual((out["key"], out["shell"], out["opened"]), ("claude:a", True, 2))   # the frame is open again
+        # The frame stays: uploads and scroll are the view's own.
+        self.assertEqual((out["key"], out["opened"]), ("claude:a", 1))
 
     def test_a_send_accepted_while_the_view_is_open_leaves_text_typed_in_it_since(self):
         out = self.go("""
             const K = 'claude:a';
-            const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
-            put('sent text');
+            const P = SessionFrame._test.DRAFT_PREFIX;
+            store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
             open(K);
-            boxValue = 'sent text, typed on in the view';
-            onPagehide = () => put('sent text, typed on in the view');    // the view saves more than was given
+            viewBox = new FakeTextarea('sent text, typed on in the view');
+            onPagehide = () => store.set(P + K, JSON.stringify({ t: 'sent text, typed on in the view', f: [], a: Date.now() }));
             SessionFrame.sent(K, 'sent text');
-            return { removed, draft: JSON.parse(store.get(SessionFrame._test.DRAFT_PREFIX + K)).t };""")
-        self.assertEqual(out, {"removed": 0, "draft": "sent text, typed on in the view"})
+            return { value: viewBox.value, events: viewBox.events, draft: JSON.parse(store.get(P + K)).t };""")
+        self.assertEqual(out, {"value": "sent text, typed on in the view", "events": [],
+                               "draft": "sent text, typed on in the view"})
 
     def test_newer_text_the_view_could_not_save_is_not_lost_to_the_refresh(self):
         # Storage full or off, or a draft too long to keep: the view's box alone holds the newer text, and storage
@@ -908,21 +949,27 @@ class TestTheFrame(NodeCase):
             const P = SessionFrame._test.DRAFT_PREFIX;
             store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
             open(K);
-            boxValue = 'sent text, and more that was never saved';
-            onPagehide = () => {};                                 // the save did not reach storage
-            SessionFrame.sent(K, 'sent text');
-            return { removed, kept: JSON.parse(store.get(P + K)).t };""")
-        self.assertEqual(out, {"removed": 0, "kept": "sent text"})
+            viewBox = new FakeTextarea('sent text, and more that was never saved');
+            SessionFrame.sent(K, 'sent text');                      // the save did not reach storage
+            return { value: viewBox.value, events: viewBox.events, kept: JSON.parse(store.get(P + K)).t };""")
+        self.assertEqual(out, {"value": "sent text, and more that was never saved", "events": [], "kept": "sent text"})
 
-    def test_a_view_whose_box_is_not_drawn_yet_just_loses_the_stored_copy_and_is_not_reloaded(self):
+    def test_a_view_whose_box_is_not_drawn_yet_just_loses_the_stored_copy(self):
         out = self.go("""
             const K = 'claude:a';
             const P = SessionFrame._test.DRAFT_PREFIX;
             store.set(P + K, JSON.stringify({ t: 'sent text', f: [], a: Date.now() }));
-            open(K);                                               // no textarea yet: boxValue stays null
+            open(K);                                               // no textarea yet: box stays null
             SessionFrame.sent(K, 'sent text');
-            return { removed, stored: store.has(P + K), key: SessionFrame.key };""")
-        self.assertEqual(out, {"removed": 0, "stored": False, "key": "claude:a"})
+            return { stored: store.has(P + K), key: SessionFrame.key };""")
+        self.assertEqual(out, {"stored": False, "key": "claude:a"})
+
+    def test_an_upload_under_way_in_the_view_is_never_dropped_by_a_send_elsewhere(self):
+        # The page reaches only the view's message box: it never reloads the frame, so an attachment being
+        # uploaded (which lives outside the draft) stays.
+        text = FRAME_JS.read_text(encoding="utf-8")
+        self.assertNotIn("frame.remove", text)
+        self.assertNotIn(".src =", text)
 
     def test_a_late_load_after_the_frame_was_left_does_nothing(self):
         out = self.go("""

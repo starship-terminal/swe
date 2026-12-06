@@ -59,8 +59,6 @@ const SessionFrame = (() => {
     // replaced it: { key, before, wrote } (the view's own draft text ahead
     // of the copy, and the whole draft as written).
     pending: null,
-    // What open() was given, for opening the frame again.
-    args: null,
     // What the open old chat's box was given from the view's draft:
     // { key, text }. It is the one record of a carry: set when the text goes
     // in, replaced by the next old chat that opens (an empty box has none).
@@ -299,11 +297,13 @@ const SessionFrame = (() => {
    * matter whether the old chat is still on screen: the claim was made when
    * the message left. If the view is open for ``key`` now, it holds the text
    * in memory and would write it back on its next keystroke: it is asked to
-   * save, and when its draft is still what was given, its frame is taken
-   * away, the draft removed, and the frame opened again. */
+   * save, and when its draft and its own message box both still show what
+   * was given, the box is emptied the way typing would (the view then drops
+   * its draft itself), so what else it holds, an upload under way included,
+   * is left as it is. */
   function sent(key, given) {
     if (view.boxed && view.boxed.key === key && view.boxed.text === given) view.boxed = null;
-    const showing = view.key === key && view.frame && view.args;
+    const showing = view.key === key && view.frame;
     if (showing) flushFrame();
     const cur = readViewDraft(key);
     if (cur.text !== given) return;
@@ -313,13 +313,7 @@ const SessionFrame = (() => {
       // box is the view's own word for its current draft.
       const inBox = viewBoxText();
       if (inBox !== null && inBox !== given) return;
-      if (inBox !== null) {
-        const again = view.args;
-        if (view.frame.remove) view.frame.remove();
-        dropViewDraft(key, cur);
-        open(key, again);
-        return;
-      }
+      if (inBox !== null) clearViewBox();
     }
     dropViewDraft(key, cur);
   }
@@ -335,6 +329,21 @@ const SessionFrame = (() => {
     }
   }
 
+  /* Empty the view's box as a person would: through the native setter and an
+   * `input` event, which is what the view's own onChange hears. */
+  function clearViewBox() {
+    try {
+      const win = view.frame.contentWindow;
+      const box = view.frame.contentDocument.querySelector('textarea[aria-label="Message"]');
+      if (!box) return false;
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(box, "");
+      box.dispatchEvent(new win.Event("input", { bubbles: true }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function dropViewDraft(key, cur) {
     if (cur.files.length) writeViewDraft(key, "", cur.files);
     else {
@@ -344,9 +353,31 @@ const SessionFrame = (() => {
 
   /* Signed out (app.js pairForget removes the drafts themselves). */
   function forget() {
+    // A switch waiting on its choice ends with the sign-out: the copy of the
+    // box it holds is private text that the sign-out deleted.
+    view.pending = null;
     view.toOld = null;
     view.boxed = null;
   }
+
+  /* Another tab signed out (the saved pairing was removed). The view reads
+   * storage again after the events settle, since banking a new credential
+   * removes the legacy key after writing the new one. */
+  const CREDENTIAL_KEYS = ["swe.remote", "quiver.remote"];
+  function credentialKept() {
+    try {
+      return CREDENTIAL_KEYS.some((k) => {
+        const v = JSON.parse(localStorage.getItem(k) || "null");
+        return !!(v && v.credential);
+      });
+    } catch {
+      return false;
+    }
+  }
+  window.addEventListener("storage", (e) => {
+    if (!(e.key === null || (CREDENTIAL_KEYS.includes(e.key) && e.newValue === null))) return;
+    setTimeout(() => { if (!credentialKept()) forget(); }, 0);
+  });
 
   /* ------------------------------------------------------------- the frame */
 
@@ -367,7 +398,6 @@ const SessionFrame = (() => {
     close();
     const gen = ++view.gen;
     view.key = key;
-    view.args = { row, fallback };
     // The window stops scrolling and the panel gives its height to the
     // frame, as for the old chat (pages/chat.css).
     document.body.classList.add("chat-open");
@@ -466,7 +496,6 @@ const SessionFrame = (() => {
     unreadHook("closed", view.key);
     view.key = null;
     view.frame = null;
-    view.args = null;
     document.body.classList.remove("chat-open");
   }
 
