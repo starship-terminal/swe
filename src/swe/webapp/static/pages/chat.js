@@ -3929,6 +3929,9 @@ const SessionChat = (() => {
   async function sendText(text, mode, sent = []) {
     const clientId = newClientId();
     const gen = chat.gen, key = chat.key;
+    // Text copied from the new view's draft that this message carries
+    // (pages/session-frame.js): spent once the hub accepts the send.
+    const carriedText = sessionFrame() ? sessionFrame().claim(key, text) : null;
     const names = sent.map((it) => it.name);
     const body = messageBody(text, mode, clientId, sent);
     // Sent files leave the composer; failed ones were never part of it.
@@ -3943,16 +3946,13 @@ const SessionChat = (() => {
       updateWorking();
     }
     const { status, data } = await post(sessionPath(key, "message"), body);
+    // The view's draft is spent even if this chat was left meanwhile.
+    if (status === 202 && carriedText !== null && sessionFrame()) sessionFrame().sent(key, carriedText);
     // Another chat may be open by now; its tray and dots aren't ours.
     if (gen !== chat.gen) return;
     // A fast command.result may already have settled the send (its row
     // left the tray, or its bubble lost .pending): posted() leaves it.
-    if (status === 202) {
-      // A message the new view's draft was copied into is spent (session-frame.js).
-      if (sessionFrame()) sessionFrame().sent(key);
-      posted(clientId, bubble, !!(data && data.waiting));
-      return;
-    }
+    if (status === 202) { posted(clientId, bubble, !!(data && data.waiting)); return; }
     const why = errorText(data) || (status ? `Send failed (${status})` : "Request failed: connection lost");
     noteRefusal(data);
     restoreUploads(sent, status, data);

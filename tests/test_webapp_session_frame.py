@@ -421,13 +421,14 @@ class TestDrafts(NodeCase):
             SessionFrame.carryIn(K);
             const inBox = box.value;
             const whileUnsent = draft().text;     // copied, not moved: it stays until the old chat sends it
+            const given = SessionFrame.claim(K, 'hello');   // chat.js, as the message leaves
             box.value = '';
-            SessionFrame.sent(K);                 // chat.js: the hub took the message
+            SessionFrame.sent(K, given);          // the hub took it
             const files = draft().files.length;
             put('hello');
             SessionFrame._test.carryFromView(K);
             SessionFrame.carryIn(K);
-            SessionFrame.sent(K);
+            SessionFrame.sent(K, SessionFrame.claim(K, 'hello, and more'));   // edited and sent: still this draft
             return { inBox, whileUnsent, files, after: draft(), stored: store.has(t.DRAFT_PREFIX + K) };""")
         self.assertEqual((out["inBox"], out["whileUnsent"]), ("hello", "hello"))
         self.assertEqual(out["files"], 1)   # a draft with files keeps them, without the sent text
@@ -437,16 +438,49 @@ class TestDrafts(NodeCase):
     def test_a_send_does_not_touch_a_draft_that_was_not_carried_or_has_changed_since(self):
         out = self.go("""
             put('typed in the view');
-            SessionFrame.sent(K);                                   // nothing was carried
-            const notCarried = draft().text;
+            const notCarried = SessionFrame.claim(K, 'typed in the view');   // no box received it
+            SessionFrame.sent(K, notCarried);
+            const kept = draft().text;
             SessionFrame._test.carryFromView(K);
+            elements['chat-text'] = { value: '', dispatchEvent() {} };
+            SessionFrame.carryIn(K);
+            const given = SessionFrame.claim(K, 'typed in the view');
             put('typed on in another tab');
-            SessionFrame.sent(K);                                   // the view's draft is not what was given
+            SessionFrame.sent(K, given);                                      // the view's draft is not what was given
             const changed = draft().text;
-            SessionFrame.sent(K);                                   // the record is spent
-            return { notCarried, changed, again: draft().text };""")
-        self.assertEqual(out, {"notCarried": "typed in the view", "changed": "typed on in another tab",
+            SessionFrame.sent(K, given);                                      // and nothing is spent twice
+            return { notCarried, kept, changed, again: draft().text };""")
+        self.assertEqual(out, {"notCarried": None, "kept": "typed in the view", "changed": "typed on in another tab",
                                "again": "typed on in another tab"})
+
+    def test_an_unrelated_send_after_leaving_and_reopening_the_old_chat_keeps_the_draft(self):
+        out = self.go("""
+            put('unsent draft');
+            SessionFrame._test.carryFromView(K);
+            elements['chat-text'] = { value: '', dispatchEvent() {} };
+            SessionFrame.carryIn(K);                                  // the old chat showed it; the person left without sending
+            SessionFrame.carryIn(K);                                  // the same address opened again: an empty box
+            const afterReopen = SessionFrame.claim(K, 'something else entirely');
+            SessionFrame.sent(K, afterReopen);
+            // And a message that does not contain the carried text, from the box that has it, carries nothing.
+            SessionFrame._test.carryFromView(K);
+            SessionFrame.carryIn(K);
+            const unrelated = SessionFrame.claim(K, 'something else entirely');
+            SessionFrame.sent(K, unrelated);
+            return { afterReopen, unrelated, draft: draft().text };""")
+        self.assertEqual(out, {"afterReopen": None, "unrelated": None, "draft": "unsent draft"})
+
+    def test_a_send_accepted_after_the_old_chat_was_left_still_spends_the_draft(self):
+        out = self.go("""
+            put('send me');
+            SessionFrame._test.carryFromView(K);
+            elements['chat-text'] = { value: '', dispatchEvent() {} };
+            SessionFrame.carryIn(K);
+            const given = SessionFrame.claim(K, 'send me');           // the message leaves
+            SessionFrame.carryIn(K);                                  // the person is already in another old chat
+            SessionFrame.sent(K, given);                              // the hub's 202 arrives late
+            return draft().text;""")
+        self.assertEqual(out, "")
 
     def test_text_waiting_for_the_old_chat_does_not_survive_sign_out(self):
         out = self.go("""
@@ -949,19 +983,26 @@ class TestTheOldChatSide(unittest.TestCase):
         self.assertEqual(out["prevented"], 1)
         self.assertIn("could not be saved", out["notes"][0])
 
-    def test_an_accepted_send_tells_the_view_and_a_refused_one_does_not(self):
+    def test_an_accepted_send_tells_the_view_even_when_the_chat_was_left_and_a_refused_one_does_not(self):
         out = self.run_js("""
-            const sent = [];
-            globalThis.SessionFrame = { sent: (k) => sent.push(k) };
-            await T.sendText("one", "steer");
-            const accepted = sent.slice();
+            const spent = [];
+            globalThis.SessionFrame = { claim: (k, text) => (text === 'carried' ? 'the draft' : null), sent: (k, given) => spent.push([k, given]) };
+            await T.sendText("carried", "steer");
+            const accepted = spent.slice();
+            await T.sendText("unrelated", "steer");                // not from the carried box: nothing claimed
+            const unrelated = spent.length;
             answer = () => ({ status: 409, data: { error: { message: "nope" } } });
-            await T.sendText("two", "steer");
+            await T.sendText("carried", "steer");                  // refused: nothing spent
+            const refused = spent.length;
+            answer = () => { T.chat.gen++; return { status: 202, data: {} }; };
+            await T.sendText("carried", "steer");                  // accepted after the chat was left
+            const afterLeaving = spent.length;
             delete globalThis.SessionFrame;
             answer = () => ({ status: 202, data: {} });
             await T.sendText("three", "steer");                    // no frame script: the old chat still sends
-            return { accepted, after: sent.length, posts: posts.length };""")
-        self.assertEqual(out, {"accepted": ["claude:s1"], "after": 1, "posts": 3})
+            return { accepted, unrelated, refused, afterLeaving, posts: posts.length };""")
+        self.assertEqual(out, {"accepted": [["claude:s1", "the draft"]], "unrelated": 1, "refused": 1,
+                               "afterLeaving": 2, "posts": 5})
 
 
 class TestOldChatLink(unittest.TestCase):
@@ -972,7 +1013,7 @@ class TestOldChatLink(unittest.TestCase):
         self.assertIn("sessionFrame().offerHtml(chat.key, chat.row)", text)
         self.assertIn('$("chat-switch")', text)
         self.assertIn('sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "")', text)
-        self.assertIn("sessionFrame().sent(key)", text)
+        self.assertIn("sessionFrame().sent(key, carriedText)", text)
         # The old chat works without the new script.
         self.assertIn('const sessionFrame = () => globalThis.SessionFrame || null;', text)
 

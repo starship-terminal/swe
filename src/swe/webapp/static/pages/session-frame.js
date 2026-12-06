@@ -57,6 +57,9 @@ const SessionFrame = (() => {
     // return of that same text from a new draft), and the text waiting for
     // the old chat that is about to open.
     carried: new Map(), toOld: null,
+    // What the old chat's box now holds from the view's draft: { key, text }.
+    // Set when the text goes in, cleared whenever an old chat opens.
+    boxed: null,
   };
 
   /* ------------------------------------------------------------- routes */
@@ -227,6 +230,8 @@ const SessionFrame = (() => {
   function carryIn(key) {
     const c = view.toOld;
     view.toOld = null;
+    // A new old chat has an empty box, whatever an earlier one held.
+    view.boxed = null;
     if (!c || c.key !== key) return;
     if (readViewDraft(key).text !== c.text) {
       view.carried.delete(key);
@@ -236,15 +241,27 @@ const SessionFrame = (() => {
     if (!box) return;
     box.value = box.value ? `${box.value}\n\n${c.text}` : c.text;
     box.dispatchEvent(new Event("input"));
+    view.boxed = { key, text: c.text };
   }
 
-  /* The old chat sent a message in ``key``. If its box was filled from the
-   * view's draft and that draft is still as it was given, the view's copy
-   * is spent: it goes, so the view never offers a sent text again. Text
-   * lives in the view's draft until the old chat sends it. */
-  function sent(key) {
-    const given = view.carried.get(key);
-    if (given === undefined) return;
+  /* The old chat is about to send ``text`` in ``key`` (chat.js, before the
+   * post). Returns the view's draft text that this send carries, or null:
+   * only a box that received a draft from the view, and a message that
+   * contains it, count. An unrelated send, or one from a box that has since
+   * been opened empty, carries nothing. */
+  function claim(key, text) {
+    const b = view.boxed;
+    if (!b || b.key !== key || !b.text.trim()) return null;
+    return String(text || "").includes(b.text.trim()) ? b.text : null;
+  }
+
+  /* The hub accepted a send that ``claim`` matched to ``given``. The view's
+   * copy is spent, so the view never offers a sent text again, if its draft
+   * is still what was given. Text lives in the view's draft until the old
+   * chat sends it. It does not matter whether the old chat is still on
+   * screen: the claim was made when the message left. */
+  function sent(key, given) {
+    if (typeof given !== "string") return;
     view.carried.delete(key);
     const cur = readViewDraft(key);
     if (cur.text !== given) return;
@@ -257,6 +274,7 @@ const SessionFrame = (() => {
   /* Signed out (app.js pairForget removes the drafts themselves). */
   function forget() {
     view.toOld = null;
+    view.boxed = null;
     view.carried.clear();
   }
 
@@ -404,7 +422,7 @@ const SessionFrame = (() => {
   });
 
   return {
-    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn, sent, forget,
+    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn, claim, sent, forget,
     get key() { return view.key; },
     // Pure helpers and the page's state, for tests.
     _test: { view, viewParam, chatKey, chatHash, flagOf, readFlag, readViewDraft, writeViewDraft, carryFromView,

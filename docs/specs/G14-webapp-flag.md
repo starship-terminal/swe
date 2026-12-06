@@ -187,10 +187,12 @@ for 14 days ([G13](G13-composer.md)); `pairForget` removes them with the
 credential. `session-frame.js` copies text between the two when a person
 uses the link, and never overwrites it. **Carried text lives in the view's
 draft until it is sent or the person edits it away; it is in the old chat's
-box as well while the old chat is open.** The copy in the view is spent the
-moment the old chat sends a message from that box (the hub answered 202), if
-the view's draft is still what was given, so the view never offers a sent
-text again:
+box as well while the old chat is open.** The copy in the view is spent when
+the hub accepts (202) a message that left the box that received it and
+contains the carried text, if the view's draft is still what was given, so
+the view never offers a sent text again. An unrelated message, or one from an
+old chat opened empty since, spends nothing; the match is made as the message
+leaves, so a 202 that arrives after the old chat was left still counts:
 
 | From | To | What happens |
 |---|---|---|
