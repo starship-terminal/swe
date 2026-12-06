@@ -1,4 +1,5 @@
 import type { CompactedItem, ErrorItem, LiveText, RequestItem } from "../core";
+import { useChanges } from "../features/changes";
 import { useDeviceWords } from "../multidevice";
 import { cx, Icon, InlineText, Prose, Spinner, StateArrow } from "../ui";
 import { clip, plural } from "./format";
@@ -147,13 +148,33 @@ const ENDED: Record<string, string> = {
 export function FooterRow({ footer }: { footer: TurnFooter }) {
   const ended = footer.turn.status !== undefined && footer.turn.status !== "completed" ? ENDED[footer.turn.status] : undefined;
   const bad = footer.turn.status === "failed" || footer.turn.status === "keeper_lost";
+  // G19: the keeper's change set opens the changes panel, and its checkpoint offers Restore.
+  const changes = useChanges();
+  const seq = footer.changeSeq;
+  const stat = (
+    <>
+      {plural(footer.files, "file")} <span className="text-success">+{footer.added}</span> <span className="text-danger-text">−{footer.removed}</span>
+    </>
+  );
+  const link =
+    "rounded-control underline-offset-2 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-interactive";
   return (
     <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-row="footer">
       {footer.files > 0 ? (
-        <span>
-          {plural(footer.files, "file")} <span className="text-success">+{footer.added}</span> <span className="text-danger-text">−{footer.removed}</span>
-        </span>
+        changes !== null && seq !== undefined ? (
+          <button aria-label={`Changes: ${plural(footer.files, "file")}, ${footer.added} lines added, ${footer.removed} removed`} className={link} data-footer="changes" onClick={() => changes.open(seq)} type="button">
+            {stat}
+          </button>
+        ) : (
+          <span>{stat}</span>
+        )
       ) : null}
+      {changes !== null && seq !== undefined && footer.checkpointId !== undefined && changes.canRestore ? (
+        <button className={link} data-footer="restore" onClick={() => changes.open(seq, { restore: true })} type="button">
+          Restore to before this turn
+        </button>
+      ) : null}
+      {footer.skippedNote !== undefined ? <span data-footer="skipped">{footer.skippedNote}</span> : null}
       {ended !== undefined ? (
         <span className={cx("flex items-center gap-1.5", bad ? "text-danger-text" : "text-secondary")}>
           <StateArrow colour={bad ? "red" : "grey"} />

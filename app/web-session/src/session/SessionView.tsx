@@ -9,6 +9,7 @@ import { rowLabels } from "./model";
 import { Timeline } from "./Timeline";
 import { TimelineBoundary } from "./RowBoundary";
 import { StateArrow } from "../ui";
+import { ChangesProvider } from "../features/changes";
 
 /**
  * The session view over a store: header, connection banner, timeline and the composer (G13). The
@@ -38,15 +39,16 @@ export function SessionView({ store, sessionKey, now = Date.now }: { store: Sess
           </p>
         </div>
       ) : null}
-      {/* The composer floats over the bottom of the timeline: it reports its height as --sv-composer-h on this host. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* The composer floats over the bottom of the timeline: it reports its height as --sv-composer-h on this host.
+          The changes panel (G19) sits beside them on a wide screen and over them on a phone. */}
+      <ChangesProvider store={store}>
         <TimelineBoundary>
           <Timeline store={store} />
         </TimelineBoundary>
         <Guard message="The message box could not be shown. Reload the page to try again; what you typed is kept." part="composer">
           <Composer sessionKey={sessionKey} store={store} />
         </Guard>
-      </div>
+      </ChangesProvider>
     </div>
   );
 }

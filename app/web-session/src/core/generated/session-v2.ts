@@ -19,6 +19,7 @@ export const PROTOCOL = {
     "require_keeper",
     "command_lookup",
     "session_options",
+    "checkpoint_restore",
     "session_runtime"
   ]
 } as const;
@@ -47,6 +48,13 @@ export type ChangedFile = {
   kind: "add" | "delete" | "modify";
   added?: number;
   removed?: number;
+  from?: string;
+  to?: string;
+  diff?: string;
+  binary?: boolean;
+  big?: boolean;
+  unsure?: boolean;
+  no_diff?: "budget" | "long" | "secret";
 };
 
 export type QueuedMessage = {
@@ -143,6 +151,9 @@ export type ApprovalResolvedEvent = {
 
 export type ChangesUpdatedData = {
   files: ChangedFile[];
+  cause?: "restore" | "turn";
+  checkpoint_id?: string;
+  more?: number;
 };
 
 export type ChangesUpdatedEvent = {
@@ -160,6 +171,7 @@ export type CheckpointCreatedData = {
   checkpoint_id: string;
   files?: number;
   note?: string;
+  skipped?: boolean;
 };
 
 export type CheckpointCreatedEvent = {
@@ -177,6 +189,7 @@ export type CheckpointRestoredData = {
   checkpoint_id: string;
   files?: number;
   by?: string;
+  undo_id?: string;
 };
 
 export type CheckpointRestoredEvent = {
@@ -576,6 +589,7 @@ export type Checkpoint = {
   checkpoint_id: string;
   files?: number;
   note?: string;
+  skipped?: boolean;
   seq: number;
   ts: number;
   turn_id?: string;

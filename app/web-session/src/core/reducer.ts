@@ -19,11 +19,13 @@
 //
 // What the reducer cannot do on its own it returns as an `Effect`.
 import {
+  CHANGE_SETS_KEPT,
   COMMANDS_KEPT,
   EARLY_ANSWERS_KEPT,
   emptySession,
   indexGet,
   indexSet,
+  type ChangeSet,
   type CheckpointInfo,
   type CheckpointItem,
   type CommandRecord,
@@ -469,6 +471,7 @@ function applyTimeline(s: SessionState, frame: Frame, live: boolean): void {
             checkpointId: frame.data.checkpoint_id,
             files: frame.data.files,
             note: frame.type === "checkpoint.created" ? frame.data.note : undefined,
+            skipped: frame.type === "checkpoint.created" ? frame.data.skipped : undefined,
             by: frame.type === "checkpoint.restored" ? frame.data.by : undefined,
           }),
         );
@@ -578,17 +581,42 @@ function applyCheckpoint(s: SessionState, frame: FrameOf<"checkpoint.created"> |
       checkpoint_id: frame.data.checkpoint_id,
       files: frame.data.files,
       note: frame.data.note,
+      skipped: frame.data.skipped,
       seq,
       ts: frame.ts,
       turn_id: frame.turn_id,
       restoredSeq: known?.restoredSeq,
+      undoId: known?.undoId,
+      restoredBy: known?.restoredBy,
     });
     s.checkpoints = upsertBy(s.checkpoints, (c) => c.checkpoint_id === info.checkpoint_id, info);
   } else {
+    const undoId = frame.data.undo_id;
     s.checkpoints = s.checkpoints.map((c) =>
-      c.checkpoint_id === frame.data.checkpoint_id && (c.restoredSeq ?? -1) < seq ? { ...c, restoredSeq: seq } : c,
+      c.checkpoint_id === frame.data.checkpoint_id && (c.restoredSeq ?? -1) < seq
+        ? defined<CheckpointInfo>({ ...c, restoredSeq: seq, undoId, restoredBy: frame.command_id })
+        : c,
     );
   }
+}
+
+/** One turn's (or one restore's) change set, by `seq`: a repeat changes nothing, one out of order goes in its place. */
+function applyChangeSet(s: SessionState, frame: FrameOf<"changes.updated">, seq: number): void {
+  if (seq <= 0) return;
+  const at = s.changeSets.findIndex((set) => set.seq >= seq);
+  if (at >= 0 && (s.changeSets[at] as ChangeSet).seq === seq) return;
+  const set = defined<ChangeSet>({
+    seq,
+    ts: frame.ts,
+    turnId: frame.turn_id,
+    commandId: frame.command_id,
+    cause: frame.data.cause,
+    checkpointId: frame.data.checkpoint_id,
+    files: frame.data.files,
+    more: frame.data.more,
+  });
+  const next = at < 0 ? [...s.changeSets, set] : [...s.changeSets.slice(0, at), set, ...s.changeSets.slice(at)];
+  s.changeSets = next.length > CHANGE_SETS_KEPT ? next.slice(next.length - CHANGE_SETS_KEPT) : next;
 }
 
 /**
@@ -604,7 +632,7 @@ function applyMessages(s: SessionState, messages: readonly Frame[]): void {
     else if (event.type === "plan.updated") applyPlanAt(s, event);
     else if (event.type === "checkpoint.created" || event.type === "checkpoint.restored") {
       applyCheckpoint(s, event, seqOf(event));
-    }
+    } else if (event.type === "changes.updated") applyChangeSet(s, event, seqOf(event));
   }
 }
 
@@ -875,6 +903,7 @@ export function reduce(state: SessionState, frame: Frame): Reduced {
       }
       break;
     case "changes.updated":
+      applyChangeSet(s, frame, seq);
       if (!stale(s, frame, "changes.updated")) {
         s.changes = frame.data.files;
         mark(s, frame, "changes.updated");

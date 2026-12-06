@@ -3,6 +3,8 @@
 // outbox sends are still worth showing. The core keeps the journal as one flat list (`session.items`);
 // grouping it is this file's job (G11, "No coalescing in the core").
 import type {
+  ChangeSet,
+  CheckpointInfo,
   CheckpointItem,
   CompactedItem,
   ErrorItem,
@@ -16,6 +18,7 @@ import type {
   ToolItem,
   TurnInfo,
 } from "../core";
+import { changeSetOfTurn, checkpointOfTurn } from "../features/checkpoints/plan";
 import { diffStat } from "./format";
 import { planAnchor, type Anchored, type PlanRow } from "../features/plan/model";
 import { isTaskStep, taskAnchors, taskIds, type TaskRow } from "../features/tasks/model";
@@ -47,10 +50,16 @@ export interface TurnFooter {
   kind: "footer";
   key: string;
   turn: TurnInfo;
-  /** The files this turn's tools changed, counted once each. */
+  /** The files this turn changed, counted once each: the keeper's measure when it took one (G19), else the tools'. */
   files: number;
   added: number;
   removed: number;
+  /** The `seq` of the keeper's change set for this turn (G19): the changes panel opens on it. */
+  changeSeq?: number;
+  /** The checkpoint the turn started from, when one was taken (G19). */
+  checkpointId?: string;
+  /** Why no checkpoint was taken before this turn, when the keeper skipped it (G19). */
+  skippedNote?: string;
 }
 
 export type Row =
@@ -137,6 +146,13 @@ function group(entries: WorkEntry[], turnId: string | undefined): WorkGroup {
 interface Segment {
   turnId: string | undefined;
   items: RunItem[];
+  /** A restore's own run (G19): nothing that comes after joins it. */
+  closed?: boolean;
+}
+
+/** A checkpoint event with no turn: a restore's (G19), which belongs to no turn's work. */
+function restoreEvent(item: RunItem): boolean {
+  return item.kind === "checkpoint" && item.turnId === undefined;
 }
 
 /** The items with the anchored rows between them, by `seq` (an anchor at -1 goes first). */
@@ -156,12 +172,19 @@ function merged(items: readonly TimelineItem[], anchors: readonly Anchored<PlanR
   return out;
 }
 
-/** Split the journal into runs of one turn. An item with no turn (an error, say, or an anchored row) stays with the run before it. */
+/**
+ * Split the journal into runs of one turn. An item with no turn (an error, say, or an anchored row) stays with the run
+ * before it, except a restore's checkpoint events, which make a run of their own: they would stretch that turn's
+ * "Worked for" otherwise.
+ */
 function segments(items: readonly RunItem[]): Segment[] {
   const out: Segment[] = [];
   for (const item of items) {
     const last = out[out.length - 1];
-    if (last === undefined || (item.turnId !== undefined && item.turnId !== last.turnId && last.turnId !== undefined)) {
+    if (restoreEvent(item)) {
+      if (last !== undefined && last.closed === true) last.items.push(item);
+      else out.push({ turnId: undefined, items: [item], closed: true });
+    } else if (last === undefined || last.closed === true || (item.turnId !== undefined && item.turnId !== last.turnId && last.turnId !== undefined)) {
       out.push({ turnId: item.turnId, items: [item] });
     } else {
       if (last.turnId === undefined && item.turnId !== undefined) last.turnId = item.turnId;
@@ -171,11 +194,56 @@ function segments(items: readonly RunItem[]): Segment[] {
   return out;
 }
 
-function footerFor(turn: TurnInfo, items: readonly RunItem[]): TurnFooter | null {
+/**
+ * Whether a change set has a file a restore would change: one that names what it held before and after, and is not
+ * a file the keeper is unsure the agent made (a restore keeps those).
+ */
+function restorable(set: ChangeSet | undefined): boolean {
+  return (
+    set !== undefined &&
+    set.files.some((file) => (file.from !== undefined || file.to !== undefined) && !(file.kind === "add" && file.unsure === true))
+  );
+}
+
+function footerFor(
+  turn: TurnInfo,
+  items: readonly RunItem[],
+  sets: readonly ChangeSet[] = [],
+  checkpoints: readonly CheckpointInfo[] = [],
+): TurnFooter | null {
   if (turn.status === undefined && turn.endedAt === undefined) return null;
   const paths = new Set<string>();
   let added = 0;
   let removed = 0;
+  // G19: what the keeper measured on disk wins over what the tools said they did.
+  const measured = changeSetOfTurn(sets, turn.id);
+  const checkpoint = checkpointOfTurn(checkpoints, turn.id);
+  const extra = {
+    ...(measured === undefined ? {} : { changeSeq: measured.seq }),
+    // Restore is offered only on what the keeper measured (each file names what it held before and after).
+    ...(checkpoint === undefined || checkpoint.skipped === true || !restorable(measured) ? {} : { checkpointId: checkpoint.checkpoint_id }),
+    ...(checkpoint?.skipped === true ? { skippedNote: checkpoint.note ?? "No checkpoint was taken before this turn." } : {}),
+  };
+  if (measured !== undefined) {
+    let measuredAdded = 0;
+    let measuredRemoved = 0;
+    for (const file of measured.files) {
+      measuredAdded += file.added ?? 0;
+      measuredRemoved += file.removed ?? 0;
+    }
+    const files = measured.files.length + (measured.more ?? 0);
+    // Measured, and the folder is as the turn found it: nothing to say, whatever the tools edited on the way.
+    if (files === 0 && (turn.status === undefined || turn.status === "completed") && extra.skippedNote === undefined) return null;
+    return {
+      kind: "footer",
+      key: `footer-${turn.id}`,
+      turn,
+      files,
+      added: measuredAdded,
+      removed: measuredRemoved,
+      ...extra,
+    };
+  }
   for (const item of items) {
     if (item.kind !== "tool" || item.fileEdits === undefined) continue;
     for (const edit of item.fileEdits) {
@@ -186,8 +254,8 @@ function footerFor(turn: TurnInfo, items: readonly RunItem[]): TurnFooter | null
     }
   }
   const failed = turn.status !== undefined && turn.status !== "completed";
-  // A turn that changed nothing and ended well has nothing to say under it.
-  if (!failed && paths.size === 0) return null;
+  // A turn that changed nothing and ended well has nothing to say under it, unless its checkpoint was skipped.
+  if (!failed && paths.size === 0 && extra.skippedNote === undefined) return null;
   return {
     kind: "footer",
     key: `footer-${turn.id}`,
@@ -195,6 +263,7 @@ function footerFor(turn: TurnInfo, items: readonly RunItem[]): TurnFooter | null
     files: paths.size,
     added,
     removed,
+    ...extra,
   };
 }
 
@@ -243,7 +312,7 @@ function segmentRows(segment: Segment): Row[] {
 
 /** The parts of the session the timeline reads: a view selects these one by one, so a ping redraws nothing. */
 export type TimelineInput = Pick<SessionState, "items" | "live" | "turns" | "stopped" | "openTurn" | "phase"> &
-  Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps">>;
+  Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps" | "changeSets" | "checkpoints">>;
 
 /** The last row that is not an anchored one (the plan card, a task): an anchored row never says whether work goes on. */
 function lastFlowRow(rows: readonly Row[]): Row | undefined {
@@ -296,7 +365,7 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
       // A subagent's steps sit in its task row, but what they changed is still the turn's (G20).
       const steps = ids.size === 0 ? [] : session.items.filter((item) => item.turnId === turn.id && isTaskStep(item, ids));
       const turnItems = [...runs.filter((other) => other.turnId === turn.id).flatMap((other) => other.items), ...steps];
-      const footer = footerFor(turn, turnItems);
+      const footer = footerFor(turn, turnItems, session.changeSets, session.checkpoints);
       if (footer !== null) rows.push(footer);
     }
   });
@@ -360,7 +429,15 @@ export function rowsEqual(a: Row, b: Row): boolean {
     }
     case "footer": {
       const other = b as TurnFooter;
-      return a.turn === other.turn && a.files === other.files && a.added === other.added && a.removed === other.removed;
+      return (
+        a.turn === other.turn &&
+        a.files === other.files &&
+        a.added === other.added &&
+        a.removed === other.removed &&
+        a.changeSeq === other.changeSeq &&
+        a.checkpointId === other.checkpointId &&
+        a.skippedNote === other.skippedNote
+      );
     }
     case "working":
       return true;

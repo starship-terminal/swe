@@ -101,6 +101,11 @@ const theme = params.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
 
 const transport = new Script();
+// `/v1/status` lists what the hub can do, as a real hub does; a scene that needs another list answers it again.
+transport.on("/v1/status", () => ({
+  status: 200,
+  body: { ok: true, v: 1, protocols: [1, 2], features: ["sync_v2", "snapshot", "command_id", "command_lookup", "checkpoint_restore"], boot_id: "screens" },
+}));
 const env = new Env();
 const store = createSessionStore({
   sessionKey: KEY,
@@ -117,6 +122,42 @@ let deviceList: unknown = { devices: [] };
 const directory = new DeviceDirectory({ read: async () => ({ status: 200, body: deviceList }) });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// G19: a turn that changed three files (and, in some scenes, made a file the keeper is not sure the agent made).
+const CHANGED = [
+  { path: "src/app.py", kind: "modify", from: "A0", to: "A1", added: 2, removed: 1, diff: "--- a/src/app.py\n+++ b/src/app.py\n@@ -1,3 +1,4 @@\n def total(items):\n-    return sum(items)\n+    clean = [i for i in items if i is not None]\n+    return sum(clean)\n \n" },
+  { path: "tests/test_app.py", kind: "add", to: "T1", added: 3, removed: 0, diff: "--- /dev/null\n+++ b/tests/test_app.py\n@@ -0,0 +1,3 @@\n+from app import total\n+def test_none():\n+    assert total([1, None]) == 1" },
+  { path: "notes/old.md", kind: "delete", from: "O0", added: 0, removed: 4, no_diff: "long" },
+];
+const APPEARED = { path: ".env", kind: "add", to: "E1", added: 1, removed: 0, unsure: true, no_diff: "secret" };
+
+function changedTurn(files: unknown[], checkpoint: Record<string, unknown> = { checkpoint_id: "cp-9", files: 41 }): Frame[] {
+  const at = (type: string, seq: number, data: unknown, turn = true): Frame =>
+    ({ v: 2, type, session: KEY, seq, ts: 1760000100 + seq, ...(turn ? { turn_id: "t9" } : {}), data }) as unknown as Frame;
+  return [
+    at("turn.started", 90, {}),
+    at("session.state", 91, { state: "running" }, false),
+    // The keeper's order: the person's message, then the checkpoint (logged once `send_turn` returned the turn id).
+    at("message.completed", 92, { id: "u9", kind: "user", text: "Skip missing values in total()" }),
+    at("checkpoint.created", 93, checkpoint),
+    at("message.completed", 94, { id: "a9", kind: "assistant", text: "total() now skips None, with a test for it." }),
+    at("turn.ended", 95, { status: "completed" }),
+    ...(files.length > 0 ? [at("changes.updated", 96, { files, cause: "turn", checkpoint_id: checkpoint["checkpoint_id"] })] : []),
+    at("session.state", 97, { state: "idle" }, false),
+  ];
+}
+
+/** The keeper's answer to a restore, on the stream, as it comes after the hub's 200. */
+function restored(commandId: string, note: string): Frame[] {
+  const at = (type: string, seq: number, data: unknown): Frame => ({ v: 2, type, session: KEY, seq, ts: 1760000200 + seq, command_id: commandId, data }) as unknown as Frame;
+  return [
+    at("command.receipt", 100, { status: "accepted", op: "restore" }),
+    at("checkpoint.created", 101, { checkpoint_id: "cp-pre", files: 41, note: "Saved before a restore" }),
+    at("changes.updated", 102, { files: CHANGED.map((f) => ({ ...f, from: f.to, to: f.from, diff: undefined, no_diff: undefined })), cause: "restore", checkpoint_id: "cp-9" }),
+    at("checkpoint.restored", 103, { checkpoint_id: "cp-9", files: 3, undo_id: "cp-pre" }),
+    at("command.result", 104, { op: "restore", ok: true, note }),
+  ];
+}
 
 function entry(over: Partial<OutboxEntry> & Pick<OutboxEntry, "commandId" | "text" | "status">): OutboxEntry {
   return { session: KEY, attachments: [], mode: "queue", createdAt: Date.now(), attempts: 1, ...over };
@@ -198,6 +239,37 @@ async function run(): Promise<void> {
     case "gone":
       transport.end({ kind: "http", status: 404 });
       break;
+    case "changes":
+    case "changes-diff":
+    case "restore-confirm":
+      transport.frames(...all, ...changedTurn(CHANGED));
+      break;
+    case "restore-kept":
+    case "restore-done":
+      transport.frames(...all, ...changedTurn([...CHANGED, APPEARED]));
+      transport.on("/restore", (_path, request) => {
+        const commandId = ((request as JsonRequest).body as { command_id: string }).command_id;
+        setTimeout(() => transport.frames(...restored(commandId, "Restored 3 files. Kept .env: the checkpoint did not look there, so the restore cannot be sure the agent made it.")), 50);
+        return { status: 200, body: { ok: true, receipt: "accepted", command_id: commandId } };
+      }, "POST");
+      break;
+    case "restore-refused":
+      transport.frames(...all, ...changedTurn(CHANGED));
+      transport.on(
+        "/restore",
+        () => ({
+          status: 409,
+          body: { ok: false, error: { code: "restore_refused", message: "Nothing was restored: 1 file changed outside the agent's turns: src/app.py." } },
+        }),
+        "POST",
+      );
+      break;
+    case "restore-nothing":
+      transport.frames(...all, ...changedTurn([APPEARED]));
+      break;
+    case "checkpoint-skipped":
+      transport.frames(...all, ...changedTurn(CHANGED, { checkpoint_id: "cp-9", skipped: true, note: "No checkpoint: this folder has more than 50,000 files." }));
+      break;
     case "hub-down":
       // A session that loaded, and then three attempts to get any answer failed.
       transport.frames(...all);
@@ -243,13 +315,18 @@ async function run(): Promise<void> {
   }
 }
 
-/** `?click=Worked for|Edit src` presses, in order, the first button whose text starts with each part. */
+/**
+ * `?click=Worked for|Edit src` presses, in order, the first button whose text starts with each part, `gap` ms apart
+ * (120 by default; a confirm that settles for 500 ms needs more).
+ */
 async function clicks(): Promise<void> {
+  const gap = Number(params.get("gap") ?? "120");
   for (const label of (params.get("click") ?? "").split("|").filter(Boolean)) {
-    await sleep(120);
+    await sleep(gap);
     const found = Array.from(document.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim().startsWith(label));
     found?.click();
   }
+  if (params.has("gap")) await sleep(gap);
 }
 
 Object.assign(window, { __scene: { store, transport, env, fixture, showSends, entry, timers: frozen } });

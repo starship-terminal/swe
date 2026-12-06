@@ -56,6 +56,9 @@ import {
 import { sessionPath, type JsonResponse, type Transport } from "./transport";
 import type { Frame, MessagesPage, Snapshot } from "./types";
 
+/** What `/v1/status` lists when `POST .../restore` exists (G19). */
+export const FEATURE_CHECKPOINT_RESTORE = "checkpoint_restore";
+
 export interface SessionStoreOptions {
   sessionKey: string;
   transport: Transport;
@@ -131,8 +134,19 @@ export interface SessionStoreState {
   respond(requestId: string, decision: string): Promise<ActionResult>;
   /** Stop the turn. Needs a live connection. */
   interrupt(): Promise<ActionResult>;
-  /** Restore the files to a checkpoint. Needs a live connection. */
-  restore(checkpointId: string): Promise<ActionResult>;
+  /**
+   * Restore the files to a checkpoint (G19). Needs a live connection. `at` is the `seq` of the newest checkpoint or
+   * change event the confirm was drawn from, and `files` how many files it listed (left out when the list was cut):
+   * the keeper refuses when either no longer holds.
+   */
+  restore(checkpointId: string, at?: number, files?: number): Promise<ActionResult>;
+  /** Whether the hub lists `checkpoint_restore` (null while not known): Restore is offered only then. */
+  restoreSupported: boolean | null;
+  /**
+   * What the hub stored for a command (`GET .../commands/{id}`, G31): its receipt, its reason and its result. Null
+   * when the hub does not know it or could not be asked. For a view waiting on a result a reconnect may have skipped.
+   */
+  lookupCommand(commandId: string): Promise<{ receipt?: string; reason?: string; result?: { ok: boolean; note?: string } } | null>;
   /** Stop one running subagent or background task (G20): `stop_task` through `POST .../command`, one fresh command id. Needs a live connection. */
   stopTask(taskId: string): Promise<ActionResult>;
   /**
@@ -577,6 +591,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       featuresBoot = "";
       optionsSupported = null;
       refreshOptions();
+      if (get().restoreSupported !== null) set({ restoreSupported: null });
     };
 
     const fetchFeatures = async (attempt: number): Promise<void> => {
@@ -599,6 +614,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         features = { requireKeeper: listed.includes(FEATURE_REQUIRE_KEEPER), lookup: listed.includes(FEATURE_COMMAND_LOOKUP) };
         optionsSupported = listed.includes(FEATURE_SESSION_OPTIONS);
         refreshOptions();
+        set({ restoreSupported: listed.includes(FEATURE_CHECKPOINT_RESTORE) });
         outbox?.featuresChanged();
         return;
       }
@@ -688,6 +704,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       outbox: { entries: [], persistent: false, note: "", paused: null, inFlight: null, owner: "", loading: false, storageDown: false },
       sends: [],
       sessionOptions: { known: false, turnOpen: false },
+      restoreSupported: null,
       started: false,
 
       start() {
@@ -816,8 +833,34 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         return sendOption(name, value);
       },
 
-      restore: (checkpointId) =>
-        gated((commandId) => post("restore", { checkpoint_id: checkpointId, command_id: commandId })),
+      lookupCommand: async (commandId) => {
+        let response: JsonResponse;
+        try {
+          response = await transport.json(sessionPath(key, `commands/${encodeURIComponent(commandId)}`));
+        } catch {
+          return null;
+        }
+        if (response.status !== 200) return null;
+        const body = (response.body ?? {}) as { command_id?: unknown; receipt?: unknown; reason?: unknown; result?: unknown };
+        if (body.command_id !== commandId) return null;
+        const raw = body.result as { ok?: unknown; note?: unknown } | null | undefined;
+        return {
+          ...(typeof body.receipt === "string" ? { receipt: body.receipt } : {}),
+          ...(typeof body.reason === "string" && body.reason !== "" ? { reason: body.reason } : {}),
+          ...(raw !== null && typeof raw === "object"
+            ? { result: { ok: raw.ok === true, ...(typeof raw.note === "string" && raw.note !== "" ? { note: raw.note } : {}) } }
+            : {}),
+        };
+      },
+      restore: (checkpointId, at, files) =>
+        gated((commandId) =>
+          post("restore", {
+            checkpoint_id: checkpointId,
+            ...(at === undefined ? {} : { at }),
+            ...(files === undefined ? {} : { files }),
+            command_id: commandId,
+          }),
+        ),
 
       async continueInSwe() {
         const refusal = gateConnected(get().connection, get().session);

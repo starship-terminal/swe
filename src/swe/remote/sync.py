@@ -59,11 +59,14 @@ LIVE_SESSIONS_MAX = 512
 LIVE_PER_SESSION_MAX = 32
 
 # Durable events that are bookkeeping, not something a timeline draws:
-# the state they carry is in a snapshot's own fields.
+# the state they carry is in a snapshot's own fields. ``changes.updated``
+# is not: each one is a turn's (or a restore's) change set, and the
+# changes panel and a restore's plan need every one, not only the last
+# (G19).
 BOOKKEEPING_TYPES = frozenset({
     "session.state", "session.caps", "session.options", "queue.updated",
     "command.receipt",
-    "command.result", "usage.updated", "changes.updated", "notify",
+    "command.result", "usage.updated", "notify",
     "tool.updated",
 })
 TIMELINE_TYPES = ev.DURABLE_TYPES - BOOKKEEPING_TYPES

@@ -94,9 +94,12 @@ export function Timeline({ store }: { store: SessionStore }) {
     const held = new Set(queue.map((item) => item.command_id));
     return allSends.filter((send) => !held.has(send.commandId));
   }, [allSends, queue]);
+  // G19: the keeper's change sets and checkpoints give each turn's footer its counts and its Restore.
+  const changeSets = useSessionStore(store, (s) => s.session.changeSets);
+  const checkpoints = useSessionStore(store, (s) => s.session.checkpoints);
   const rows = useMemo(
-    () => buildRows({ items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps }, sends),
-    [items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, sends],
+    () => buildRows({ items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints }, sends),
+    [items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints, sends],
   );
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
