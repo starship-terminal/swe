@@ -5092,6 +5092,81 @@ class TestLocalApi(SatelliteCase):
         writer.join(WAIT)
         self.assertEqual(agent_mod.load_local(self.sat_home), other)
 
+    def test_a_replacement_starting_during_close_keeps_its_record(self):
+        # The review's race, with the real start(0) of a second API: it
+        # runs while the old one is between its ownership check and its
+        # save. The lock makes it wait, so its record is the one left.
+        old = self.agent.api
+        new = agent_mod.LocalApi(old.state, self.sat_home)
+        self.addCleanup(new.close)
+        real_load = agent_mod.load_local
+        replacement = threading.Thread(target=lambda: new.start(0))
+
+        def load_then_replacement_starts(home=None):
+            conf = real_load(home)
+            if threading.current_thread() is threading.main_thread() \
+                    and not replacement.is_alive() and new.server is None:
+                replacement.start()
+                time.sleep(0.3)  # inside the old service's read
+            return conf
+
+        with patch.object(agent_mod, "load_local", load_then_replacement_starts):
+            old.close()
+        replacement.join(WAIT)
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertIsNotNone(new.server)
+        self.assertEqual((conf.get("url"), conf.get("port"), conf.get("pid")),
+                         (f"http://127.0.0.1:{new.port}", new.port, os.getpid()))
+
+    def test_two_first_uses_agree_on_one_token(self):
+        home = temp_dir(self)
+        tokens = []
+        barrier = threading.Barrier(4)
+
+        def first_use():
+            barrier.wait(WAIT)
+            tokens.append(agent_mod.local_token(home))
+
+        threads = [threading.Thread(target=first_use) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(WAIT)
+        self.assertEqual(len(tokens), 4)
+        self.assertEqual(len(set(tokens)), 1, tokens)
+        self.assertEqual(agent_mod.load_local(home)["token"], tokens[0])
+
+    def test_a_serving_api_puts_its_record_back(self):
+        api = self.agent.api
+        api.close()
+        api.heal_interval = 0.05
+        port = api.start(0)
+        path = agent_mod.local_file_for(self.sat_home)
+        path.unlink()
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline and not path.exists():
+            time.sleep(0.02)
+        conf = agent_mod.load_local(self.sat_home)
+        self.assertEqual((conf["token"], conf["port"], conf["pid"]),
+                         (self.token, port, os.getpid()))
+        # A record naming another live service is never touched.
+        other = {"token": self.token, "url": "http://127.0.0.1:2", "port": 2,
+                 "pid": os.getppid()}
+        path.write_text(json.dumps(other))
+        time.sleep(0.3)
+        self.assertEqual(agent_mod.load_local(self.sat_home), other)
+        # A dead one is replaced.
+        path.write_text(json.dumps({**other, "pid": 999999}))
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline \
+                and agent_mod.load_local(self.sat_home).get("pid") != os.getpid():
+            time.sleep(0.02)
+        self.assertEqual(agent_mod.load_local(self.sat_home)["port"], port)
+        # Closed, it stops healing and forgets the address.
+        api.close()
+        time.sleep(0.2)
+        self.assertEqual(agent_mod.load_local(self.sat_home), {"token": self.token})
+
     def test_closing_leaves_another_processs_record_alone(self):
         path = agent_mod.local_file_for(self.sat_home)
         other = {"token": self.token, "url": "http://127.0.0.1:1",

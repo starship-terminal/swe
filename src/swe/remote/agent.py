@@ -265,6 +265,7 @@ def _get_bytes(hub: str, path: str, credential: str,
 
 LOCAL_FILE = "local.json"          # the loopback API's token and address
 LOCAL_PORT = 8476                  # one below the hub's DEFAULT_PORT
+LOCAL_HEAL_S = 5.0                 # how often a serving API checks its record
 LOCAL_HOST = "127.0.0.1"
 # What a loopback caller is recorded as (commands, read state).
 LOCAL_DEVICE = "local"
@@ -309,20 +310,39 @@ def local_token(home: Path | None = None) -> str:
     """The loopback API's bearer token, made on first use and kept for
     good in ``local.json`` (mode 0600). Never printed, logged or
     returned by a route: a caller reads it from the file, which is the
-    proof that it runs as this account."""
-    conf = load_local(home) or {}
-    token = conf.get("token")
-    if isinstance(token, str) and len(token) >= _TOKEN_BYTES:
-        path = local_file_for(home)
-        try:
-            if path.stat().st_mode & 0o077:
-                os.chmod(path, 0o600)
-        except OSError:
-            pass
+    proof that it runs as this account. The read and the first write
+    hold the file's lock, so two processes starting at once agree on one
+    token."""
+    path = local_file_for(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locked_beside(path):
+        conf = load_local(home) or {}
+        token = conf.get("token")
+        if isinstance(token, str) and len(token) >= _TOKEN_BYTES:
+            try:
+                if path.stat().st_mode & 0o077:
+                    os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return token
+        token = secrets.token_hex(_TOKEN_BYTES)
+        _save_local(home, {**conf, "token": token})
         return token
-    token = secrets.token_hex(_TOKEN_BYTES)
-    _save_local(home, {**conf, "token": token})
-    return token
+
+
+def _pid_alive(pid) -> bool:
+    """Whether ``pid`` names a running process (of any user)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def local_port_for(home: Path | None = None) -> int:
@@ -440,6 +460,10 @@ class LocalApi:
         self.server = None
         self.thread: threading.Thread | None = None
         self.port = 0
+        # The record's self-heal: how often a serving API checks that
+        # local.json still names it (``_heal_loop``).
+        self.heal_interval = LOCAL_HEAL_S
+        self._healing: threading.Event | None = None
 
     @property
     def local_token(self) -> str:
@@ -467,21 +491,66 @@ class LocalApi:
             name="swe-local-api", daemon=True)
         self.thread.start()
         try:
-            path = local_file_for(self.home)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with locked_beside(path):
-                _save_local(self.home, {
-                    **(load_local(self.home) or {}), "token": token,
-                    "url": f"http://{LOCAL_HOST}:{self.port}",
-                    "port": self.port, "pid": os.getpid()})
+            self._record(force=True)
         except OSError:
             logger.warning("could not record the local API's address")
+        stop = threading.Event()
+        self._healing = stop
+        threading.Thread(target=self._heal_loop, args=(stop,),
+                         name="swe-local-api-record", daemon=True).start()
         return self.port
+
+    def _mine(self) -> dict:
+        return {"url": f"http://{LOCAL_HOST}:{self.port}",
+                "port": self.port, "pid": os.getpid()}
+
+    def _record(self, force: bool = False) -> bool:
+        """Write this API's address into local.json, under the file's
+        lock. ``force`` (at start) always writes; otherwise a record that
+        already names this API is left as is, and one naming another live
+        service is never touched. True when it wrote."""
+        path = local_file_for(self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with locked_beside(path):
+            conf = load_local(self.home) or {}
+            mine = self._mine()
+            if not force:
+                # Checked under the lock: close() drops the server before
+                # it clears the record under this lock, so a heal that got
+                # here late can never write the address back after it.
+                if self.server is None:
+                    return False
+                if all(conf.get(k) == v for k, v in mine.items()) \
+                        and conf.get("token") == self.local_token:
+                    return False
+                other = conf.get("pid")
+                if conf.get("url") and other != os.getpid() \
+                        and _pid_alive(other):
+                    return False
+            _save_local(self.home, {**conf, "token": self.local_token,
+                                    **mine})
+            return True
+
+    def _heal_loop(self, stop: threading.Event) -> None:
+        """While serving, put this API's record back if it went missing
+        (the file removed, or cleared by a process that lost a race), so
+        the Mac app never stays on "isn't serving" while it is."""
+        while not stop.wait(self.heal_interval):
+            if self.server is None:
+                return
+            try:
+                if self._record():
+                    logger.info("local.json named no live API: rewrote it")
+            except OSError:
+                pass
 
     def close(self) -> None:
         server, self.server = self.server, None
         if server is None:
             return
+        if self._healing is not None:
+            self._healing.set()
+            self._healing = None
         # The address goes first: once the socket closes, another process
         # may bind the port, and a reader must already have stopped sending
         # the token there.

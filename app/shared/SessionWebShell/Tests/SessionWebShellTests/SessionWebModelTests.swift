@@ -356,6 +356,25 @@ struct SessionWebModelTests {
         await until("not built") { model.phase == .notBuilt }
     }
 
+    @Test func aPageWhoseScriptNeverAnswersIsCalledBroken() async throws {
+        // Seen behind a hung swe: the page loads, then its script never
+        // answers, and the draw check used to wait forever under a banner.
+        let hub = Self.hub()
+        try await hub.start()
+        defer { hub.stop() }
+        let model = model(Source(.hub(origin: hub.origin, credential: Self.token)))
+        defer { model.stop() }
+        model.open(key: "claude:spin")
+        await until("ready") { model.phase == .ready }
+        let web = try #require(model.controller?.webView)
+        web.evaluateJavaScript("setTimeout(() => { for (;;) {} }, 0)", completionHandler: nil)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await SessionWebModel.drew(web, within: .milliseconds(300)) == nil)
+        // The check the model runs after a load, against the stuck page.
+        model.handle(.loadFinished)
+        await until("broken") { model.phase == .broken("The session view did not load.") }
+    }
+
     @Test func aPageThatNeverDrawsIsCalledBroken() async throws {
         let hub = TinyHub { _ in .html("<!doctype html><p>no view here</p>") }
         try await hub.start()

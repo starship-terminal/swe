@@ -231,17 +231,40 @@ public final class SessionWebModel {
         guard let web = controller?.webView, !load.phase.coversPage else { return }
         let grace = drawGrace
         drawCheck = Task { [weak self] in
-            if await Self.drew(web) { return }
+            // A page whose script never answers (its WebContent process
+            // stuck, seen behind a hung swe) counts as not drawn: without the
+            // bound the check waited forever and the page stayed blank.
+            switch await Self.drew(web, within: grace) {
+            case true?: return
+            case nil:
+                guard !Task.isCancelled else { return }
+                self?.handle(.drew(false))
+                return
+            case false?:
+                break
+            }
             try? await Task.sleep(for: grace)
             guard !Task.isCancelled else { return }
-            let drew = await Self.drew(web)
+            let drew = await Self.drew(web, within: grace) ?? false
             guard !Task.isCancelled else { return }
             self?.handle(.drew(drew))
         }
     }
 
-    private static func drew(_ web: WKWebView) async -> Bool {
-        (try? await web.evaluateJavaScript(SessionWebLoad.drewCheck) as? Bool) ?? false
+    /// The draw check's answer, or nil when the page gave none within
+    /// `limit`.
+    static func drew(_ web: WKWebView, within limit: Duration) async -> Bool? {
+        let answer = Once<Bool?>()
+        return await withCheckedContinuation { done in
+            answer.resume = { done.resume(returning: $0) }
+            web.evaluateJavaScript(SessionWebLoad.drewCheck) { value, _ in
+                answer.give((value as? Bool) ?? false)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                answer.give(nil)
+            }
+        }
     }
 
     // MARK: Retrying
@@ -291,5 +314,17 @@ extension SessionWebModel: SessionWebDelegate {
 
     public func sessionWeb(_ controller: SessionWebController, bridge message: Result<BridgeMessage, BridgeError>) {
         if case .success(let message) = message { onBridge?(message) }
+    }
+}
+
+/// Hands the first value given to `resume`, and ignores the rest.
+@MainActor
+final class Once<Value> {
+    var resume: ((Value) -> Void)?
+
+    func give(_ value: Value) {
+        guard let resume else { return }
+        self.resume = nil
+        resume(value)
     }
 }

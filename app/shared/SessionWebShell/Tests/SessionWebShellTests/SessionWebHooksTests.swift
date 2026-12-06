@@ -185,6 +185,47 @@ struct SessionWebHooksTests {
         #expect(again.headers[ShellSource.header] == "network")
     }
 
+    /// A handler whose gate is shut: every answer is local (saved copy or a
+    /// refused connection), the path the review's T3 to T5 cover.
+    func shutHandler(port: Int) -> HubSchemeHandler {
+        let shell = handler(port: port)
+        shell.reachable = { false }
+        return shell
+    }
+
+    @Test func aLocalAnswerWaitsForTheNextTurnOfTheMainQueue() async {
+        // T5: answering inside `start` is what URLSession never does; WebKit
+        // gets local answers on a later turn too.
+        let shell = shutHandler(port: 20107)
+        let task = FakeTask("swe-hub://box/v1/sessions/k/message", method: "POST")
+        shell.start(task, id: task.id)
+        #expect(!task.ended, "answered from inside start")
+        #expect(shell.inFlight == 1)
+        await task.waitForEnd()
+        #expect((task.error as? URLError)?.code == .cannotConnectToHost)
+        #expect(shell.inFlight == 0)
+    }
+
+    @Test func aStoppedLocalAnswerIsNeverDelivered() async {
+        // T3 and T4: WebKit raises on a stopped task, so a local answer
+        // still waiting for its turn must be dropped, at once.
+        let shell = shutHandler(port: 20108)
+        let task = FakeTask("swe-hub://box/v1/sessions/k/message", method: "POST")
+        shell.start(task, id: task.id)
+        shell.stop(id: task.id)
+        #expect(shell.inFlight == 0, "stop left the pending answer behind")
+        await pause(0.2)
+        #expect(task.response == nil)
+        #expect(task.error == nil)
+        #expect(!task.ended)
+    }
+
+    @Test func theLogKeepsQueriesPrivate() {
+        #expect(HubSchemeHandler.logParts("/v1/sessions/k/files?path=/Users/me/secret.txt")
+                == ("/v1/sessions/k/files", "?path=/Users/me/secret.txt"))
+        #expect(HubSchemeHandler.logParts("/session/") == ("/session/", ""))
+    }
+
     @Test func thePageCannotNameTheDevice() throws {
         var page = URLRequest(url: URL(string: "swe-hub://box/v1/sessions/k/message")!)
         page.httpMethod = "POST"

@@ -112,7 +112,8 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Starts answering `task`. `id` names it for `stop(id:)`.
     public func start(_ task: SchemeTask, id: ObjectIdentifier) {
         let request = task.request
-        shellLog.debug("start \(request.httpMethod ?? "GET", privacy: .public) \(request.url.map(CachePolicy.key) ?? "?", privacy: .public)")
+        let (path, query) = Self.logParts(request.url.map(CachePolicy.key) ?? "?")
+        shellLog.debug("start \(request.httpMethod ?? "GET", privacy: .public) \(path, privacy: .public)\(query, privacy: .private)")
         let cacheable = cache != nil && CachePolicy.isCacheable(request)
         // Answers that need no network still reach WebKit on a later turn of
         // the main queue, as URLSession's do: never from inside `start`.
@@ -198,7 +199,8 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     public var inFlight: Int { running.count + local.count }
 
     fileprivate func serve(_ key: String, _ answer: ShellAnswer) {
-        shellLog.debug("\(answer.source.rawValue, privacy: .public) \(answer.status) \(key, privacy: .public)")
+        let (path, query) = Self.logParts(key)
+        shellLog.debug("\(answer.source.rawValue, privacy: .public) \(answer.status) \(path, privacy: .public)\(query, privacy: .private)")
         if answer.source == .network { offlineUntil = nil }
         onServe?(key, answer.source)
         onResponse?(answer)
@@ -217,6 +219,13 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     public nonisolated static let errorDomain = "SessionWebShell"
+
+    /// A cache key split for the log: the path is public, the query (a
+    /// file path, a search) private.
+    nonisolated static func logParts(_ key: String) -> (path: String, query: String) {
+        guard let mark = key.firstIndex(of: "?") else { return (key, "") }
+        return (String(key[..<mark]), String(key[mark...]))
+    }
 
     static func nsError(_ refusal: ShellRefusal) -> NSError {
         NSError(domain: errorDomain, code: 1,
