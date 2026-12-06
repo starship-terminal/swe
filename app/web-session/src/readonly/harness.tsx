@@ -1,11 +1,20 @@
 // Shared by the read-only tests: the composer's harness, and the rows the hub sends for each cause. Tests only.
 import { act } from "react";
 
-import { feed, frame, KEY, mount, q, settle, snapshotWith, text, type Mounted } from "../composer/harness";
+import { feed, frame, KEY, mount as mountComposer, q, settle, snapshotWith, text, type Mounted } from "../composer/harness";
+import type { ComposerProps } from "../composer";
 import { loadFixture } from "../core/test-support";
 
-export { all, click, feed, frame, KEY, mount, posts, q, settle, text } from "../composer/harness";
+export { all, click, feed, frame, KEY, posts, q, settle, text } from "../composer/harness";
 export type { Mounted } from "../composer/harness";
+
+/** How long a bar stays settling in these tests: long enough that a slow machine still sees the button off right after it shows. */
+export const SETTLE = 200;
+
+export function mount(over: Parameters<typeof mountComposer>[0] = {}): Mounted {
+  const props: Partial<ComposerProps> = { settleMs: SETTLE, ...over.props };
+  return mountComposer({ ...over, props });
+}
 
 const base = (): Record<string, unknown> => ({ ...(loadFixture("default").snapshots[0]?.body.row as Record<string, unknown>) });
 
@@ -45,7 +54,7 @@ export const CAUSES = Object.keys(ROWS) as Cause[];
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The settle the tests mount with (the composer's `settleMs`), and a little more. */
-export async function afterSettle(ms = 70): Promise<void> {
+export async function afterSettle(ms = SETTLE + 80): Promise<void> {
   await act(async () => void (await wait(ms)));
 }
 
