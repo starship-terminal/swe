@@ -4,6 +4,7 @@
 export { createSessionStore, useSessionStore } from "./store";
 export type {
   ActionResult,
+  ContinueResult,
   OptionRefusal,
   SendResult,
   SetOptionResult,
@@ -31,7 +32,7 @@ export type {
 } from "./options";
 export type { SendShown, SendView } from "./sends";
 export type { Refusal, RefusalReason } from "./gate";
-export { readOnlyReason } from "./gate";
+export { gateConnected, readOnlyReason } from "./gate";
 export { reduce, reduceAll } from "./reducer";
 export { emptySession } from "./state";
 export type {
