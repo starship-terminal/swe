@@ -2,6 +2,8 @@ import Foundation
 import WebKit
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// The app's light or dark choice, handed to the page as `data-theme` on
@@ -133,6 +135,9 @@ public final class SessionWebController: NSObject {
     /// Called whenever WebKit moved the outer scroll view and the shell put
     /// it back (the offset WebKit asked for); the proof counts these.
     public var onOuterScrollReset: ((CGPoint) -> Void)?
+    /// What happened to the page and its requests, for the host's
+    /// `SessionWebLoad` (`SessionWebModel` wires it).
+    public var onEvent: ((ShellEvent) -> Void)?
 
     private let bridge: BridgeReceiver
     /// The keyboard observers; removed from `NotificationCenter` when the
@@ -162,6 +167,13 @@ public final class SessionWebController: NSObject {
         }
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        handler.onResponse = { [weak self] answer in
+            if answer.isMainDocument {
+                self?.onEvent?(.mainDocument(status: answer.status, source: answer.source, savedAt: answer.savedAt))
+            }
+            self?.onEvent?(.response(status: answer.status, source: answer.source))
+        }
+        handler.onFailure = { [weak self] failure in self?.onEvent?(.requestFailed(failure)) }
         installStartScript()
         applyNativeAppearance()
         #if canImport(UIKit)
@@ -175,6 +187,14 @@ public final class SessionWebController: NSObject {
     public func load(path: String, query: String? = nil) {
         guard let url = endpoint.pageURL(path, query: query) else { return }
         webView.load(URLRequest(url: url))
+    }
+
+    /// Loads the session view for `key` (`/session/?key=<key>`, the page G10
+    /// serves and G14 frames).
+    public func loadSession(key: String) {
+        var query = URLComponents()
+        query.queryItems = [URLQueryItem(name: "key", value: key)]
+        load(path: "/session/", query: query.percentEncodedQuery)
     }
 
     public func setAppearance(_ appearance: ShellAppearance) {
@@ -343,9 +363,41 @@ extension SessionWebController: WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        onEvent?(.loadStarted)
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        onEvent?(.loadFinished)
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                        withError error: Error) {
+        onEvent?(.loadFailed(ShellFailure(error)))
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        onEvent?(.loadFailed(ShellFailure(error)))
+    }
+
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
+
+    #if os(macOS)
+    /// The composer's attach button: files the person picks in an open panel.
+    public func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                        initiatedByFrame frame: WKFrameInfo,
+                        completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.begin { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+    #endif
 
     public func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                         for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

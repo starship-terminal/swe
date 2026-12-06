@@ -30,6 +30,12 @@ private struct SessionsContent: View {
     @State private var showsNewSession = false
     /// The session whose chat is swapped in over the list.
     @State private var chat: SessionsModel.Row?
+    /// Settings › Experimental › New session view: open chats in the web
+    /// app's session view (`SessionWebPage`) instead of the native chat.
+    @AppStorage(SessionWebFlag.defaultsKey) private var sessionWebView = false
+    /// The row sent back to the native chat from the new view's "Old chat",
+    /// for this open only.
+    @State private var nativeChatRow: String?
     /// The newest click, so a slower lookup for an older one can't land.
     @State private var opening: UUID?
     @State private var actionError: String?
@@ -68,13 +74,26 @@ private struct SessionsContent: View {
         Group {
             if let chat {
                 HStack(alignment: .top, spacing: 24) {
-                    SessionChatPage(row: chat, onBack: { self.chat = nil }, onDetails: { detail = chat },
-                                    onMissing: {
-                                        self.chat = nil
-                                        detail = chat
-                                    },
-                                    act: { run($0, on: chat) }, note: pinNote,
-                                    restore: { restore(chat) }, restoreNote: restoreNote)
+                    Group {
+                        // A mirrored copy stays in the native chat, as G14
+                        // keeps it in the web app's old chat: the view has
+                        // no words for a copy swe restored.
+                        if sessionWebView, !chat.session.mirrored, nativeChatRow != chat.id {
+                            SessionWebPage(row: chat,
+                                           title: model.hubOverlay.title(for: chat) ?? chat.session.title ?? chat.session.id,
+                                           onBack: { self.chat = nil }, onDetails: { detail = chat },
+                                           onOldChat: { nativeChatRow = chat.id },
+                                           onOpenSession: { [app] key in app.openSessionChat(key: key) })
+                        } else {
+                            SessionChatPage(row: chat, onBack: { self.chat = nil }, onDetails: { detail = chat },
+                                            onMissing: {
+                                                self.chat = nil
+                                                detail = chat
+                                            },
+                                            act: { run($0, on: chat) }, note: pinNote,
+                                            restore: { restore(chat) }, restoreNote: restoreNote)
+                        }
+                    }
                         .frame(maxWidth: .infinity)
                         .onChange(of: app.navReselects) { self.chat = nil }
                     SessionRail(model: model, current: chat, select: { self.chat = $0 })
@@ -86,6 +105,9 @@ private struct SessionsContent: View {
                 listPage
             }
         }
+        // "Old chat" lasts for one open: closing the chat or opening another
+        // session brings the new view back.
+        .onChange(of: chat?.id) { nativeChatRow = nil }
         .cardSheet(item: $detail) { row in
             SessionDetail(row: row, title: model.hubOverlay.title(for: row),
                           resume: { resume(row) }, restore: { restore(row) }, close: { detail = nil })
@@ -106,6 +128,11 @@ private struct SessionsContent: View {
         // it opens.
         .cardSheet(isPresented: $showsNewSession) {
             NewSessionSheet()
+        }
+        // `--args -openSessionChat <key>`: a session opened at launch, for
+        // screenshots and checks.
+        .task {
+            if let key = SessionWebFlag.takeLaunchSessionKey() { app.pendingChat = key }
         }
         // Another page started a session (Resolve with agent) and asked
         // for its chat.
@@ -284,6 +311,10 @@ private struct SessionsContent: View {
         guard row.location == .local else { return detail = row }
         let key = HubSessionRow.key(harness: row.session.harness, id: row.session.id)
         if app.hub.opensChat(key) { return chat = row }
+        // The new view has its own screens for a hub that is down (the saved
+        // page, a first launch, no service): with the switch on, a down hub
+        // still opens it rather than Details.
+        if sessionWebView, !row.session.mirrored, app.hub.keys == .unavailable { return chat = row }
         // The list may predate a session started since.
         Task {
             await app.hub.refreshKeys()

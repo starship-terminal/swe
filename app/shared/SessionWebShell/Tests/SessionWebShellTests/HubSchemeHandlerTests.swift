@@ -113,8 +113,10 @@ final class FakeTask: SchemeTask {
     private(set) var callsAfterEnd = 0
     private var waiter: CheckedContinuation<Void, Never>?
 
-    init(_ url: String, method: String = "GET", headers: [String: String] = [:], body: Data? = nil) {
+    init(_ url: String, method: String = "GET", headers: [String: String] = [:], body: Data? = nil,
+         mainDocument: String? = nil) {
         var request = URLRequest(url: URL(string: url)!)
+        request.mainDocumentURL = mainDocument.flatMap(URL.init(string:))
         request.httpMethod = method
         request.httpBody = body
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }

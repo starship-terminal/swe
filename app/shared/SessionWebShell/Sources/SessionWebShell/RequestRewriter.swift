@@ -27,6 +27,9 @@ public struct RequestRewriter: Sendable {
     static let ownedRequestHeaders: Set<String> = [
         "authorization", "cookie", "origin", "host", "referer",
         "x-swe-pair", "x-quiver-pair", "proxy-authorization",
+        // The loopback API records the caller as this device: only the
+        // shell may name one, never the page.
+        "x-swe-device",
         "connection", "content-length", "transfer-encoding",
     ]
 
@@ -115,14 +118,21 @@ public struct RequestRewriter: Sendable {
     /// value carries the credential. `source` says whether it came from the
     /// network or the offline cache.
     public func pageResponse(for pageURL: URL, status: Int, headers: [String: String],
-                             credential: String?, source: ShellSource) -> HTTPURLResponse {
+                             credential: String?, source: ShellSource,
+                             savedAt: Date? = nil) -> HTTPURLResponse {
         var fields: [String: String] = [:]
         for (name, value) in headers {
-            if Self.droppedResponseHeaders.contains(name.lowercased()) { continue }
+            let lower = name.lowercased()
+            if Self.droppedResponseHeaders.contains(lower) { continue }
+            // The shell's own headers say what the shell did, never the hub.
+            if lower == ShellSource.header.lowercased() || lower == ShellSource.savedAtHeader.lowercased() { continue }
             if let credential, !credential.isEmpty, value.contains(credential) { continue }
             fields[name] = value
         }
         fields[ShellSource.header] = source.rawValue
+        if source == .cache, let savedAt {
+            fields[ShellSource.savedAtHeader] = ShellSource.format(savedAt)
+        }
         return HTTPURLResponse(url: pageURL, statusCode: status, httpVersion: "HTTP/1.1",
                                headerFields: fields)!
     }
@@ -135,4 +145,16 @@ public enum ShellSource: String, Sendable {
     case cache
 
     public static let header = "X-Swe-Shell-Source"
+    /// On an answer from the cache: when the copy was saved (ISO 8601, UTC).
+    public static let savedAtHeader = "X-Swe-Shell-Saved-At"
+
+    static func format(_ date: Date) -> String {
+        date.formatted(.iso8601)
+    }
+
+    /// The saved time a page response carries, if any.
+    public static func savedAt(_ response: HTTPURLResponse) -> Date? {
+        guard let text = response.value(forHTTPHeaderField: savedAtHeader) else { return nil }
+        return try? Date(text, strategy: .iso8601)
+    }
 }

@@ -14,6 +14,10 @@ let package = Package(
         // the bundle, so upgrades are deliberate. The feed is appcast.xml on
         // the latest GitHub release (set in build-app.sh's prod Info.plist).
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
+        // The session view's native shell, shared with the iPhone app
+        // (G2, G17, G18): the swe-hub:// scheme handler, its cache and the
+        // load states SessionWebPage draws.
+        .package(path: "../shared/SessionWebShell"),
     ],
 
     targets: [
@@ -42,6 +46,7 @@ let package = Package(
             dependencies: [
                 "SWECore", "SWEWidgetsUI",
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "SessionWebShell", package: "SessionWebShell"),
             ],
             // Sparkle.framework is copied into Contents/Frameworks by
             // build-app.sh; the executable finds it through this rpath.
@@ -72,6 +77,9 @@ let package = Package(
             name: "SWEWidgetsUITests",
             dependencies: ["SWEWidgetsUI"]
         ),
-        .testTarget(name: "SWEAppUITests", dependencies: ["SWEApp", "SWECore"]),
+        .testTarget(name: "SWEAppUITests", dependencies: [
+            "SWEApp", "SWECore",
+            .product(name: "SessionWebShell", package: "SessionWebShell"),
+        ]),
     ]
 )
