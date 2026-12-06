@@ -68,9 +68,13 @@ it. The folder reads never enter a folder with a `.git` of its own (a nested rep
 submodule, git's to hide with its own ignore rules: unseen), and stop past four times `MAX_FILES` entries, where
 the state records that it cannot say what it left out. Paths compare by the volume's own name rules, each probed on its own once per root: whether it ignores
 case, and whether it ignores Unicode normalisation (NFC and NFD as one name; APFS does whether or not it ignores
-case, so a case-sensitive APFS volume still holds `café` one way). On such a volume `Logs/Café` and `logs/café`
-are one path where the rule says so, for "is this under an unseen folder", for "which name does the last state
-hold", and for planned removals. A folder on another device (a volume mounted inside the folder, with name rules
+case, so a case-sensitive APFS volume still holds `café` one way). The probes compare directory entries without
+following a link (a dangling link decides nothing it should not), skip a name they cannot look at, and with no
+name to judge by take macOS volumes as ignoring both. The probes decide refusals and wording only ("which name
+does the last state hold", two planned names that are one file); they never decide a removal. Every check that can
+let a path be removed (is it under an unseen folder, is it a skipped or ignored folder, is it SWE's own data)
+compares paths with case folded and NFC on every volume, whatever the probes say: an extra match can only keep a
+file. A folder on another device (a volume mounted inside the folder, with name rules
 of its own) is never entered: it is unseen, and its files are in no checkpoint. A path under one that was a link
 in the state is unseen too: a state never reads through a link. Two planned names that are one file
 on such a volume (a rename that changed only case or accents) refuse the restore: "Nothing was restored: the
@@ -374,6 +378,11 @@ mono only for paths and diff lines.
 5. **Turns with no checkpoint** (skipped, or begun by the agent) block restores past them on the files they
    changed.
 6. **Conversation rollback** is not done.
+7. **A chmod-only change** shows "+0 −0" in the panel (the mode is restored all the same).
+8. **A volume mounted inside the folder** is not in a checkpoint: it is never entered, and a restore never
+   touches it.
+9. **A keeper killed between a restore's commit and its events** loses the result's "Kept ..." note; the next
+   keeper still logs the restore, its Undo and an ok result.
 
 ## Verification
 

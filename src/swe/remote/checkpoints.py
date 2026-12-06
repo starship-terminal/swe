@@ -478,9 +478,11 @@ def ident(rel: str, fold: "NameRules | bool") -> str:
 
 
 def under(hidden: Iterable[str], rel: str,
-          fold: "NameRules | bool" = False) -> bool:
-    """Whether ``rel`` is one of ``hidden`` or inside one of them, by the
-    volume's own identity."""
+          fold: "NameRules | bool" = True) -> bool:
+    """Whether ``rel`` is one of ``hidden`` or inside one of them. For a
+    removal it folds case and NFC whatever the volume does (the default):
+    an extra match only keeps a file, never removes one, so the volume
+    probes never decide what a restore may delete."""
     rel = ident(rel, fold)
     return any(rel == h or rel.startswith(h + "/")
                for h in (ident(h, fold) for h in hidden))
@@ -512,7 +514,7 @@ def why_kept(root: str, rel: str, since_ns: int,
     """None when a restore to the state taken at ``since_ns`` (whose
     listing left out ``hidden``; None: it cannot say what it left out)
     may remove the file at ``rel``; else why it keeps it."""
-    if hidden is None or under(hidden, rel, fold):
+    if hidden is None or under(hidden, rel):  # case and NFC always
         return KEPT_UNSEEN
     made = (birth or birth_ns)(root, rel)
     if made is None:
@@ -521,25 +523,49 @@ def why_kept(root: str, rel: str, since_ns: int,
 
 
 def _case_blind(root: str) -> bool:
-    """Whether the volume of ``root`` ignores case (macOS by default)."""
+    """Whether the volume of ``root`` ignores case: judged on the first
+    name (the root's own, then names in it) that has a case variant and
+    gives a clear answer; with none, as macOS volumes do. Used for
+    refusals and wording only, never to decide a removal."""
+    names: list[tuple[str, str]] = []
     head, name = os.path.split(root.rstrip("/"))
-    other = name.swapcase()
-    if not name or other == name:
-        probe_dir = root
-        try:
-            for entry in os.scandir(probe_dir):
-                if entry.name.swapcase() != entry.name:
-                    head, name, other = root, entry.name, entry.name.swapcase()
-                    break
-            else:
-                return False
-        except OSError:
-            return False
+    if name:
+        names.append((head, name))
     try:
-        return os.path.samefile(os.path.join(head, name),
-                                os.path.join(head, other))
+        with os.scandir(root) as it:
+            for i, entry in enumerate(it):
+                if i >= 1000:
+                    break
+                names.append((root, entry.name))
     except OSError:
+        pass
+    for head, name in names:
+        other = name.swapcase()
+        if other == name:
+            continue
+        same = _same_entry(os.path.join(head, name),
+                           os.path.join(head, other))
+        if same is not None:  # inconclusive: try the next name
+            return same
+    return sys.platform == "darwin"
+
+
+def _same_entry(path: str, other: str) -> bool | None:
+    """Whether two names reach one directory entry, never following a
+    link: True, False (``path`` is there and ``other`` is not, or is
+    another entry), or None when it cannot tell (``path`` itself could
+    not be looked at)."""
+    try:
+        a = os.lstat(path)
+    except OSError:
+        return None
+    try:
+        b = os.lstat(other)
+    except FileNotFoundError:
         return False
+    except OSError:
+        return None
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def _norm_blind(root: str) -> bool:
@@ -565,11 +591,10 @@ def _norm_blind(root: str) -> bool:
         nfd = unicodedata.normalize("NFD", name)
         if nfc != nfd:
             other = nfd if name == nfc else nfc
-            try:
-                return os.path.samefile(os.path.join(head, name),
-                                        os.path.join(head, other))
-            except OSError:
-                return False
+            same = _same_entry(os.path.join(head, name),
+                               os.path.join(head, other))
+            if same is not None:  # inconclusive: try the next name
+                return same
     return sys.platform == "darwin"
 
 
@@ -722,8 +747,10 @@ def _walk(root: str, deadline: float, max_files: int,
     not be read in full, or past HIDDEN_MAX."""
     out: list[str] = []
     hidden: list[str] | None = []
-    skip = {ident(d, fold) for d in skip_names}
-    skip_at = {ident(p, fold) for p in skip_paths}
+    # What is not entered (and so counts unseen) matches by case and NFC
+    # whatever the volume does: an extra match only keeps more.
+    skip = {ident(d, True) for d in skip_names}
+    skip_at = {ident(p, True) for p in skip_paths}
     seen_entries = 0
     root_dev: int | None = None
     stack = [""]
@@ -766,7 +793,7 @@ def _walk(root: str, deadline: float, max_files: int,
             # Reading folders for git: one with a .git of its own is a
             # nested repository or a submodule, git's to hide, with its
             # own ignore rules: unseen, not entered.
-            if rel_dir and any(ident(name, fold) == ".git"
+            if rel_dir and any(ident(name, True) == ".git"
                                for name, _d, _f in items):
                 if hidden is not None:
                     hidden.append(rel_dir)
@@ -793,8 +820,8 @@ def _walk(root: str, deadline: float, max_files: int,
                     hidden.append(rel)
                 continue
             if is_dir:
-                if ident(name, fold) not in skip \
-                        and ident(rel, fold) not in skip_at:
+                if ident(name, True) not in skip \
+                        and ident(rel, True) not in skip_at:
                     stack.append(rel)
                 elif hidden is not None:
                     hidden.append(rel)
@@ -1320,6 +1347,20 @@ def _under_link(entries: dict, rel: str) -> bool:
     return False
 
 
+def _twins(paths: Iterable[str], fold: "NameRules | bool"
+           ) -> tuple[str, str] | None:
+    """The first two of ``paths`` this volume holds as one file, by its
+    own name rules (each on its own), or None."""
+    if not fold:
+        return None
+    first: dict[str, str] = {}
+    for p in paths:
+        twin = first.setdefault(ident(p, fold), p)
+        if twin != p:
+            return twin, p
+    return None
+
+
 def _what(entry: "Entry | None") -> str:
     """"a file", "a link" or "absent", for a sentence."""
     if entry is None:
@@ -1520,7 +1561,7 @@ class Checkpoints:
         own = self._own
         if own is None:
             return False
-        rel, own = ident(rel, self.fold), ident(own, self.fold)
+        rel, own = ident(rel, True), ident(own, True)
         return rel == own or rel.startswith(own + "/")
 
     def _skip(self, why: str) -> Skipped:
@@ -1860,21 +1901,18 @@ class Checkpoints:
         # Two planned names this volume holds as one file (they differ
         # only in case or accents: a rename between them): putting one
         # back would remove the other.
-        if self.fold:
-            first: dict[str, str] = {}
-            for p in plan:
-                twin = first.setdefault(ident(p, True), p)
-                if twin != p:
-                    how = ("their accents are written differently"
-                           if unicodedata.normalize("NFC", twin)
-                           == unicodedata.normalize("NFC", p)
-                           else "their names differ only in case")
-                    raise Refused(
-                        f"Nothing was restored: the agent's turns renamed a "
-                        f"file between {twin} and {p}, two names this disk "
-                        f"holds as one file ({how}), so a restore cannot put "
-                        "back one name without removing the other.",
-                        "renamed")
+        twins = _twins(plan, self.fold)
+        if twins is not None:
+            twin, p = twins
+            how = ("their accents are written differently"
+                   if unicodedata.normalize("NFC", twin)
+                   == unicodedata.normalize("NFC", p)
+                   else "their names differ only in case")
+            raise Refused(
+                f"Nothing was restored: the agent's turns renamed a file "
+                f"between {twin} and {p}, two names this disk holds as one "
+                f"file ({how}), so a restore cannot put back one name "
+                "without removing the other.", "renamed")
         # A file the checkpoint lacks is removed only when it was surely
         # made after it: one its listing hid, or one that cannot be
         # dated, may have been there all along, and is kept.

@@ -8,6 +8,7 @@ docs/specs/G19-checkpoints.md."""
 
 import os
 import shutil
+import sys
 import tempfile
 import unicodedata
 import unittest
@@ -130,6 +131,51 @@ class TestNameRules(CpCase):
         self.assertEqual(err.code, "renamed")
         self.assertIn("their accents are written differently", err.message)
         self.assertNotIn("changed while the restore ran", err.message)
+
+
+class TestNinthReview(CpCase):
+    """Greptile's ninth review of PR 2021."""
+
+    def test_twins_follow_each_rule_on_its_own(self):
+        nfc = unicodedata.normalize("NFC", "café.py")
+        nfd = unicodedata.normalize("NFD", "café.py")
+        norm_only = NameRules(case=False, norm=True)
+        # Case-sensitive APFS holds A.py and a.py apart.
+        self.assertIsNone(cp_mod._twins(["A.py", "a.py"], norm_only))
+        self.assertEqual(cp_mod._twins([nfc, nfd], norm_only), (nfc, nfd))
+        self.assertEqual(cp_mod._twins(["A.py", "a.py"],
+                                       NameRules(case=True, norm=False)),
+                         ("A.py", "a.py"))
+        self.assertIsNone(cp_mod._twins(["A.py", "a.py"], NameRules()))
+
+    def test_a_dangling_link_never_decides_the_name_rules(self):
+        nfc = unicodedata.normalize("NFC", "café")
+        os.symlink(self.root / "nowhere", self.root / nfc)
+        expected = cp_mod._same_entry(
+            str(self.root / nfc),
+            str(self.root / unicodedata.normalize("NFD", "café")))
+        self.assertIsNotNone(expected)  # looked at the link, not through it
+        self.assertEqual(cp_mod._norm_blind(str(self.root)), expected)
+        if sys.platform == "darwin":
+            self.assertTrue(cp_mod._norm_blind(str(self.root)))
+
+    def test_a_name_it_cannot_look_at_does_not_decide(self):
+        self.put(unicodedata.normalize("NFC", "à.txt"), "a\n")
+        self.put(unicodedata.normalize("NFC", "è.txt"), "e\n")
+        with mock.patch.object(cp_mod, "_same_entry",
+                               side_effect=[None, True]) as same:
+            self.assertTrue(cp_mod._norm_blind(str(self.root)))
+        self.assertEqual(same.call_count, 2)
+
+    def test_same_entry_never_follows_a_link(self):
+        os.symlink(self.root / "nowhere", self.root / "Link")
+        self.assertTrue(cp_mod._same_entry(str(self.root / "Link"),
+                                           str(self.root / "Link")))
+        self.assertIsNone(cp_mod._same_entry(str(self.root / "missing"),
+                                             str(self.root / "Missing")))
+        self.put("x.txt", "x\n")
+        self.assertFalse(cp_mod._same_entry(str(self.root / "x.txt"),
+                                            str(self.root / "y.txt")))
 
 
 class TestMounts(CpCase):

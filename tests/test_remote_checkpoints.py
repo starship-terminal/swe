@@ -1539,9 +1539,13 @@ class TestFinalReview(AllOrNothing):
                                      lambda: 0.0, fold=True)
         self.assertEqual(listing.paths, ["a.txt"])
         self.assertEqual(sorted(listing.hidden), ["Node_Modules", "pods"])
+        # What counts unseen matches by case and NFC on every volume (an
+        # extra match only keeps files), so a case-sensitive walk skips it
+        # too.
         listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
                                      lambda: 0.0, fold=False)
-        self.assertIn("Node_Modules/x.js", listing.paths)
+        self.assertNotIn("Node_Modules/x.js", listing.paths)
+        self.assertIn("Node_Modules", listing.hidden)
         self.assertFalse(path_ok(".GIT/config"))
 
 
