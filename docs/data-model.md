@@ -83,6 +83,7 @@ under those names.
 | `cache/plugin-catalog.json` | app | snapshot v4 | `swe plugins catalog` output | 24h (`86400`s); v4 adds Cursor account controls to the v3 multi-harness catalog; v1 was bundled, never released |
 | `cache/sessions.json` | app | snapshot v1 | last session listing shown | `SessionSnapshot` v1; swe asked again when listing is over 60s old |
 | `cache/widgets/snapshot.json` | app | snapshot v2 | widget payload: summaries, heatmap, models, limit readings | rewritten on limit refresh; WidgetKit reads it |
+| `cache/session-web/local/` | app | one JSON file per answer (`CachedResponse`), named by the SHA-256 of its page path | the new session view's page and files as this Mac's loopback API last served them, shown while it is down (`DiskShellCache` in `app/shared/SessionWebShell`, G17) | replaced by each live answer; 64 MiB on disk, least recently used dropped first; never a session's state (the hub's JSON is `no-store`) |
 | `cache/pricing/litellm.json` | app | JSON | superseded: the old LiteLLM download | imported once into `data/catalog/catalog.sqlite` (dated by its mtime) and left in place; nothing writes it |
 | `cache/skills-hub.json` | app | superseded snapshot | old skills-hub payload | deleted at launch by `AppModel`; nothing reads it |
 
@@ -120,6 +121,7 @@ every key below is live.
 | `widgetLimitsHiddenSources`, `widgetLimitsHiddenSourceWindows` | per-widget limit filters |
 | `accountsProviderOrder` | Mac Accounts provider columns, comma-separated harness ids; hidden providers keep their position |
 | `widgetLimitsSourceOrder`, `widgetSummaryShowsTotal` | limits source order; summary widget's total line |
+| `sessionWebView` | Settings › Experimental › New session view: sessions open in the web app's session view (`SessionWebPage`, G17) instead of the native chat; default off |
 | `migratedCursorAutoToIncluded` | one-time marker: Cursor `auto` rewritten to `included` |
 
 ## Ledger schema (`data/ledger/ledger.sqlite`, schema version 1)

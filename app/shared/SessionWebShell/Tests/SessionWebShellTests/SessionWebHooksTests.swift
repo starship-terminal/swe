@@ -1,0 +1,143 @@
+import Foundation
+import Testing
+@testable import SessionWebShell
+
+/// What G17 added to the handler, the cache key and the page response: the
+/// events the host's phase is built from, and the saved time of a copy.
+extension MainQueueSuites {
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct SessionWebHooksTests {
+    func handler(port: Int, cache: ShellCache? = nil) -> HubSchemeHandler {
+        HubSchemeHandler(endpoint: endpoint("http://127.0.0.1:\(port)"), cache: cache,
+                         configuration: StubProtocol.configuration(), credential: { fakeCredential })
+    }
+
+    func tempCache() -> DiskShellCache {
+        DiskShellCache(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("shell-hooks-\(UUID())"))
+    }
+
+    @Test func everyAnswerReportsItsStatusAndSource() async {
+        let port = 20101
+        StubProtocol.route(port: port) { request, reply in
+            reply.respond(request.url?.path == "/v1/no" ? 401 : 200, ["Content-Type": "application/json"])
+            reply.send("{}")
+            reply.finish()
+        }
+        let shell = handler(port: port)
+        var seen: [String] = []
+        shell.onResponse = { seen.append("\($0.status) \($0.source.rawValue)") }
+        var failures: [ShellFailure] = []
+        shell.onFailure = { failures.append($0) }
+        for path in ["/v1/yes", "/v1/no"] {
+            let task = FakeTask("swe-hub://box\(path)")
+            shell.start(task, id: task.id)
+            await task.waitForEnd()
+        }
+        #expect(seen == ["200 network", "401 network"])
+        #expect(failures.isEmpty)
+    }
+
+    @Test func theFramesOwnDocumentIsToldApartFromItsRequests() async {
+        let port = 20104
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(503, ["Content-Type": "text/html"])
+            reply.send("<p>not built</p>")
+            reply.finish()
+        }
+        let shell = handler(port: port)
+        var answers: [ShellAnswer] = []
+        shell.onResponse = { answers.append($0) }
+        let page = "swe-hub://box/session/?key=k"
+        for task in [FakeTask(page, mainDocument: page), FakeTask("swe-hub://box/v1/x", mainDocument: page),
+                     FakeTask("swe-hub://box/v1/y")] {
+            shell.start(task, id: task.id)
+            await task.waitForEnd()
+        }
+        #expect(answers.map(\.isMainDocument) == [true, false, false])
+        #expect(answers.map(\.status) == [503, 503, 503])
+    }
+
+    @Test func aCopyServedWhileTheHubIsDownCarriesItsSavedTime() async {
+        let port = 20102
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(200, ["Content-Type": "text/html"])
+            reply.send("<div class=swe-sv></div>")
+            reply.finish()
+        }
+        let cache = tempCache()
+        let shell = handler(port: port, cache: cache)
+        var seen: [String] = []
+        shell.onResponse = { seen.append("\($0.status) \($0.source.rawValue)") }
+        let live = FakeTask("swe-hub://box/session/?key=claude:a")
+        shell.start(live, id: live.id)
+        await live.waitForEnd()
+        #expect(live.headers[ShellSource.savedAtHeader] == nil, "a live answer has no saved time")
+
+        // The hub goes away; another session's page still finds the copy.
+        StubProtocol.route(port: port) { _, reply in reply.fail(URLError(.cannotConnectToHost)) }
+        let offline = FakeTask("swe-hub://box/session/?key=codex:b")
+        shell.start(offline, id: offline.id)
+        await offline.waitForEnd()
+        #expect(offline.response?.statusCode == 200)
+        #expect(offline.headers[ShellSource.header] == "cache")
+        let saved = offline.response.flatMap(ShellSource.savedAt)
+        #expect(saved != nil)
+        #expect(abs((saved ?? .distantPast).timeIntervalSinceNow) < 60)
+        #expect(seen == ["200 network", "200 cache"])
+    }
+
+    @Test func aRequestWithNoAnswerIsReportedButACancelIsNot() async {
+        let port = 20103
+        StubProtocol.route(port: port) { _, reply in reply.fail(URLError(.cannotConnectToHost)) }
+        let shell = handler(port: port)
+        var failures: [ShellFailure] = []
+        shell.onFailure = { failures.append($0) }
+        let down = FakeTask("swe-hub://box/v1/sessions/k/send", method: "POST")
+        shell.start(down, id: down.id)
+        await down.waitForEnd()
+        #expect(failures == [.unreachable])
+
+        StubProtocol.route(port: port) { _, reply in
+            reply.respond(200, ["Content-Type": "text/event-stream"])
+            reply.send("data: 1\n\n")
+        }
+        let stream = FakeTask("swe-hub://box/v1/events", headers: ["Accept": "text/event-stream"])
+        shell.start(stream, id: stream.id)
+        await pause(0.2)
+        shell.stop(id: stream.id)
+        await pause(0.2)
+        #expect(failures == [.unreachable], "the page's own stop is not a failure")
+    }
+
+    @Test func theSessionPageIsOneCopyForEveryKey() {
+        let a = URL(string: "swe-hub://box/session/?key=claude:a")!
+        let b = URL(string: "swe-hub://box/session/?key=codex:b")!
+        #expect(CachePolicy.key(for: a) == "/session/")
+        #expect(CachePolicy.key(for: a) == CachePolicy.key(for: b))
+        #expect(CachePolicy.key(for: URL(string: "swe-hub://box/session/index.html?key=x")!) == "/session/index.html")
+        // Everything else keeps its query: each session's snapshot is its own.
+        #expect(CachePolicy.key(for: URL(string: "swe-hub://box/v1/sessions/k/snapshot?since=4")!)
+                == "/v1/sessions/k/snapshot?since=4")
+        #expect(CachePolicy.key(for: URL(string: "swe-hub://box/session/assets/a.js?v=1")!)
+                == "/session/assets/a.js?v=1")
+    }
+
+    @Test func theHubCannotSpeakForTheShell() {
+        let rewriter = RequestRewriter(endpoint: endpoint())
+        let url = URL(string: "swe-hub://box/session/")!
+        let forged = ["x-swe-shell-source": "cache", "X-Swe-Shell-Saved-At": "2001-01-01T00:00:00Z", "ETag": "1"]
+        let live = rewriter.pageResponse(for: url, status: 200, headers: forged, credential: nil, source: .network)
+        #expect(live.value(forHTTPHeaderField: ShellSource.header) == "network")
+        #expect(live.value(forHTTPHeaderField: ShellSource.savedAtHeader) == nil)
+        #expect(live.value(forHTTPHeaderField: "ETag") == "1")
+
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let copy = rewriter.pageResponse(for: url, status: 200, headers: forged, credential: nil,
+                                         source: .cache, savedAt: at)
+        #expect(copy.value(forHTTPHeaderField: ShellSource.header) == "cache")
+        #expect(ShellSource.savedAt(copy) == at)
+    }
+}
+}

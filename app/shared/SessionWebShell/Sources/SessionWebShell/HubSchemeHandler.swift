@@ -33,6 +33,13 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// and for every refusal; the proof harness reports these.
     public var onServe: ((String, ShellSource) -> Void)?
     public var onRefuse: ((ShellRefusal) -> Void)?
+    /// Called for every answer the page gets: the host learns from it what
+    /// the main document was, that the hub is back, or that it refused the
+    /// credential (`SessionWebLoad`).
+    public var onResponse: ((ShellAnswer) -> Void)?
+    /// Called when a request reached no answer at all: the hub gone with no
+    /// saved copy, or a stream that broke part way. Cancels are not reported.
+    public var onFailure: ((ShellFailure) -> Void)?
 
     private let credential: @MainActor () -> String?
     private let session: URLSession
@@ -119,14 +126,39 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// How many requests are in flight; tests use it.
     public var inFlight: Int { running.count }
 
-    fileprivate func serve(_ key: String, _ source: ShellSource) { onServe?(key, source) }
+    fileprivate func serve(_ key: String, _ answer: ShellAnswer) {
+        onServe?(key, answer.source)
+        onResponse?(answer)
+    }
     fileprivate func refused(_ refusal: ShellRefusal) { onRefuse?(refusal) }
+    fileprivate func failed(_ error: Error) {
+        let failure = ShellFailure(error)
+        if failure != .cancelled { onFailure?(failure) }
+    }
 
-    public static let errorDomain = "SessionWebShell"
+    public nonisolated static let errorDomain = "SessionWebShell"
 
     static func nsError(_ refusal: ShellRefusal) -> NSError {
         NSError(domain: errorDomain, code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "The session shell refused this request (\(refusal))."])
+    }
+}
+
+/// One answer the page got, for `HubSchemeHandler.onResponse`.
+public struct ShellAnswer: Equatable, Sendable {
+    public var status: Int
+    public var source: ShellSource
+    /// When a copy from the cache was saved.
+    public var savedAt: Date?
+    /// The answer is a frame's document (the page itself), not a request
+    /// the page made.
+    public var isMainDocument: Bool
+
+    public init(status: Int, source: ShellSource, savedAt: Date? = nil, isMainDocument: Bool = false) {
+        self.status = status
+        self.source = source
+        self.savedAt = savedAt
+        self.isMainDocument = isMainDocument
     }
 }
 
@@ -171,6 +203,11 @@ private final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     private var key: String { CachePolicy.key(for: pageRequest.url!) }
+    /// WebKit names the frame's document as the request's own main document
+    /// URL; a subresource names the page that asked for it.
+    private var isMainDocument: Bool {
+        pageRequest.mainDocumentURL != nil && pageRequest.mainDocumentURL == pageRequest.url
+    }
 
     @MainActor
     func stop() {
@@ -207,7 +244,8 @@ private final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendab
             pageHeaders = Self.stringHeaders(page).filter { $0.key != ShellSource.header }
             responded = true
             task.didReceive(page)
-            handler.serve(key, .network)
+            handler.serve(key, ShellAnswer(status: http.statusCode, source: .network, savedAt: nil,
+                                           isMainDocument: isMainDocument))
             return true
         }
         completionHandler(go ? .allow : .cancel)
@@ -234,11 +272,13 @@ private final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendab
             if let error {
                 if responded {
                     self.task.didFailWithError(error)
+                    handler?.failed(error)
                 } else if CachePolicy.fallback(for: pageRequest, error: error, status: nil,
                                                hasCopy: cachedCopy() != nil) == .serveCached {
                     serveCached()
                 } else if (error as NSError).code != NSURLErrorCancelled {
                     self.task.didFailWithError(error)
+                    handler?.failed(error)
                 }
                 return
             }
@@ -287,11 +327,12 @@ private final class Forward: NSObject, URLSessionDataDelegate, @unchecked Sendab
         dataTask?.cancel()
         let page = handler.rewriter.pageResponse(for: pageRequest.url!, status: copy.status,
                                                  headers: copy.headers, credential: credential,
-                                                 source: .cache)
+                                                 source: .cache, savedAt: copy.savedAt)
         task.didReceive(page)
         task.didReceive(copy.body)
         task.didFinish()
-        handler.serve(key, .cache)
+        handler.serve(key, ShellAnswer(status: copy.status, source: .cache, savedAt: copy.savedAt,
+                                       isMainDocument: isMainDocument))
         done()
     }
 

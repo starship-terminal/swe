@@ -33,12 +33,20 @@ public enum CachePolicy {
     /// unsaved.
     public static let maxBodyBytes = 8 << 20
 
-    /// The cache key for a page URL: its percent-encoded path and query.
+    /// Pages whose document is the same whatever their query says: the
+    /// session view is one `index.html` for every `?key=`, so a session
+    /// never opened before still finds the saved page while the hub is down.
+    public static let queryFreePaths: Set<String> = ["/session/", "/session/index.html"]
+
+    /// The cache key for a page URL: its percent-encoded path and query
+    /// (the path alone for `queryFreePaths`).
     public static func key(for pageURL: URL) -> String {
         let parts = URLComponents(url: pageURL, resolvingAgainstBaseURL: false)
-        let path = parts?.percentEncodedPath ?? "/"
+        var path = parts?.percentEncodedPath ?? "/"
+        if path.isEmpty { path = "/" }
+        if queryFreePaths.contains(path) { return path }
         let query = parts?.percentEncodedQuery.map { "?" + $0 } ?? ""
-        return (path.isEmpty ? "/" : path) + query
+        return path + query
     }
 
     /// Only plain GETs that are not streams may be saved or answered from

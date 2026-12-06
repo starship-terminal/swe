@@ -72,8 +72,15 @@ public struct HubEndpoint: Hashable, Sendable {
     /// A per-hub web data store id: the same UUID every launch, so the
     /// page's IndexedDB survives a restart and no two hubs share one.
     /// Same shape as the Mac app's `HubOrigin.dataStoreID`.
-    public var dataStoreID: UUID {
-        var bytes = Array(SHA256.hash(data: Data("swe.session-shell:\(id)@\(originString)".utf8)).prefix(16))
+    public var dataStoreID: UUID { Self.storeID(for: "\(id)@\(originString)") }
+
+    /// A data store id fixed by `name` alone, for a hub whose origin may
+    /// move (the Mac's loopback API changes port with `remote.local_port`)
+    /// while its page's IndexedDB should stay.
+    public static func dataStoreID(named name: String) -> UUID { storeID(for: "named:\(name)") }
+
+    private static func storeID(for seed: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("swe.session-shell:\(seed)".utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x50
         bytes[8] = (bytes[8] & 0x3F) | 0x80
         return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
