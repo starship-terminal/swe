@@ -164,7 +164,7 @@ Chrome ("Verification"); the first five are tests too.
 | the hub does not answer the frame | Chromium gives the frame no document at all after `load`; another browser's error page throws when read | the same, at once | `TestTheFrame`, and the end-to-end run |
 | the frame's page or a script stalls | no `load` event 15 seconds after the frame opened (`LOAD_MS`) | the same | `TestTheFrame` |
 | an older hub, no v2 | `/v1/status` has no `session_view` or no protocol 2 | the old chat, no link, no note | `TestTheFlag`, `TestTheChoice` |
-| the status read fails or stalls | the request fails, answers oddly, or takes over 3 seconds | the old chat, no note; nothing is kept | `TestTheFlag` |
+| the status read fails or stalls | the request fails, answers oddly, or takes over 3 seconds | the old chat, no note; the failure is kept as off for 30 seconds, so a failing hub costs one wait, not one per chat | `TestTheFlag` |
 | the session is read-only | the snapshot's row says `control: read_only` | the new view with its read-only bar | the end-to-end run |
 | a mirrored copy | the row says `mirrored` | the old chat | `TestTheChoice` |
 | the hub refuses this browser | the row read answers 401 (a deep link) | the pair card | `TestTheChoice` |
@@ -188,11 +188,17 @@ credential. `session-frame.js` copies text between the two when a person
 uses the link, and never overwrites it. **Carried text lives in the view's
 draft until it is sent or the person edits it away; it is in the old chat's
 box as well while the old chat is open.** The copy in the view is spent when
-the hub accepts (202) a message that left the box that received it and
-contains the carried text, if the view's draft is still what was given, so
-the view never offers a sent text again. An unrelated message, or one from an
-old chat opened empty since, spends nothing; the match is made as the message
-leaves, so a 202 that arrives after the old chat was left still counts:
+the hub accepts (2xx) any message that left the box that received it (edited,
+shortened or whole: the person may have fixed a typo), if the view's draft is
+still what was given, so later typing in the view is never thrown away and
+the view never offers a sent text again. A message from an old chat opened
+empty since, or from another session's, spends nothing; the claim is made as
+the message leaves, so a 202 that arrives after the old chat was left still
+counts. If the view is open in this tab when the send is accepted, it holds
+the text in memory and would write it back: it is asked to save, and when
+its draft is still what was given, its frame is taken away, the draft
+removed and the frame opened again (the view's scroll position and stream
+start over):
 
 | From | To | What happens |
 |---|---|---|
@@ -274,6 +280,12 @@ handling is not touched ("Limits").
    hub should restrict it, the view should confirm, or it stays, is the
    open question on G14 in `milestones.yaml`; this milestone does not
    change it.
+9. **Two tabs carrying the same text.** Tab A and tab B both hold the view's
+   draft in their old chat's box (each was given it). A sends; the view's copy
+   is spent. B's box still holds the text, and B's "New session view" link
+   writes it back into the view's draft. This is G13's Limit 3 seen from the
+   old chat: a tab that sent clears the draft and another tab holding the same
+   text writes it back. Nothing tells B that A sent.
 
 ## What G23 must know
 

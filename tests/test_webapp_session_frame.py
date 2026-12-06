@@ -467,7 +467,7 @@ class TestDrafts(NodeCase):
         self.assertEqual(out, {"notCarried": None, "kept": "typed in the view", "changed": "typed on in another tab",
                                "again": "typed on in another tab"})
 
-    def test_an_unrelated_send_after_leaving_and_reopening_the_old_chat_keeps_the_draft(self):
+    def test_a_send_from_a_box_opened_empty_since_spends_nothing_one_from_the_box_that_has_the_text_does(self):
         out = self.go("""
             put('unsent draft');
             SessionFrame._test.carryFromView(K);
@@ -476,13 +476,129 @@ class TestDrafts(NodeCase):
             SessionFrame.carryIn(K);                                  // the same address opened again: an empty box
             const afterReopen = SessionFrame.claim(K, 'something else entirely');
             SessionFrame.sent(K, afterReopen);
-            // And a message that does not contain the carried text, from the box that has it, carries nothing.
+            const kept = draft().text;
+            // The box that was given the text: whatever it sends, edited, shortened or replaced, spends the copy.
             SessionFrame._test.carryFromView(K);
             SessionFrame.carryIn(K);
-            const unrelated = SessionFrame.claim(K, 'something else entirely');
-            SessionFrame.sent(K, unrelated);
-            return { afterReopen, unrelated, draft: draft().text };""")
-        self.assertEqual(out, {"afterReopen": None, "unrelated": None, "draft": "unsent draft"})
+            const given = SessionFrame.claim(K, 'something else entirely');
+            SessionFrame.sent(K, given);
+            return { afterReopen, kept, given, draft: draft().text };""")
+        self.assertEqual(out, {"afterReopen": None, "kept": "unsent draft", "given": "unsent draft", "draft": ""})
+
+    def test_an_edited_send_spends_the_views_copy_too(self):
+        out = self.go("""
+            put('fix the login tset'); give();
+            const claimed = SessionFrame.claim(K, 'fix the login test');
+            SessionFrame.sent(K, claimed);
+            return { claimed, view: draft().text };""")
+        self.assertEqual(out, {"claimed": "fix the login tset", "view": ""})
+
+    def test_a_shortened_send_spends_the_views_copy_too(self):
+        out = self.go("""
+            put('fix the login test\\nand check CI'); give();
+            SessionFrame.sent(K, SessionFrame.claim(K, 'fix the login test'));
+            return draft().text;""")
+        self.assertEqual(out, "")
+
+    def test_later_typing_in_the_view_is_never_thrown_away_by_a_send(self):
+        out = self.go("""
+            put('carried'); give();
+            const given = SessionFrame.claim(K, 'carried');
+            put('carried, and typed on in the view');
+            SessionFrame.sent(K, given);
+            return draft().text;""")
+        self.assertEqual(out, "carried, and typed on in the view")
+
+    def test_a_claim_needs_the_same_session_and_text_that_is_not_blank(self):
+        out = self.go("""
+            put('carried'); give();
+            const other = SessionFrame.claim('claude:other', 'x');
+            t.view.boxed = { key: K, text: '   ' };
+            const blank = SessionFrame.claim(K, 'x');
+            t.view.boxed = null;
+            return { other, blank, none: SessionFrame.claim(K, 'x') };""")
+        self.assertEqual(out, {"other": None, "blank": None, "none": None})
+
+    def test_sent_ignores_anything_that_is_not_the_text_a_claim_returned_and_forgets_the_box_record(self):
+        out = self.go("""
+            put('carried'); give();
+            SessionFrame.sent(K, undefined); SessionFrame.sent(K, null); SessionFrame.sent(K, 5);
+            const untouched = { draft: draft().text, boxed: t.view.boxed && t.view.boxed.text };
+            SessionFrame.sent(K, 'carried');
+            return { untouched, after: draft().text, boxed: t.view.boxed };""")
+        self.assertEqual(out, {"untouched": {"draft": "carried", "boxed": "carried"}, "after": "", "boxed": None})
+
+    def test_a_replace_needs_the_box_record_of_this_session(self):
+        out = self.go("""
+            put('draft one');
+            t.view.boxed = { key: 'claude:other', text: 'draft one' };    // another session's box was given this same text
+            SessionFrame.carryToView(K, 'edited');
+            return draft().text;""")
+        self.assertEqual(out, "draft one\n\nedited")
+
+    def test_forget_drops_the_waiting_text_and_the_box_record(self):
+        out = self.go("""
+            put('x'); t.carryFromView(K);
+            t.view.boxed = { key: K, text: 'x' };
+            SessionFrame.forget();
+            return { toOld: t.view.toOld, boxed: t.view.boxed, pending: t.view.pending };""")
+        self.assertEqual(out["toOld"], None)
+        self.assertEqual(out["boxed"], None)
+
+    def test_settling_needs_a_copy_made_for_this_session_and_spends_it(self):
+        out = self.go("""
+            const box = { value: 'typed', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            SessionFrame.carryToView(K, 'typed');                           // the click's copy, for K
+            SessionFrame.settle('claude:other');                            // another session: nothing
+            const other = { draft: draft().text, toOld: t.view.toOld };
+            SessionFrame.carryToView(K, 'typed');
+            box.value = 'typed, then more';
+            SessionFrame.settle(K);
+            const once = draft().text;
+            box.value = 'changed after the settle';
+            SessionFrame.settle(K);                                         // the pending copy is spent: no second pass
+            return { other, once, again: draft().text };""")
+        self.assertEqual(out["other"], {"draft": "typed", "toOld": None})
+        self.assertEqual(out["once"], "typed, then more")
+        self.assertEqual(out["again"], "typed, then more")
+
+    def test_a_switch_that_was_abandoned_cannot_erase_a_draft_later(self):
+        out = self.go("""
+            const box = { value: 'typed', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            // The link was clicked and the choice is out; the person goes to the list instead.
+            SessionFrame.carryToView(K, 'typed');
+            location.hash = '#/sessions';
+            windowHandlers.hashchange();
+            const leftByAddress = t.view.pending;
+            // Another switch, abandoned by the list's own close().
+            SessionFrame.carryToView(K, 'typed');
+            SessionFrame.close();
+            const leftByList = t.view.pending;
+            // The same session opened empty (view=old), then view=new: settling must not read that empty box.
+            box.value = '';
+            SessionFrame.settle(K);
+            return { leftByAddress, leftByList, draft: draft().text };""")
+        self.assertEqual(out, {"leftByAddress": None, "leftByList": None, "draft": "typed"})
+
+    def test_a_switch_within_the_same_session_stays_pending_through_its_own_hashchange(self):
+        out = self.go("""
+            SessionFrame.carryToView(K, 'typed');
+            location.hash = '#/sessions?chat=claude%3Aa&view=new';   // the link's own address change
+            windowHandlers.hashchange();
+            return t.view.pending && t.view.pending.key;""")
+        self.assertEqual(out, "claude:a")
+
+    def test_a_box_emptied_while_the_switch_waited_takes_its_copy_back_out_and_removes_an_empty_draft(self):
+        out = self.go("""
+            const box = { value: 'only text', dispatchEvent() {} };
+            elements['chat-text'] = box;
+            SessionFrame.carryToView(K, box.value);
+            box.value = '';
+            SessionFrame.settle(K);
+            return { stored: store.has(t.DRAFT_PREFIX + K), toOld: t.view.toOld };""")
+        self.assertEqual(out, {"stored": False, "toOld": None})
 
     def test_a_send_accepted_after_the_old_chat_was_left_still_spends_the_draft(self):
         out = self.go("""
@@ -563,10 +679,11 @@ class TestTheFrame(NodeCase):
 
     SETUP = """
         const handlers = {}, oldClicks = [], pagehides = [];
+        let removed = 0, onPagehide = null;
         let drawn = false, hasRoot = true, hasView = true, pathname = '/session/', noDocument = false;
-        const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; },
+        const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; }, remove: () => { removed++; },
           get contentWindow() { return { location: { pathname }, SWESessionView: hasView ? {} : undefined,
-            dispatchEvent: (e) => pagehides.push(e.type) }; },
+            dispatchEvent: (e) => { pagehides.push(e.type); if (onPagehide) onPagehide(); } }; },
           get contentDocument() { return noDocument ? null : { getElementById: (id) => (id === 'root' && hasRoot ? {} : null),
             querySelector: (sel) => (sel === '.swe-sv' && drawn ? {} : null) }; } };
         const panel = { innerHTML: '' };
@@ -745,6 +862,42 @@ class TestTheFrame(NodeCase):
             documentHandlers.visibilitychange();
             return { none, hidden, shown: unreadCalls };""")
         self.assertEqual(out, {"none": 0, "hidden": 0, "shown": [["activity", "claude:a"]]})
+
+    def test_a_load_from_an_earlier_frame_starts_no_draw_check(self):
+        out = self.go("""
+            open('claude:a');
+            const staleLoad = handlers.load;
+            open('claude:b');
+            staleLoad();                                        // a real, healthy page: a stale call must not start polling for it
+            return { polling: intervals.filter((i) => i.live).length, fallbacks: fallbacks.length };""")
+        self.assertEqual(out, {"polling": 0, "fallbacks": 0})
+
+    def test_a_send_accepted_while_the_view_is_open_takes_the_spent_text_out_of_it(self):
+        out = self.go("""
+            const K = 'claude:a';
+            const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
+            put('sent text');
+            open(K);
+            const openedFrames = [panel.innerHTML];
+            onPagehide = () => {};                                 // the view saves what it holds: the same text
+            SessionFrame.sent(K, 'sent text');
+            return { pagehides, removed, stored: store.has(SessionFrame._test.DRAFT_PREFIX + K), key: SessionFrame.key,
+              shell: classes.has('chat-open'), opened: unreadCalls.filter((c) => c[0] === 'opened').length };""")
+        self.assertEqual(out["pagehides"], ["pagehide"])
+        self.assertEqual(out["removed"], 1)
+        self.assertFalse(out["stored"])
+        self.assertEqual((out["key"], out["shell"], out["opened"]), ("claude:a", True, 2))   # the frame is open again
+
+    def test_a_send_accepted_while_the_view_is_open_leaves_text_typed_in_it_since(self):
+        out = self.go("""
+            const K = 'claude:a';
+            const put = (text) => store.set(SessionFrame._test.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: [], a: Date.now() }));
+            put('sent text');
+            open(K);
+            onPagehide = () => put('sent text, typed on in the view');    // the view saves more than was given
+            SessionFrame.sent(K, 'sent text');
+            return { removed, draft: JSON.parse(store.get(SessionFrame._test.DRAFT_PREFIX + K)).t };""")
+        self.assertEqual(out, {"removed": 0, "draft": "sent text, typed on in the view"})
 
     def test_a_late_load_after_the_frame_was_left_does_nothing(self):
         out = self.go("""
@@ -1091,10 +1244,13 @@ class TestTheOldChatSide(unittest.TestCase):
     def test_an_accepted_send_tells_the_view_even_when_the_chat_was_left_and_a_refused_one_does_not(self):
         out = self.run_js("""
             const spent = [];
-            globalThis.SessionFrame = { claim: (k, text) => (text === 'carried' ? 'the draft' : null), sent: (k, given) => spent.push([k, given]) };
+            let boxed = true;
+            globalThis.SessionFrame = { claim: () => (boxed ? 'the draft' : null), sent: (k, given) => spent.push([k, given]) };
             await T.sendText("carried", "steer");
             const accepted = spent.slice();
-            await T.sendText("unrelated", "steer");                // not from the carried box: nothing claimed
+            boxed = false;
+            await T.sendText("unrelated", "steer");                // not from a box that was given the draft: nothing claimed
+            boxed = true;
             const unrelated = spent.length;
             answer = () => ({ status: 409, data: { error: { message: "nope" } } });
             await T.sendText("carried", "steer");                  // refused: nothing spent
@@ -1108,6 +1264,32 @@ class TestTheOldChatSide(unittest.TestCase):
             return { accepted, unrelated, refused, afterLeaving, posts: posts.length };""")
         self.assertEqual(out, {"accepted": [["claude:s1", "the draft"]], "unrelated": 1, "refused": 1,
                                "afterLeaving": 2, "posts": 5})
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestSignOutInApp(unittest.TestCase):
+    """app.js pairForget tells the frame script to drop what waits for the old chat."""
+
+    def run_forget(self, prelude: str):
+        from tests.test_webapp import app_js_function
+        src = ('const LEGACY_CREDENTIAL_KEY = "quiver.remote";\nconst m = new Map([["swe.remote", "{}"], ["swe.sv.draft.v1:k", "{}"]]);\n'
+               "const localStorage = { get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null,"
+               " getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };\n"
+               + prelude + app_js_function("pairForget")
+               + "\npairForget();\nprocess.stdout.write(JSON.stringify({ left: [...m.keys()], called }));")
+        done = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_forgetting_the_credential_tells_the_frame_script(self):
+        out = self.run_forget("const called = []; globalThis.SessionFrame = { forget: () => called.push(1) };\n")
+        self.assertEqual(out, {"left": [], "called": [1]})
+
+    def test_a_missing_or_failing_frame_script_does_not_stop_the_sign_out(self):
+        out = self.run_forget("const called = [];\n")
+        self.assertEqual(out, {"left": [], "called": []})
+        out = self.run_forget("const called = []; globalThis.SessionFrame = { forget() { throw new Error('boom'); } };\n")
+        self.assertEqual(out["left"], [])
 
 
 class TestOldChatLink(unittest.TestCase):

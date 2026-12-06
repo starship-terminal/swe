@@ -3931,7 +3931,7 @@ const SessionChat = (() => {
     const gen = chat.gen, key = chat.key;
     // Text copied from the new view's draft that this message carries
     // (pages/session-frame.js): spent once the hub accepts the send.
-    const carriedText = sessionFrame() ? sessionFrame().claim(key, text) : null;
+    const carriedText = sessionFrame() ? sessionFrame().claim(key) : null;
     const names = sent.map((it) => it.name);
     const body = messageBody(text, mode, clientId, sent);
     // Sent files leave the composer; failed ones were never part of it.

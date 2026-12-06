@@ -59,6 +59,8 @@ const SessionFrame = (() => {
     // replaced it: { key, before, wrote } (the view's own draft text ahead
     // of the copy, and the whole draft as written).
     pending: null,
+    // What open() was given, for opening the frame again.
+    args: null,
     // What the open old chat's box was given from the view's draft:
     // { key, text }. It is the one record of a carry: set when the text goes
     // in, replaced by the next old chat that opens (an empty box has none).
@@ -278,27 +280,44 @@ const SessionFrame = (() => {
     view.boxed = { key, text: c.text };
   }
 
-  /* The old chat is about to send ``text`` in ``key`` (chat.js, before the
-   * post). Returns the view's draft text that this send carries, or null:
-   * only a box that received a draft from the view, and a message that
-   * contains it, count. An unrelated send, or one from a box that has since
-   * been opened empty, carries nothing. */
-  function claim(key, text) {
+  /* The old chat is about to send a message in ``key`` (chat.js, before the
+   * post). Returns the view's draft text that the box this send leaves was
+   * given, or null: only a box that received a draft from the view counts,
+   * and any message it sends does (the person may have fixed a typo or sent
+   * part of it). A box opened empty since, or another session's, carries
+   * nothing. */
+  function claim(key) {
     const b = view.boxed;
     if (!b || b.key !== key || !b.text.trim()) return null;
-    return String(text || "").includes(b.text.trim()) ? b.text : null;
+    return b.text;
   }
 
   /* The hub accepted a send that ``claim`` matched to ``given``. The view's
    * copy is spent, so the view never offers a sent text again, if its draft
-   * is still what was given. Text lives in the view's draft until the old
-   * chat sends it. It does not matter whether the old chat is still on
-   * screen: the claim was made when the message left. */
+   * is still what was given: later typing in the view is never thrown away.
+   * Text lives in the view's draft until the old chat sends it. It does not
+   * matter whether the old chat is still on screen: the claim was made when
+   * the message left. If the view is open for ``key`` now, it holds the text
+   * in memory and would write it back on its next keystroke: it is asked to
+   * save, and when its draft is still what was given, its frame is taken
+   * away, the draft removed, and the frame opened again. */
   function sent(key, given) {
-    if (typeof given !== "string") return;
     if (view.boxed && view.boxed.key === key && view.boxed.text === given) view.boxed = null;
+    const showing = view.key === key && view.frame && view.args;
+    if (showing) flushFrame();
     const cur = readViewDraft(key);
     if (cur.text !== given) return;
+    if (showing) {
+      const again = view.args;
+      if (view.frame.remove) view.frame.remove();
+      dropViewDraft(key, cur);
+      open(key, again);
+      return;
+    }
+    dropViewDraft(key, cur);
+  }
+
+  function dropViewDraft(key, cur) {
     if (cur.files.length) writeViewDraft(key, "", cur.files);
     else {
       try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* nothing to remove */ }
@@ -330,6 +349,7 @@ const SessionFrame = (() => {
     close();
     const gen = ++view.gen;
     view.key = key;
+    view.args = { row, fallback };
     // The window stops scrolling and the panel gives its height to the
     // frame, as for the old chat (pages/chat.css).
     document.body.classList.add("chat-open");
@@ -417,6 +437,8 @@ const SessionFrame = (() => {
   /* Leave the frame: the window scrolls again, the read cursor moves. The
    * element itself goes when the panel is painted over. */
   function close() {
+    // A switch that was waiting on the choice is over, whatever the reason.
+    view.pending = null;
     view.gen++;
     clearInterval(view.timer);
     clearTimeout(view.loadTimer);
@@ -426,6 +448,7 @@ const SessionFrame = (() => {
     unreadHook("closed", view.key);
     view.key = null;
     view.frame = null;
+    view.args = null;
     document.body.classList.remove("chat-open");
   }
 
@@ -451,6 +474,8 @@ const SessionFrame = (() => {
 
   /* Leaving the chat route by any other way closes the frame. */
   window.addEventListener("hashchange", () => {
+    // Leaving the session a switch was started in abandons the switch.
+    if (view.pending && chatKey() !== view.pending.key) view.pending = null;
     if (view.key !== null && chatKey() !== view.key) close();
   });
 
