@@ -2106,21 +2106,50 @@ class TestFolderWriters(unittest.TestCase):
         self.bin = self.tmp / "bin"
         for d in (self.work, self.other, self.bin):
             d.mkdir()
-        # A program whose command line looks like `.../claude 30`.
-        os.symlink(shutil.which("sleep"), self.bin / "claude")
-        self.procs = []
         self.session = _session(path=str(self.work))
 
-    def _run(self, cwd):
-        proc = subprocess.Popen([str(self.bin / "claude"), "30"], cwd=cwd)
-        self.procs.append(proc)
-        self.addCleanup(proc.wait)
-        self.addCleanup(proc.kill)
-        return proc.pid
+    def _run(self, cwd, *args):
+        """A long-running process whose command line starts with
+        ``.../bin/claude``. A multi-call ``sleep`` (busybox, uutils) will
+        not run under another name, and a copied interpreter may not find
+        its library: try each, and skip where neither stays up."""
+        path = self.bin / "claude"
+        attempts = [
+            lambda: subprocess.Popen([str(path), "60", *args], cwd=cwd,
+                                     executable=shutil.which("sleep")),
+            lambda: subprocess.Popen(
+                [str(path), "-c", "import time; time.sleep(60)", *args],
+                cwd=cwd, executable=sys.executable),
+        ]
+        for attempt in attempts:
+            try:
+                proc = attempt()
+            except OSError:
+                continue
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            time.sleep(0.4)
+            if proc.poll() is None:
+                return proc.pid
+        self.skipTest("this system cannot run a program under another name")
 
     def test_a_bare_harness_process_in_the_folder_is_found(self):
         pid = self._run(self.work)
         self.assertIn(pid, supervise.local_folder_writer_pids(self.session))
+
+    def test_a_harness_started_with_an_unmatched_quote_is_found(self):
+        # `ps` prints arguments as text, not as a shell command line: a
+        # shell parse of this one raises, and the writer would go unseen.
+        me = os.getuid()
+        text = (f"  812     1 {me} /usr/local/bin/claude \"what's next?\"\n"
+                f"  813     1 {me} /usr/bin/vim notes.txt\n")
+        done = MagicMock(returncode=0, stdout=text)
+        with patch("swe.remote.supervise.subprocess.run", return_value=done), \
+                patch.object(supervise, "_process_cwds",
+                             side_effect=lambda pids: {p: str(self.work)
+                                                       for p in pids}):
+            self.assertEqual(
+                supervise.local_folder_writer_pids(self.session), [812])
 
     def test_a_process_in_another_folder_is_not(self):
         pid = self._run(self.other)
@@ -2145,11 +2174,16 @@ class TestFolderWriters(unittest.TestCase):
         self.assertEqual(supervise.local_folder_writer_pids(
             _session(path="")), [])
 
+    def _table(self, *rows):
+        return patch.object(supervise, "_process_table",
+                            return_value=list(rows))
+
     def test_this_process_and_a_keepers_agent_never_count(self):
-        table = [(os.getpid(), 1, ["claude"]), (500, 400, ["claude"]),
-                 (600, 1, ["claude"])]
+        me = os.getuid()
+        rows = [(os.getpid(), 1, me, "claude"), (500, 400, me, "claude"),
+                (600, 1, me, "claude")]
         keeper = MagicMock(pid=400)
-        with patch.object(supervise, "_process_table", return_value=table), \
+        with self._table(*rows), \
                 patch("swe.remote.keeper.discovery.discover",
                       return_value=[keeper]), \
                 patch.object(supervise, "_process_cwds",
@@ -2160,29 +2194,95 @@ class TestFolderWriters(unittest.TestCase):
             self.assertEqual(
                 supervise.local_folder_writer_pids(self.session), [600])
 
+    def test_only_this_users_processes_are_looked_at(self):
+        me = os.getuid()
+        asked = []
+
+        def cwds(pids):
+            asked.extend(pids)
+            return {p: str(self.work) for p in pids}
+
+        with self._table((700, 1, me, "claude"), (701, 1, me + 1, "claude")), \
+                patch.object(supervise, "_process_cwds", side_effect=cwds):
+            self.assertEqual(
+                supervise.local_folder_writer_pids(self.session), [700])
+        self.assertEqual(asked, [700])
+
+    def test_the_binary_is_found_in_the_command_text(self):
+        run = supervise._runs_binary
+        self.assertTrue(run("/usr/local/bin/claude --resume x", "claude"))
+        self.assertTrue(run("claude \"what's next?\"", "claude"))
+        self.assertTrue(run("/Users/me/My Tools/claude --flag", "claude"))
+        self.assertTrue(run("/opt/claude", "claude"))
+        self.assertFalse(run("/usr/bin/vim notes.txt", "claude"))
+        self.assertFalse(run("/usr/bin/claudette --x", "claude"))
+        self.assertFalse(run("", "claude"))
+        self.assertFalse(run("node /x/claude-code-helper", "claude"))
+
     def test_a_check_that_cannot_run_is_not_a_clear(self):
+        me = os.getuid()
         with patch.object(supervise, "_process_table",
                           side_effect=supervise.WriterCheckFailed("ps")):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise.local_folder_writer_pids(self.session)
-        with patch.object(supervise, "_process_table", return_value=[]):
+        with self._table():
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise.local_folder_writer_pids(self.session)
-        table = [(600, 1, ["claude"])]
-        with patch.object(supervise, "_process_table", return_value=table), \
+        with self._table((600, 1, me, "claude")), \
                 patch.object(supervise, "_process_cwds",
                              side_effect=supervise.WriterCheckFailed("lsof")):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise.local_folder_writer_pids(self.session)
 
     def test_ps_and_lsof_failures_raise(self):
+        failed = MagicMock(returncode=1, stdout="", stderr="boom")
         with patch("swe.remote.supervise.subprocess.run",
                    side_effect=OSError("no ps")):
             with self.assertRaises(supervise.WriterCheckFailed):
                 supervise._process_table()
-            with patch("os.path.isdir", return_value=False), \
-                    self.assertRaises(supervise.WriterCheckFailed):
-                supervise._process_cwds([1])
+        with patch("swe.remote.supervise.subprocess.run",
+                   return_value=failed):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise._process_table()
+
+    def test_an_lsof_that_fails_or_skips_a_running_process_raises(self):
+        mine = os.getpid()
+        with patch("os.path.isdir", return_value=False):
+            # Started but failed, no output: the process is running.
+            with patch("swe.remote.supervise.subprocess.run",
+                       return_value=MagicMock(returncode=1, stdout="")):
+                with self.assertRaises(supervise.WriterCheckFailed):
+                    supervise._process_cwds([mine])
+            # A real error status.
+            with patch("swe.remote.supervise.subprocess.run",
+                       return_value=MagicMock(returncode=2, stdout="")):
+                with self.assertRaises(supervise.WriterCheckFailed):
+                    supervise._process_cwds([mine])
+            # lsof not there at all.
+            with patch("swe.remote.supervise.subprocess.run",
+                       side_effect=OSError("no lsof")):
+                with self.assertRaises(supervise.WriterCheckFailed):
+                    supervise._process_cwds([mine])
+            # It answered for the running process.
+            answer = f"p{mine}\nn/some/where\n"
+            with patch("swe.remote.supervise.subprocess.run",
+                       return_value=MagicMock(returncode=0, stdout=answer)):
+                self.assertEqual(supervise._process_cwds([mine]),
+                                 {mine: "/some/where"})
+            # A process that has gone since it was listed is no failure.
+            gone = 2 ** 22 + 12345
+            with patch("swe.remote.supervise.subprocess.run",
+                       return_value=MagicMock(returncode=1, stdout="")):
+                self.assertEqual(supervise._process_cwds([gone]), {})
+
+    def test_a_proc_folder_that_cannot_be_read_for_a_running_process_raises(self):
+        with patch("os.path.isdir", return_value=True), \
+                patch("os.readlink", side_effect=PermissionError("no")):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise._process_cwds([os.getpid()])
+        with patch("os.path.isdir", return_value=True), \
+                patch("os.readlink", side_effect=FileNotFoundError("gone")):
+            self.assertEqual(supervise._process_cwds([os.getpid()]), {})
 
 
 if __name__ == "__main__":

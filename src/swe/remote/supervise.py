@@ -1332,42 +1332,74 @@ class WriterCheckFailed(Exception):
     harness is still open in a folder is unknown."""
 
 
-def _process_table() -> list[tuple[int, int, list[str]]]:
-    """``(pid, ppid, argv)`` of every process, from ``ps``. Raises
-    :class:`WriterCheckFailed` when ``ps`` does not answer."""
+def _process_table() -> list[tuple[int, int, int, str]]:
+    """``(pid, ppid, uid, command)`` of every process, from ``ps``.
+
+    ``command`` is ``ps``'s text, never split by shell rules: ``ps``
+    prints a process's arguments, it does not quote them, so a harness
+    run as ``claude "what's next?"`` would not survive ``shlex``.
+    Raises :class:`WriterCheckFailed` when ``ps`` does not answer.
+    """
     try:
         done = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,command="],
+            ["ps", "-axo", "pid=,ppid=,uid=,command="],
             capture_output=True, text=True, timeout=10,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WriterCheckFailed("ps did not answer") from exc
     if done.returncode != 0:
         raise WriterCheckFailed("ps failed")
-    out = done.stdout
     table = []
-    for line in out.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 3:
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
             continue
         try:
-            pid, ppid = int(parts[0]), int(parts[1])
-            argv = shlex.split(parts[2])
+            table.append((int(parts[0]), int(parts[1]), int(parts[2]),
+                          parts[3].strip()))
         except ValueError:
             continue
-        if argv:
-            table.append((pid, ppid, argv))
     return table
 
 
+def _runs_binary(command: str, binary: str) -> bool:
+    """Whether ``command`` (``ps``'s text for one process) runs ``binary``:
+    its first word's basename is ``binary``, or, for a path, ``binary``
+    stands as a whole path component followed by a space or the end (a
+    folder with a space in its name splits the first word, and a
+    process that is not the harness at all then needs the folder to
+    match too)."""
+    first = command.split(None, 1)[0] if command.strip() else ""
+    if os.path.basename(first) == binary:
+        return True
+    if command.startswith("/"):
+        needle = "/" + binary
+        at = command.find(needle)
+        while at >= 0:
+            end = at + len(needle)
+            if end == len(command) or command[end] in " \t":
+                return True
+            at = command.find(needle, at + 1)
+    return False
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _process_cwds(pids: list[int]) -> dict[int, str]:
-    """The current directory of each of ``pids`` that can be read.
+    """The current directory of each of ``pids``.
 
     Linux reads ``/proc/<pid>/cwd``; macOS asks ``lsof -d cwd`` for the
-    whole batch; ``lsof`` failing outright raises
-    :class:`WriterCheckFailed`. A process whose directory cannot be read
-    is left out of the answer: the caller treats that as "not in this
-    folder", which is the one blind spot (another user's process).
+    whole batch. A process that has exited since it was listed is left
+    out. A process that is still running and whose directory could not
+    be read raises :class:`WriterCheckFailed`: an unknown is not a clear.
     """
     if not pids:
         return {}
@@ -1376,23 +1408,35 @@ def _process_cwds(pids: list[int]) -> dict[int, str]:
         for pid in pids:
             try:
                 found[pid] = os.readlink(f"/proc/{pid}/cwd")
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError as exc:
+                if _alive(pid):
+                    raise WriterCheckFailed(
+                        f"the folder of process {pid} cannot be read") from exc
         return found
     try:
-        out = subprocess.run(
+        done = subprocess.run(
             ["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)),
              "-Fpn"],
             capture_output=True, text=True, timeout=10,
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WriterCheckFailed("lsof did not answer") from exc
     found, current = {}, None
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         if line.startswith("p") and line[1:].isdigit():
             current = int(line[1:])
         elif line.startswith("n") and current is not None:
             found[current] = line[1:]
+    if done.returncode not in (0, 1):
+        raise WriterCheckFailed(f"lsof failed ({done.returncode})")
+    # lsof exits 1 when a listed process is gone; one that is still
+    # running and absent from its answer was not read.
+    unread = [pid for pid in pids if pid not in found and _alive(pid)]
+    if unread:
+        raise WriterCheckFailed(
+            f"lsof did not report the folder of process {unread[0]}")
     return found
 
 
@@ -1407,7 +1451,11 @@ def local_folder_writer_pids(session: Session, home: Path | None = None) -> list
     same folder, which costs the person a clear refusal) rather than a
     false negative (two processes writing one transcript). The hub's
     own process never counts, nor does anything a keeper started (a
-    keeper's agent runs in the folder it was given).
+    keeper's agent runs in the folder it was given). Only this user's
+    processes are looked at: another user's directory cannot be read.
+    Raises :class:`WriterCheckFailed` when the processes cannot be
+    listed or a running one's folder cannot be read: the caller
+    refuses, since an unknown is not a clear.
     """
     binary = os.path.basename(launch_tool_name(session.tool_name) or "")
     folder = session.path or ""
@@ -1416,7 +1464,7 @@ def local_folder_writer_pids(session: Session, home: Path | None = None) -> list
     table = _process_table()
     if not table:
         raise WriterCheckFailed("no processes were listed")
-    parent = {pid: ppid for pid, ppid, _argv in table}
+    parent = {pid: ppid for pid, ppid, _uid, _command in table}
     keepers = set()
     try:
         from swe.remote.keeper import discovery
@@ -1435,9 +1483,10 @@ def local_folder_writer_pids(session: Session, home: Path | None = None) -> list
             pid = parent.get(pid, 0)
         return False
 
+    me = os.getuid()
     candidates = [
-        pid for pid, _ppid, argv in table
-        if os.path.basename(argv[0]) == binary and pid != os.getpid()
+        pid for pid, _ppid, uid, command in table
+        if uid == me and pid != os.getpid() and _runs_binary(command, binary)
         and not ours(pid)
     ]
     want = os.path.realpath(folder)

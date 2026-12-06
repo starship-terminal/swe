@@ -1887,6 +1887,11 @@ class RemoteAgent:
                 for name in ("model", "effort"):
                     if data.get(name):
                         body[name] = str(data[name])
+                if data.get("keeper_only") is True:
+                    # This machine's own route enforces it: session
+                    # control can change between the check above and
+                    # the route, and the old attach stops the terminal.
+                    body["keeper_only"] = True
                 return self._local_result(
                     *self._local_post(key, "control", body))
             if op == "attach" and data.get("keeper_only") is True:

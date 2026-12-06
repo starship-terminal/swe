@@ -579,6 +579,22 @@ class TestAgentState(unittest.TestCase):
         self.assertEqual(att.call_args[1]["model"], "opus")
         self.assertEqual(att.call_args[1]["effort"], "high")
 
+    def test_execute_keeper_only_attach_is_forwarded_to_this_machines_route(self):
+        a = self._agent()
+        a.catalog.session_for = MagicMock(return_value=_session())
+        a._local_post = MagicMock(return_value=(200, {"ok": True, "note": "continued in SWE"}))
+        with patch.object(a.local.runtime, "can_drive", return_value=True):
+            ok, _note, _deg = a._execute(
+                "claude:s1", "attach",
+                {"mode": "auto", "keeper_only": True, "status": "idle"})
+        self.assertTrue(ok)
+        self.assertEqual(a._local_post.call_args[0][2],
+                         {"op": "attach", "keeper_only": True})
+        a._local_post.reset_mock()
+        with patch.object(a.local.runtime, "can_drive", return_value=True):
+            a._execute("claude:s1", "attach", {"mode": "auto", "status": "idle"})
+        self.assertEqual(a._local_post.call_args[0][2], {"op": "attach"})
+
     def test_execute_keeper_only_attach_never_takes_the_old_path(self):
         a = self._agent()
         a.catalog.session_for = MagicMock(return_value=_session())
