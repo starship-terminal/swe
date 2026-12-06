@@ -143,7 +143,9 @@ class TestAuth(HubBase):
              "protocols": [1, 2], "features": [
                  f for f in protocol.FEATURES
                  if f not in protocol.STORE_FEATURES],
-             "boot_id": self.srv.state.boot_id},
+             "boot_id": self.srv.state.boot_id,
+             # G14: off with the setting off; the web app opens its old chat.
+             "session_view": False},
         )
         self.assertNotIn(self.srv.state.machine_id, data.decode())
 

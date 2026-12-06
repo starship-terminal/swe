@@ -66,9 +66,10 @@ async function renderSessions(_id, rescan = false) {
   const chatKey = chat ? chat.keyFromHash() : null;
   if (chatKey) {
     sessionsPage.gen++;
-    return chat.open(chatKey, { row: sessionRowFor(chatKey), details: () => sessionDetails(chatKey) });
+    return openChatRoute(chat, chatKey);
   }
   if (chat) chat.close();
+  if (globalThis.SessionFrame) globalThis.SessionFrame.close();
   const panel = document.getElementById("panel");
   const gen = ++sessionsPage.gen;
   if (!sessionsPage.data || rescan) {
@@ -102,6 +103,34 @@ async function renderSessions(_id, rescan = false) {
     sessionsPage.machines = m && m.status === 200 && m.data ? m.data.machines || [] : null;
     if (onSessionsList()) repaintKeepingFocus();
   });
+}
+
+/* #/sessions?chat=<key>: the session view (pages/session-frame.js) when
+ * remote.session_view is on and the view can take this session, else the
+ * old chat. With the setting off, or the frame script missing, this is
+ * exactly chat.open(). Every link to a chat comes through here: a list
+ * row, a launch, the inbox, tasks, a notification. */
+async function openChatRoute(chat, key) {
+  const gen = sessionsPage.gen;
+  const opts = { row: sessionRowFor(key), details: () => sessionDetails(key) };
+  const frame = globalThis.SessionFrame;
+  if (!frame) return chat.open(key, opts);
+  const openOld = (note) => {
+    // The page moved on while the choice or the view was loading.
+    if (gen !== sessionsPage.gen) return;
+    frame.close();
+    chat.open(key, opts);
+    frame.carryIn(key);
+    frame.note(note);
+  };
+  const verdict = await frame.choose(key, opts.row);
+  if (gen !== sessionsPage.gen) return;
+  if (verdict.use === "gate") return renderGate();
+  if (verdict.use === "new") {
+    chat.close();
+    return frame.open(key, { row: verdict.row, fallback: openOld });
+  }
+  openOld(verdict.note);
 }
 
 function sessionsHeader(busy) {

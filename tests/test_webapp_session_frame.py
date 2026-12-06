@@ -1,0 +1,668 @@
+"""The web app's choice between the new session view and the old chat (G14):
+pages/session-frame.js and the dispatch in sessions.js under node with a small
+DOM stub, and the hub side it reads (``GET /v1/status``'s ``session_view``, the
+pages the bundle carries, the page the frame loads when there is no bundle).
+
+docs/specs/G14-webapp-flag.md has the rules these tests hold."""
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from swe.webapp import static
+
+from tests._tempdir import temp_dir
+from tests.test_remote_hub_keeper import KeeperHubCase
+from tests.test_webapp_session_view import REPO
+
+STATIC = Path(__file__).resolve().parent.parent / "src" / "swe" / "webapp" / "static"
+FRAME_JS = STATIC / "pages" / "session-frame.js"
+SESSIONS_JS = STATIC / "sessions.js"
+CHAT_JS = STATIC / "pages" / "chat.js"
+DRAFT_TS = REPO / "app" / "web-session" / "src" / "composer" / "draft.ts"
+
+# A page with no DOM: just what session-frame.js touches.
+PRELUDE = r"""
+const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const store = new Map();
+globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } };
+globalThis.location = { hash: '' };
+const classes = new Set();
+const elements = {};
+const created = [];
+globalThis.document = {
+  body: { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) } },
+  getElementById: (id) => elements[id] || null,
+  createElement: () => { const e = { setAttribute() {}, insertAdjacentElement(where, el) { created.push(el); } }; return e; },
+  addEventListener() {}, visibilityState: 'visible',
+};
+globalThis.window = { addEventListener() {} };
+globalThis.Event = class { constructor(type) { this.type = type; } };
+// What the hub answers to GET /v1/status, and how often it was asked.
+let statusBody = { ok: true, v: 1, protocols: [1, 2], features: [], session_view: true };
+let statusFails = false, statusAsked = 0;
+globalThis.fetch = async (url) => {
+  if (url !== '/v1/status') throw new Error('unexpected fetch ' + url);
+  statusAsked++;
+  if (statusFails) throw new Error('hub down');
+  return { ok: true, json: async () => statusBody };
+};
+// What the hub answers to GET /v1/sessions?key=.
+let rowAnswer = (key) => ({ status: 200, data: { sessions: [{ key }] } });
+const rowReads = [];
+globalThis.api = async (path) => { rowReads.push(path); return rowAnswer(decodeURIComponent(path.split('key=')[1])); };
+const unreadCalls = [];
+globalThis.SessionUnread = { opened: (...a) => { unreadCalls.push(['opened', ...a]); }, closed: (...a) => { unreadCalls.push(['closed', ...a]); },
+  activity: (...a) => { unreadCalls.push(['activity', ...a]); } };
+"""
+
+# Timers by hand, and a clock the test sets.
+TIMERS = r"""
+let clock = 1000000;
+Date.now = () => clock;
+const intervals = [];
+globalThis.setInterval = (fn) => { intervals.push({ fn, live: true }); return intervals.length; };
+globalThis.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].live = false; };
+const tickIntervals = () => intervals.filter((i) => i.live).forEach((i) => i.fn());
+"""
+
+
+def node_available():
+    return shutil.which("node") is not None
+
+
+class NodeCase(unittest.TestCase):
+    sources: tuple = ()
+
+    def run_js(self, body: str):
+        script = (PRELUDE + TIMERS + "\n".join(p.read_text(encoding="utf-8") for p in self.sources)
+                  + "\n(async () => { const out = await (async () => {" + body + "})();"
+                  + " process.stdout.write(JSON.stringify(out)); })()"
+                  + ".catch((e) => { console.error(e); process.exit(1); });\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(script)
+        self.addCleanup(Path(f.name).unlink)
+        done = subprocess.run(["node", f.name], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestTheFlag(NodeCase):
+    sources = (FRAME_JS,)
+
+    def test_only_a_hub_that_says_so_and_speaks_v2_turns_the_view_on(self):
+        out = self.run_js("""
+            const f = SessionFrame._test.flagOf;
+            return [f({ session_view: true, protocols: [1, 2] }), f({ session_view: false, protocols: [1, 2] }),
+              f({ protocols: [1, 2] }), f({ session_view: true, protocols: [1] }), f({ session_view: true }),
+              f({ session_view: "yes", protocols: [1, 2] }), f(null), f(undefined)];""")
+        # An older hub leaves the field out: off.
+        self.assertEqual(out, [True, False, False, False, False, False, False, False])
+
+    def test_the_read_is_kept_for_thirty_seconds_and_shared_by_callers_in_flight(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            let now = 0;
+            const clockNow = () => now;
+            const both = await Promise.all([t.readFlag(clockNow), t.readFlag(clockNow)]);
+            const afterBoth = statusAsked;
+            now = 29000; await t.readFlag(clockNow);
+            const within = statusAsked;
+            now = 31000; await t.readFlag(clockNow);
+            return { both, afterBoth, within, after: statusAsked, ttl: t.FLAG_TTL_MS };""")
+        self.assertEqual(out, {"both": [True, True], "afterBoth": 1, "within": 1, "after": 2, "ttl": 30000})
+
+    def test_a_change_shows_on_the_next_read_after_the_cache_runs_out(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            let now = 0;
+            const clockNow = () => now;
+            const first = await t.readFlag(clockNow);
+            statusBody = { ok: true, v: 1, protocols: [1, 2], features: [], session_view: false };
+            now = 5000; const stale = await t.readFlag(clockNow);
+            now = 31000; const fresh = await t.readFlag(clockNow);
+            return { first, stale, fresh, on: SessionFrame.flagOn() };""")
+        self.assertEqual(out, {"first": True, "stale": True, "fresh": False, "on": False})
+
+    def test_a_failed_read_says_off_and_is_not_kept(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            statusFails = true;
+            const down = await t.readFlag(() => 0);
+            statusFails = false;
+            const up = await t.readFlag(() => 1);
+            statusBody = { ok: false };
+            t.view.flag = null;
+            const odd = await t.readFlag(() => 2);
+            return { down, up, odd, asked: statusAsked };""")
+        self.assertEqual(out, {"down": False, "up": True, "odd": False, "asked": 3})
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestTheChoice(NodeCase):
+    sources = (FRAME_JS,)
+
+    def choose(self, setup: str, key="claude:a", row="null"):
+        return self.run_js(setup + f"""
+            const verdict = await SessionFrame.choose({json.dumps(key)}, {row});
+            return {{ verdict, rowReads: rowReads.length, asked: statusAsked }};""")
+
+    def test_with_the_setting_off_it_is_the_old_chat_and_nothing_else_is_asked(self):
+        out = self.choose("statusBody = { ok: true, v: 1, protocols: [1, 2], session_view: false };")
+        self.assertEqual(out, {"verdict": {"use": "old", "note": ""}, "rowReads": 0, "asked": 1})
+
+    def test_an_older_hub_is_the_old_chat(self):
+        out = self.choose("statusBody = { ok: true, v: 1 };")
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+
+    def test_an_unreachable_status_is_the_old_chat(self):
+        out = self.choose("statusFails = true;")
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+
+    def test_with_the_setting_on_a_row_from_the_list_opens_the_view_with_no_row_read(self):
+        out = self.choose("", row='{ key: "claude:a", mirrored: false }')
+        self.assertEqual(out["verdict"], {"use": "new", "row": {"key": "claude:a", "mirrored": False}})
+        self.assertEqual(out["rowReads"], 0)
+
+    def test_a_deep_link_reads_the_row_first_and_opens_the_view(self):
+        out = self.choose("")
+        self.assertEqual(out["verdict"], {"use": "new", "row": {"key": "claude:a"}})
+        self.assertEqual(out["rowReads"], 1)
+
+    def test_a_session_the_hub_does_not_list_is_the_old_chat_which_says_so(self):
+        for answer in ("({ status: 404, data: null })", "({ status: 200, data: { sessions: [] } })"):
+            out = self.choose(f"rowAnswer = () => {answer};")
+            self.assertEqual(out["verdict"], {"use": "old", "note": ""}, answer)
+
+    def test_a_hub_that_refuses_the_browser_goes_to_the_pair_card(self):
+        out = self.choose("rowAnswer = () => ({ status: 401, data: null });")
+        self.assertEqual(out["verdict"], {"use": "gate"})
+
+    def test_a_hub_that_does_not_answer_the_row_read_still_gets_the_view_which_retries(self):
+        out = self.choose("rowAnswer = () => ({ status: 0, data: null });")
+        self.assertEqual(out["verdict"], {"use": "new", "row": None})
+
+    def test_a_mirrored_copy_is_the_old_chat(self):
+        out = self.choose("", row='{ key: "claude:a", mirrored: true }')
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+        out = self.choose("rowAnswer = (k) => ({ status: 200, data: { sessions: [{ key: k, mirrored: true }] } });")
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+
+    def test_view_old_in_the_address_is_the_old_chat_and_view_new_changes_nothing(self):
+        out = self.choose("location.hash = '#/sessions?chat=claude%3Aa&view=old';", row='{ key: "claude:a" }')
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+        out = self.choose("location.hash = '#/sessions?chat=claude%3Aa&view=new';", row='{ key: "claude:a" }')
+        self.assertEqual(out["verdict"]["use"], "new")
+        # view=new does not switch the setting on.
+        out = self.choose("location.hash = '#/sessions?chat=claude%3Aa&view=new';"
+                          "statusBody = { ok: true, v: 1, protocols: [1, 2], session_view: false };",
+                          row='{ key: "claude:a" }')
+        self.assertEqual(out["verdict"], {"use": "old", "note": ""})
+
+    def test_a_view_that_failed_to_load_stays_the_old_chat_for_the_rest_of_the_page_load(self):
+        out = self.choose("SessionFrame._test.view.broken = 'failed';", row='{ key: "claude:a" }')
+        self.assertEqual(out["verdict"]["use"], "old")
+        self.assertIn("did not load", out["verdict"]["note"])
+        out = self.choose("SessionFrame._test.view.broken = 'unbuilt';", row='{ key: "claude:a" }')
+        self.assertIn("not built", out["verdict"]["note"])
+
+    def test_the_address_parts(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            return [t.viewParam('#/sessions?chat=k&view=old'), t.viewParam('#/sessions?view=new&chat=k'),
+              t.viewParam('#/sessions?chat=k&view=other'), t.viewParam('#/sessions?chat=k'), t.viewParam('#/overview'),
+              t.chatKey('#/sessions?chat=claude%3Aa%40mini&view=old'), t.chatKey('#/sessions'), t.chatKey('#/overview?chat=x'),
+              t.chatHash('claude:a@mini'), t.chatHash('k', 'old')];""")
+        self.assertEqual(out, ["old", "new", "", "", "", "claude:a@mini", None, None,
+                               "#/sessions?chat=claude%3Aa%40mini", "#/sessions?chat=k&view=old"])
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestTheLinkInTheOldChat(NodeCase):
+    sources = (FRAME_JS,)
+
+    def test_the_link_shows_only_while_the_setting_is_on_and_the_view_works(self):
+        out = self.run_js("""
+            const t = SessionFrame._test;
+            const before = SessionFrame.offerHtml('claude:a', {});
+            await t.readFlag(() => 0);
+            const on = SessionFrame.offerHtml('claude:a', {});
+            const mirrored = SessionFrame.offerHtml('claude:a', { mirrored: true });
+            const none = SessionFrame.offerHtml('', {});
+            t.view.broken = 'failed';
+            const broken = SessionFrame.offerHtml('claude:a', {});
+            return { before, on, mirrored, none, broken };""")
+        self.assertEqual(out["before"], "")
+        self.assertIn('href="#/sessions?chat=claude%3Aa&amp;view=new"', out["on"])
+        self.assertIn('id="chat-switch"', out["on"])
+        self.assertEqual((out["mirrored"], out["none"], out["broken"]), ("", "", ""))
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestDrafts(NodeCase):
+    """Two stores: the view keeps the message being typed per session in
+    localStorage; the old chat keeps none. Text goes both ways, copied, and
+    never overwrites or drops what the other side holds."""
+
+    sources = (FRAME_JS,)
+
+    def go(self, body: str):
+        return self.run_js("""
+            const t = SessionFrame._test, K = 'claude:a';
+            const put = (text, files = [], at = Date.now()) => store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: text, f: files, a: at }));
+            const draft = () => t.readViewDraft(K);
+            """ + body)
+
+    def test_the_prefix_is_the_one_the_view_reads(self):
+        ts = DRAFT_TS.read_text(encoding="utf-8")
+        view = re.search(r'const PREFIX = "([^"]+)"', ts).group(1)
+        frame = re.search(r'const DRAFT_PREFIX = "([^"]+)"', FRAME_JS.read_text(encoding="utf-8")).group(1)
+        self.assertEqual(frame, view)
+        age = re.search(r"DRAFT_MAX_AGE_MS = (\d+) \* (\d+) \* (\d+) \* (\d+)", ts).groups()
+        mine = re.search(r"DRAFT_MAX_AGE_MS = (\d+) \* (\d+) \* (\d+) \* (\d+)", FRAME_JS.read_text(encoding="utf-8")).groups()
+        self.assertEqual(age, mine)
+
+    def test_an_empty_view_draft_takes_the_old_text(self):
+        out = self.go("SessionFrame.carryToView(K, 'typed in the old chat'); return draft();")
+        self.assertEqual(out, {"text": "typed in the old chat", "files": []})
+
+    def test_the_same_text_changes_nothing_and_blank_text_sends_nothing(self):
+        out = self.go("""
+            put('same', [{ ref: 'r', name: 'n' }]);
+            SessionFrame.carryToView(K, 'same');
+            const same = draft();
+            SessionFrame.carryToView(K, '   ');
+            SessionFrame.carryToView(K, '');
+            return { same, after: draft() };""")
+        self.assertEqual(out["same"], out["after"])
+        self.assertEqual(out["same"]["text"], "same")
+
+    def test_two_different_drafts_are_both_kept_the_views_first_with_its_files(self):
+        out = self.go("""
+            put('from the view', [{ ref: 'r', name: 'n.txt', size: 3 }]);
+            SessionFrame.carryToView(K, 'from the old chat');
+            return draft();""")
+        self.assertEqual(out["text"], "from the view\n\nfrom the old chat")
+        self.assertEqual([f["name"] for f in out["files"]], ["n.txt"])
+
+    def test_text_the_view_gave_the_old_chat_and_that_was_then_edited_replaces_it_not_repeats_it(self):
+        out = self.go("""
+            put('draft one');
+            SessionFrame._test.carryFromView(K);
+            const waiting = SessionFrame._test.view.toOld;
+            SessionFrame.carryToView(K, 'draft one, and more');
+            return { waiting, now: draft() };""")
+        self.assertEqual(out["waiting"], {"key": "claude:a", "text": "draft one"})
+        self.assertEqual(out["now"]["text"], "draft one, and more")
+
+    def test_text_the_view_gave_the_old_chat_and_that_came_back_unchanged_stays_one_copy(self):
+        out = self.go("""
+            put('draft one');
+            SessionFrame._test.carryFromView(K);
+            SessionFrame.carryToView(K, 'draft one');
+            return draft();""")
+        self.assertEqual(out["text"], "draft one")
+
+    def test_the_view_changed_meanwhile_so_both_are_kept(self):
+        out = self.go("""
+            put('draft one');
+            SessionFrame._test.carryFromView(K);
+            put('draft one, typed on in another tab');
+            SessionFrame.carryToView(K, 'draft one, edited in the old chat');
+            return draft();""")
+        self.assertEqual(out["text"], "draft one, typed on in another tab\n\ndraft one, edited in the old chat")
+
+    def test_an_old_or_unreadable_view_draft_is_none_as_the_view_itself_reads_it(self):
+        out = self.go("""
+            put('stale', [], Date.now() - 15 * 24 * 3600 * 1000);
+            const stale = draft();
+            store.set(t.DRAFT_PREFIX + K, 'not json');
+            const junk = draft();
+            store.set(t.DRAFT_PREFIX + K, JSON.stringify({ t: 'no time' }));
+            const untimed = draft();
+            SessionFrame.carryToView(K, 'kept');
+            return { stale, junk, untimed, now: draft() };""")
+        for gone in ("stale", "junk", "untimed"):
+            self.assertEqual(out[gone], {"text": "", "files": []}, gone)
+        self.assertEqual(out["now"]["text"], "kept")
+
+    def test_the_view_text_waits_for_the_old_chat_and_goes_into_its_empty_box_once(self):
+        out = self.go("""
+            put('keep me');
+            SessionFrame._test.carryFromView(K);
+            const box = { value: '', dispatched: [], dispatchEvent(e) { box.dispatched.push(e.type); } };
+            elements['chat-text'] = box;
+            SessionFrame.carryIn('claude:other');
+            const wrongKey = box.value;
+            SessionFrame._test.carryFromView(K);
+            SessionFrame.carryIn(K);
+            const once = box.value;
+            SessionFrame.carryIn(K);
+            return { wrongKey, once, again: box.value, events: box.dispatched, view: draft().text };""")
+        self.assertEqual(out["wrongKey"], "")
+        self.assertEqual((out["once"], out["again"]), ("keep me", "keep me"))
+        self.assertEqual(out["events"], ["input"])
+        # Copied, not moved: the view's draft is where it was.
+        self.assertEqual(out["view"], "keep me")
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestTheFrame(NodeCase):
+    sources = (FRAME_JS,)
+
+    SETUP = """
+        const handlers = {}, oldClicks = [], pagehides = [];
+        let drawn = false, hasRoot = true, hasView = true, pathname = '/session/';
+        const frame = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; },
+          get contentWindow() { return { location: { pathname }, SWESessionView: hasView ? {} : undefined,
+            dispatchEvent: (e) => pagehides.push(e.type) }; },
+          get contentDocument() { return { getElementById: (id) => (id === 'root' && hasRoot ? {} : null),
+            querySelector: (sel) => (sel === '.swe-sv' && drawn ? {} : null) }; } };
+        const panel = { innerHTML: '' };
+        elements.panel = panel; elements['sv-frame'] = frame;
+        elements['sv-frame-old'] = { addEventListener: (t, f) => { oldClicks.push(f); } };
+        const fallbacks = [];
+        const open = (key = 'claude:a', row = { last_active_at: 7 }) => SessionFrame.open(key, { row, fallback: (n) => fallbacks.push(n) });
+    """
+
+    def go(self, body: str):
+        return self.run_js(self.SETUP + body)
+
+    def test_opening_paints_the_bar_and_the_frame_and_moves_the_read_cursor(self):
+        out = self.go("""
+            open('claude:a@mini');
+            return { html: panel.innerHTML, shell: classes.has('chat-open'), key: SessionFrame.key, unread: unreadCalls };""")
+        self.assertIn('src="/session/?key=claude%3Aa%40mini"', out["html"])
+        self.assertIn('href="#/sessions"', out["html"])
+        self.assertIn('href="#/sessions?chat=claude%3Aa%40mini&amp;view=old"', out["html"])
+        self.assertIn("Old chat", out["html"])
+        self.assertTrue(out["shell"])
+        self.assertEqual(out["key"], "claude:a@mini")
+        self.assertEqual(out["unread"], [["opened", "claude:a@mini", 7]])
+
+    def test_a_view_that_draws_is_marked_ready(self):
+        out = self.go("""
+            open();
+            handlers.load();
+            tickIntervals();
+            const early = frame.dataset.ready === undefined;
+            drawn = true; tickIntervals();
+            return { early, ready: frame.dataset.ready, fallbacks, broken: SessionFrame._test.view.broken };""")
+        self.assertEqual(out, {"early": True, "ready": "1", "fallbacks": [], "broken": ""})
+
+    def test_the_page_before_the_real_load_is_not_judged(self):
+        out = self.go("""
+            open();
+            pathname = 'about:blank'; hasRoot = false;
+            handlers.load();
+            return { fallbacks, broken: SessionFrame._test.view.broken, key: SessionFrame.key };""")
+        self.assertEqual(out, {"fallbacks": [], "broken": "", "key": "claude:a"})
+
+    def test_no_bundle_the_page_has_no_root_so_the_old_chat_opens_with_the_note(self):
+        out = self.go("""
+            open(); hasRoot = false;
+            handlers.load();
+            return { fallbacks, broken: SessionFrame._test.view.broken, key: SessionFrame.key, shell: classes.has('chat-open'),
+              unread: unreadCalls };""")
+        self.assertEqual(out["broken"], "unbuilt")
+        self.assertEqual(len(out["fallbacks"]), 1)
+        self.assertIn("not built", out["fallbacks"][0])
+        self.assertIsNone(out["key"])
+        self.assertFalse(out["shell"])
+        self.assertEqual(out["unread"][-1], ["closed", "claude:a"])
+
+    def test_scripts_that_failed_leave_no_view_object_so_the_old_chat_opens(self):
+        out = self.go("""
+            open(); hasView = false;
+            handlers.load();
+            return { fallbacks, broken: SessionFrame._test.view.broken };""")
+        self.assertEqual(out["broken"], "failed")
+        self.assertIn("did not load", out["fallbacks"][0])
+
+    def test_a_view_that_never_draws_falls_back_after_six_seconds(self):
+        out = self.go("""
+            open();
+            handlers.load();
+            clock += 5900; tickIntervals();
+            const waiting = fallbacks.length;
+            clock += 200; tickIntervals();
+            return { waiting, fallbacks, broken: SessionFrame._test.view.broken, ms: SessionFrame._test.READY_MS };""")
+        self.assertEqual(out["waiting"], 0)
+        self.assertEqual(out["broken"], "failed")
+        self.assertEqual((len(out["fallbacks"]), out["ms"]), (1, 6000))
+
+    def test_the_browsers_own_error_page_is_a_failed_load(self):
+        out = self.run_js(self.SETUP + """
+            const bad = { dataset: {}, addEventListener: (t, f) => { handlers[t] = f; },
+              get contentWindow() { throw new Error('cross-origin'); }, get contentDocument() { throw new Error('cross-origin'); } };
+            elements['sv-frame'] = bad;
+            open();
+            handlers.load();
+            return { fallbacks, broken: SessionFrame._test.view.broken };""")
+        self.assertEqual(out["broken"], "failed")
+        self.assertEqual(len(out["fallbacks"]), 1)
+
+    def test_a_late_load_after_the_frame_was_left_does_nothing(self):
+        out = self.go("""
+            open(); hasRoot = false;
+            SessionFrame.close();
+            handlers.load();
+            return { fallbacks, broken: SessionFrame._test.view.broken };""")
+        self.assertEqual(out, {"fallbacks": [], "broken": ""})
+
+    def test_closing_gives_the_window_back_and_closes_the_read_cursor_once(self):
+        out = self.go("""
+            open();
+            SessionFrame.close(); SessionFrame.close();
+            return { shell: classes.has('chat-open'), key: SessionFrame.key, unread: unreadCalls };""")
+        self.assertEqual(out["shell"], False)
+        self.assertEqual(out["unread"], [["opened", "claude:a", 7], ["closed", "claude:a"]])
+
+    def test_close_leaves_the_old_chats_own_shell_alone(self):
+        out = self.go("""
+            classes.add('chat-open');
+            SessionFrame.close();
+            return classes.has('chat-open');""")
+        self.assertTrue(out)
+
+    def test_the_old_chat_link_flushes_the_views_draft_first_and_takes_it_along(self):
+        out = self.go("""
+            store.set(SessionFrame._test.DRAFT_PREFIX + 'claude:a', JSON.stringify({ t: 'half a thought', f: [], a: Date.now() }));
+            open();
+            oldClicks[0]();
+            return { pagehides, waiting: SessionFrame._test.view.toOld };""")
+        self.assertEqual(out["pagehides"], ["pagehide"])
+        self.assertEqual(out["waiting"], {"key": "claude:a", "text": "half a thought"})
+
+    def test_a_note_goes_under_the_old_chats_bar(self):
+        out = self.run_js("""
+            const placed = [];
+            elements['chat-bar'] = { insertAdjacentElement: (where, el) => placed.push([where, el.id, el.className, el.textContent]) };
+            document.createElement = () => ({ setAttribute() {}, set id(v) { this._id = v; }, get id() { return this._id; } });
+            SessionFrame.note('');
+            SessionFrame.note('why');
+            return placed.map((p) => [p[0], p[1], p[2], p[3]]);""")
+        self.assertEqual(out, [["afterend", "chat-view-note", "card chat-view-note", "why"]])
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class TestTheDispatch(NodeCase):
+    """sessions.js's openChatRoute: every link to a chat comes through it."""
+
+    sources = (SESSIONS_JS,)
+
+    def run_js(self, body: str):
+        # sessions.js wants app.js's helpers only when called, and the unread test's stubs.
+        return super().run_js("""
+            globalThis.Fmt = { logo: () => '', harnessName: (h) => h, modelName: (m) => m || '', tokens: String, dollars: String };
+            const calls = [];
+            const chat = { open: (...a) => calls.push(['chat.open', a[0]]), close: () => calls.push(['chat.close']), key: null };
+            let renderGate = () => calls.push(['gate']);
+            let verdict = { use: 'old', note: 'a note' };
+            let release = null;
+            const frame = {
+              choose: (key, row) => { calls.push(['choose', key, row]); return new Promise((r) => { release = () => r(verdict); if (!globalThis.holdChoose) release(); }); },
+              open: (key, o) => { calls.push(['frame.open', key, !!o.fallback]); frame.opened = o; },
+              close: () => calls.push(['frame.close']), note: (n) => calls.push(['note', n]), carryIn: (k) => calls.push(['carryIn', k]),
+            };
+            """ + body)
+
+    def test_with_no_frame_script_it_is_the_old_chat_exactly_as_before(self):
+        out = self.run_js("""
+            const done = openChatRoute(chat, 'claude:a');
+            await done;
+            return calls;""")
+        self.assertEqual(out, [["chat.open", "claude:a"]])
+
+    def test_the_old_chat_closes_the_frame_opens_hands_over_the_text_then_the_note(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            await openChatRoute(chat, 'claude:a');
+            return calls.map((c) => c[0]);""")
+        self.assertEqual(out, ["choose", "frame.close", "chat.open", "carryIn", "note"])
+
+    def test_the_new_view_closes_the_old_chat_first(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            verdict = { use: 'new', row: { key: 'claude:a' } };
+            await openChatRoute(chat, 'claude:a');
+            return calls;""")
+        self.assertEqual(out, [["choose", "claude:a", None], ["chat.close"], ["frame.open", "claude:a", True]])
+
+    def test_the_list_row_is_what_choose_sees(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            sessionsPage.data = { sessions: [{ key: 'claude:a', mirrored: false }] };
+            verdict = { use: 'new', row: { key: 'claude:a' } };
+            await openChatRoute(chat, 'claude:a');
+            return calls[0];""")
+        self.assertEqual(out, ["choose", "claude:a", {"key": "claude:a", "mirrored": False}])
+
+    def test_a_refused_browser_gets_the_pair_card(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            globalThis.renderGate = () => calls.push(['gate']);
+            verdict = { use: 'gate' };
+            await openChatRoute(chat, 'claude:a');
+            return calls.map((c) => c[0]);""")
+        self.assertEqual(out, ["choose", "gate"])
+
+    def test_the_user_moving_on_while_the_choice_is_out_opens_nothing(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            globalThis.holdChoose = true;
+            const done = openChatRoute(chat, 'claude:a');
+            sessionsPage.gen++;
+            release();
+            await done;
+            return calls.map((c) => c[0]);""")
+        self.assertEqual(out, ["choose"])
+
+    def test_a_view_that_fails_opens_the_old_chat_with_the_note_unless_the_user_left(self):
+        out = self.run_js("""
+            globalThis.SessionFrame = frame;
+            verdict = { use: 'new', row: null };
+            await openChatRoute(chat, 'claude:a');
+            calls.length = 0;
+            frame.opened.fallback('it did not load');
+            const here = calls.map((c) => c[0]);
+            calls.length = 0;
+            sessionsPage.gen++;
+            frame.opened.fallback('too late');
+            return { here, left: calls.length, note: null };""")
+        self.assertEqual(out["here"], ["frame.close", "chat.open", "carryIn", "note"])
+        self.assertEqual(out["left"], 0)
+
+    def test_the_list_closes_the_frame(self):
+        text = SESSIONS_JS.read_text(encoding="utf-8")
+        self.assertIn("if (globalThis.SessionFrame) globalThis.SessionFrame.close();", text)
+
+
+class TestOldChatLink(unittest.TestCase):
+    """chat.js asks session-frame.js for its link and hands it the typed text."""
+
+    def test_the_bar_offers_the_link_and_carries_the_box_when_it_is_used(self):
+        text = CHAT_JS.read_text(encoding="utf-8")
+        self.assertIn("sessionFrame().offerHtml(chat.key, chat.row)", text)
+        self.assertIn('$("chat-switch")', text)
+        self.assertIn('sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "")', text)
+        # The old chat works without the new script.
+        self.assertIn('const sessionFrame = () => globalThis.SessionFrame || null;', text)
+
+
+class TestHubSide(KeeperHubCase):
+    def status(self, srv=None):
+        status, data = (srv or self.srv).request("GET", "/v1/status")
+        self.assertEqual(status, 200)
+        return json.loads(data)
+
+    def test_status_says_the_setting_is_on_when_the_runtime_is_open(self):
+        body = self.status()
+        self.assertIs(body["session_view"], True)
+        self.assertIn("session_runtime", body["features"])
+        self.assertEqual(body["protocols"], [1, 2])
+
+    def test_status_says_off_with_the_setting_off_and_no_keeper(self):
+        srv = self.hub(on=False)
+        body = self.status(srv)
+        self.assertIs(body["session_view"], False)
+        self.assertNotIn("session_runtime", body["features"])
+
+    def test_a_keeper_left_running_does_not_turn_the_view_on(self):
+        # The runtime serves a running keeper with the setting off (G8), so it lists
+        # session_runtime; the web app still opens its old chat.
+        key = self.launch([__import__("swe.remote.adapters.fake", fromlist=["say"]).say("hi")])
+        self.kill_hub(self.srv)
+        srv = self.hub(on=False)
+        self.assertTrue(srv.state.runtime.owns(key))
+        body = self.status(srv)
+        self.assertIn("session_runtime", body["features"])
+        self.assertIs(body["session_view"], False)
+
+    def test_the_status_stays_public_and_names_nothing_new(self):
+        body = self.status()
+        self.assertEqual(sorted(body), ["boot_id", "features", "ok", "protocols", "session_view", "v"])
+
+    def test_the_bundles_carry_the_frame_script_and_its_styles(self):
+        status, body = self.srv.request("GET", "/pages.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"globalThis.SessionFrame", body)
+        status, body = self.srv.request("GET", "/pages.css")
+        self.assertIn(b".sv-frame-bar", body)
+
+    def test_the_page_the_frame_loads_has_the_root_and_the_stand_in_for_a_missing_bundle_has_none(self):
+        # session-frame.js tells a missing bundle by there being no #root in the frame's page,
+        # and a bundle whose scripts failed by there being no SWESessionView.
+        status, body = self.srv.request("GET", "/session/?key=claude:s1")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="root"', body)
+        self.assertNotIn(b'id="root"', static.SESSION_MISSING)
+        entry = (static.SESSION_DIR / "session-view.js").read_text(encoding="utf-8")
+        self.assertIn("SWESessionView", entry)
+        empty = temp_dir(self) / "session"
+        empty.mkdir()
+        with patch.object(static, "SESSION_DIR", empty):
+            status, body = self.srv.request("GET", "/session/?key=claude:s1")
+        self.assertEqual(status, 503)
+        self.assertNotIn(b'id="root"', body)
+
+    def test_the_frame_may_be_framed_by_the_web_app(self):
+        # Same origin: the hub's default policy and the session view's own both allow it.
+        self.assertIn("frame-ancestors 'self'", static.SESSION_CSP)
+
+    def test_the_old_chat_route_is_unchanged(self):
+        # #/sessions?chat=<key> is the one route; its pieces are what the hub already serves.
+        for path in ("/sessions.js", "/app.js", "/pages.js", "/pages.css", "/tokens.css"):
+            self.assertEqual(self.srv.request("GET", path)[0], 200, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

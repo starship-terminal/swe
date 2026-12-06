@@ -1988,6 +1988,9 @@ const SessionChat = (() => {
     paintTray();
   }
 
+  /* pages/session-frame.js, when loaded: the old chat works without it. */
+  const sessionFrame = () => globalThis.SessionFrame || null;
+
   /* The bar's second line: harness, folder, then the model of the newest
    * reply as on the phone (nothing while the hub doesn't know it), and
    * the machine of a satellite's session. */
@@ -2026,7 +2029,12 @@ const SessionChat = (() => {
       ${chat.row && typeof openSessionMenu === "function" ? `<button type="button" class="icon-button" id="chat-more"
         aria-label="More actions" aria-haspopup="menu" title="Pin, rename or fork">${MORE_ICON}</button>` : ""}
       ${chat.details ? `<button type="button" class="icon-button" id="chat-details" aria-label="Details" title="Details">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></button>` : ""}`;
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></button>` : ""}
+      ${sessionFrame() ? sessionFrame().offerHtml(chat.key, chat.row) : ""}`;
+    // The link to the new session view (pages/session-frame.js, only while
+    // remote.session_view is on): what is typed here goes with it.
+    const toView = $("chat-switch");
+    if (toView) toView.onclick = () => sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "");
     setConn(chat.connState || "connecting");
     const chip = $("chat-tmux");
     if (chip) Fmt.copyTick(chip, () => `tmux attach -t ${Fmt.shellWord((chat.row || {}).tmux || "")}`);
