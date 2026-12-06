@@ -12,6 +12,8 @@ import type { OutboxView } from "../../core/outbox";
 import type { Environment, Timers } from "../../core/supervisor";
 import type { StreamHandlers, Transport } from "../../core/transport";
 import { composerScene, seedDraft } from "../../composer/scenes";
+import { DeviceDirectory, DeviceDirectoryProvider } from "../../multidevice";
+import { readonlyScene } from "../../readonly/scenes";
 import { SessionView } from "../SessionView";
 
 const KEY = "claude:session-1";
@@ -34,8 +36,10 @@ class Script implements Transport {
     this.handlers = handlers;
     return { close() {} };
   }
-  async json() {
-    return { status: 404, body: undefined };
+  /** What the hub answers to a JSON request: nothing, unless a scene says (G21's Continue in SWE). */
+  reply: (path: string, body: unknown) => Promise<{ status: number; body: unknown }> = async () => ({ status: 404, body: undefined });
+  async json(path: string, request?: { body?: unknown }) {
+    return this.reply(path, request?.body);
   }
   frames(...frames: Frame[]): void {
     this.handlers?.onOpen();
@@ -100,6 +104,10 @@ const store = createSessionStore({
   newId: () => `w-${Math.random().toString(16).slice(2, 10)}`,
 });
 
+// What the screens page's device directory answers (a caption scene sets it).
+let deviceList: unknown = { devices: [] };
+const directory = new DeviceDirectory({ read: async () => ({ status: 200, body: deviceList }) });
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function entry(over: Partial<OutboxEntry> & Pick<OutboxEntry, "commandId" | "text" | "status">): OutboxEntry {
@@ -130,6 +138,18 @@ async function run(): Promise<void> {
   const base = fixture("default");
   const all = base.connections[0]?.frames ?? [];
   await sleep(30);
+  // G21: the read-only bar, Continue in SWE and the device captions.
+  const ro = {
+    key: KEY,
+    store,
+    transport,
+    env,
+    fixture,
+    sleep,
+    answer: (handler: Script["reply"]) => void (transport.reply = handler),
+    devices: (body: unknown) => void (deviceList = body),
+  };
+  if (await readonlyScene(scene, ro)) return;
   // G13: the composer's own scenes (src/composer/scenes.ts) script the whole state themselves.
   if (await composerScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
   switch (scene) {
@@ -222,7 +242,13 @@ Object.assign(window, { __scene: { store, transport, env, fixture, showSends, en
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
-    <SessionView sessionKey={KEY} store={store} />
+    {scene.startsWith("caption-") ? (
+      <DeviceDirectoryProvider directory={directory}>
+        <SessionView sessionKey={KEY} store={store} />
+      </DeviceDirectoryProvider>
+    ) : (
+      <SessionView sessionKey={KEY} store={store} />
+    )}
   </StrictMode>,
 );
 // A scene that throws (it never reached the state it is for) says so, and the shoot stops on it: no picture of a wrong state.

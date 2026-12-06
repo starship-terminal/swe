@@ -93,7 +93,7 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
 
   return (
     <div className="flex flex-col gap-1.5" data-readonly={cause.kind}>
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p className="flex min-w-0 flex-1 basis-56 items-start gap-2 text-sm text-secondary" role="status">
           <StateArrow className="mt-1" colour="grey" />
           <span className="min-w-0 break-words whitespace-pre-wrap" data-untrusted="reason">
