@@ -60,8 +60,19 @@ seen nothing): in git, the ignored files and folders (`git ls-files -z --others 
 but gave no entry (a submodule's folder, a file it could not read), and the folder of any name that is not UTF-8; elsewhere, the folders the walk skipped or could not read,
 and the folder of any name that is not UTF-8.
 
+**Seen from the filesystem.** Which folders a state saw in full comes from reading them, never from a listing
+alone: in git mode git names the files to copy, and the checkpoint also reads every folder git did not report as
+ignored (`os.scandir` through the same `O_NOFOLLOW` chain), because `git ls-files` skips a folder it cannot read
+and still exits 0. A folder that could not be read (permissions, an I/O error, a race) is unseen, with all under
+it. Paths compare by the volume's own identity: on a volume that ignores case and Unicode normalisation (APFS,
+HFS+, detected once per root) `Logs/Café` and `logs/café` (NFC or NFD) are one path, for "is this under an unseen
+folder", for "which name does the last state hold", and for planned removals. Two planned names that are one file
+on such a volume (a rename that changed only case or accents) refuse the restore: "Nothing was restored: the
+agent's turns renamed a file between README.md and Readme.md, two names this disk holds as one file (their names
+differ only in case), so a restore cannot put back one name without removing the other."
+
 **The removal rule.** This is why no restore deletes a file that existed before its checkpoint: a restore removes
-a path only when the target checkpoint positively recorded it as absent, that is its folder was listed in full by
+a path only when the target checkpoint positively recorded it as absent, that is its folder was read in full by
 that checkpoint (not ignored, skipped, a nested repository or submodule, unreadable, or holding a name that is not
 UTF-8) and the path was not in it. Anything the checkpoint did not see is kept, and the result says so. The birth
 time (macOS `st_birthtime`, Linux `statx`) is a second guard on top, never the reason to remove: a file whose
@@ -197,8 +208,8 @@ start while it runs.
    Paths changed only outside turns are not in the plan, and a restore leaves them alone. An empty plan is refused
    too: "Nothing to restore: the files already match that checkpoint.", with the kept files named after it when
    keeping them is why it is empty.
-6. **Write the journal** (`restore.json`, fsynced): the target, P's id, and for each path its entry in P, its
-   entry in C, and the temporary name it will use.
+6. **Write the journal** (`restore.json`, fsynced): the target, P's id, the restore's command id, and for each
+   path its entry in P, its entry in C, and the temporary name it will use.
 7. **Stage**: every new file is written in full beside its target (`.swe-restore-<id>-<n>`, `O_EXCL`,
    `O_NOFOLLOW`), its bits set with `fchmod`, fsynced. Folders a path needs are made and recorded in the journal.
 8. **Apply**, removals first, then the renames: for each path the keeper looks at the disk once more (`lstat`,
@@ -227,13 +238,15 @@ session, before it starts the agent; a journal kept by a rollback that could not
 way before each turn and each restore. For each path, one that has C's entry gets P's back, one that has P's is
 left, one that has neither is left and named. A path it cannot write keeps the journal for the next try. Then the
 journal goes and an `error` event (`restore_interrupted`, not fatal) says "A restore did not finish. The files
-were put back as they were before it."
+were put back as they were before it." The command gets the same sentence as a failed `command.result`, so the
+hub's reconcile never calls it lost.
 
 The journal stays after the commit until the keeper has logged the restore's `changes.updated` and
 `checkpoint.restored`; only then does it go. A journal whose restore saved its own `restored` state (the row names
 P as `of`) therefore means the restore finished and its keeper stopped before it logged that or before it removed
 the journal. The next keeper logs those two events (with `undo_id`) unless its log already holds that
-`checkpoint.restored`, removes the journal, and says "A restore finished as the
+`checkpoint.restored`, logs the command's `command.result` (ok, "Restored N files.") unless that is logged too, removes the journal,
+and says "A restore finished as the
 session's keeper stopped, before it could say so: N files restored." P itself is logged (`checkpoint.created`)
 before any file changes, so Undo is offered after any recovery.
 
@@ -242,10 +255,13 @@ journal, and a turn has run since): it would undo that turn's work too. The jour
 are, and the note says so, naming the files still as the restore wrote them: "A restore did not finish, and the
 folder has been worked on since, so it was not undone: the files are left as they are."
 
-A rollback that cannot write a path says which version it holds: "a.txt has the checkpoint's version: the rollback
-could not write it back. It is tried again before the next turn or restore." A path someone else changed during
-the restore is named as such: "Left as someone else changed it during the restore: notes.md." The command had a receipt and no result; the hub's reconcile (G31) answers it "lost when the
-session's keeper stopped".
+A rollback that cannot write a path makes the result say so from its first words, with the version each such
+path holds: "The restore failed part way: Input/output error. a.txt has the checkpoint's version; the rest is as
+it was. The rollback could not write it back; it is tried again before the next turn or restore." A rollback write
+that fails removes its own temporary copy, so trying again on a full disk never leaves one more each time. A path someone else changed during
+the restore is named as such: "Left as someone else changed it during the restore: notes.md." A restore
+command never ends "lost when the session's keeper stopped" (G31's reconcile) for a keeper that died in it: the
+next keeper logs its true result from the journal.
 
 **Undo.** The `pre` state is a checkpoint like the others: `checkpoint.restored` carries its id as `undo_id`, and
 a restore to it puts back what the restore changed, under the same rules.

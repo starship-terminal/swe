@@ -610,6 +610,9 @@ class TestKeeperRecovery(CpKeeperCase):
                              "accepted")
             self.assertTrue(feed.result("r1")["data"]["ok"])
         kill(keeper)
+        # The journal named the restore's command.
+        import json
+        self.assertEqual(json.loads(saved["j"])["command_id"], "r1")
         # It died right after logging, before the journal went.
         self.points.store.journal_file.write_bytes(saved["j"])
 
@@ -618,6 +621,51 @@ class TestKeeperRecovery(CpKeeperCase):
         feed.live()
         self.assertEqual(len(feed.events("checkpoint.restored")), 1)
         self.assertFalse(self.points.store.journal_file.exists())
+
+    def test_a_restore_killed_after_its_commit_gets_its_true_result(self):
+        # Third review: the command must not end "lost when the keeper
+        # stopped"; the next keeper logs its result, ok.
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        kill(keeper)
+        crash_restore(self, self.home, self.work, S, cid, "commit", "r-dead")
+
+        second = self.cp_keeper()
+        feed = self.connect(second)
+        feed.live()
+        result, = [e for e in feed.events("command.result")
+                   if e.get("command_id") == "r-dead"]
+        self.assertEqual((result["data"]["ok"], result["data"]["note"]),
+                         (True, "Restored 3 files."))
+        done, = feed.events("checkpoint.restored")
+        self.assertEqual(done.get("command_id"), "r-dead")
+        back, = [e for e in feed.events("changes.updated")
+                 if e["data"].get("cause") == "restore"]
+        self.assertEqual(back.get("command_id"), "r-dead")
+
+    def test_a_restore_killed_part_way_gets_a_failed_result(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        after_turn = walk(self.work)
+        kill(keeper)
+        crash_restore(self, self.home, self.work, S, cid, 1, "r-half")
+
+        second = self.cp_keeper()
+        feed = self.connect(second)
+        feed.live()
+        result, = [e for e in feed.events("command.result")
+                   if e.get("command_id") == "r-half"]
+        self.assertFalse(result["data"]["ok"])
+        self.assertEqual(result["data"]["note"], (
+            "A restore did not finish. The files were put back as they "
+            "were before it."))
+        self.assertEqual(walk(self.work), after_turn)
 
     def test_the_undo_checkpoint_is_logged_before_any_file_changes(self):
         keeper = self.cp_keeper({"turns": [self.agent_turn()]})

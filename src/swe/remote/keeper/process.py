@@ -1272,39 +1272,57 @@ class Keeper:
                 note = ("A restore did not finish, and could not be undone. "
                         "Check the files the agent changed.")
             done = cps.finished
+            cmd = cps.recovered_command
             if done is not None:
                 # It finished before its keeper stopped: what it would
-                # have logged, so the timeline shows it and offers Undo
-                # (unless that keeper logged it and died just after).
-                if not self._restore_logged(done["pre"]):
+                # have logged, so the timeline shows it, offers Undo and
+                # the command has its result (unless that keeper logged
+                # them and died just after).
+                events, result = self._restore_logged(done["pre"], cmd)
+                if not events:
                     ch = done["changes"]
                     self._emit(ev.changes_updated(
                         self.session_key, ch["files"], cause=ch["cause"],
                         checkpoint_id=ch["checkpoint_id"],
-                        more=ch.get("more")))
+                        more=ch.get("more"), command_id=cmd or None))
                     self._emit(ev.checkpoint_restored(
                         self.session_key, done["target"],
-                        files=done["files"], undo_id=done["pre"]))
+                        files=done["files"], undo_id=done["pre"],
+                        command_id=cmd or None))
+                if cmd and not result:
+                    n = done["files"]
+                    self._result(cmd, "restore", True, note=(
+                        f"Restored {n} file{'' if n == 1 else 's'}."))
                 cps.close_restore()
+            elif cmd and note and not self._restore_logged("", cmd)[1]:
+                # It did not finish: its command gets the true outcome,
+                # not "lost when the keeper stopped".
+                self._result(cmd, "restore", False, note=note)
             if note:
                 self._emit(ev.error(self.session_key, "restore_interrupted",
                                     note, fatal=False))
         if sweep:
             cps.sweep()
 
-    def _restore_logged(self, pre_id: str) -> bool:
+    def _restore_logged(self, pre_id: str, command_id: str
+                        ) -> tuple[bool, bool]:
         """Whether the log holds the checkpoint.restored of the restore
-        that saved ``pre_id`` first."""
+        that saved ``pre_id`` first, and the result of ``command_id``."""
+        events = result = False
         for rec in self.log.read_back(max_bytes=SCAN_BYTES):
             data = rec.get("data")
+            if not isinstance(data, dict):
+                continue
             if rec.get("type") == "checkpoint.restored" \
-                    and isinstance(data, dict) and data.get("undo_id") == pre_id:
-                return True
-            if rec.get("type") == "checkpoint.created" \
-                    and isinstance(data, dict) \
+                    and data.get("undo_id") == pre_id:
+                events = True
+            elif rec.get("type") == "command.result" and command_id \
+                    and rec.get("command_id") == command_id:
+                result = True
+            elif rec.get("type") == "checkpoint.created" \
                     and data.get("checkpoint_id") == pre_id:
-                return False  # older than the restore: not logged
-        return False
+                break  # older than the restore
+        return events, result
 
     def _op_restore(self, conn: _Conn, rpc: Any, cid: str,
                     frame: dict) -> None:
@@ -1365,7 +1383,8 @@ class Keeper:
                 note="Saved before a restore", command_id=cid))
 
         try:
-            done = cps.apply(prep, on_pre=logged_pre, close=False)
+            done = cps.apply(prep, on_pre=logged_pre, close=False,
+                             command_id=cid)
         except checkpoints_mod.Refused as exc:
             self._result(cid, "restore", False, note=exc.message)
             return
@@ -1382,12 +1401,12 @@ class Keeper:
         self._emit(ev.checkpoint_restored(
             self.session_key, target, files=done.files, by=by or None,
             undo_id=done.pre_id, command_id=cid))
-        # Logged: the journal can go (until now a keeper that died would
-        # have left it to the next one, which logs these events).
-        cps.close_restore()
         self._result(cid, "restore", True, note=(
             f"Restored {done.files} file{'' if done.files == 1 else 's'}."
             + checkpoints_mod._kept_note(done.kept)))
+        # Logged, result too: the journal can go (until now a keeper that
+        # died would have left it to the next one, which logs them).
+        cps.close_restore()
 
     def _drain(self) -> None:
         """Send queued messages, oldest first, while no turn is open."""

@@ -44,6 +44,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -449,9 +450,19 @@ def birth_ns(root: str, rel: str) -> int | None:
         os.close(pfd)
 
 
-def under(hidden: Iterable[str], rel: str) -> bool:
-    """Whether ``rel`` is one of ``hidden`` or inside one of them."""
-    return any(rel == h or rel.startswith(h + "/") for h in hidden)
+def ident(rel: str, fold: bool) -> str:
+    """The name a volume knows ``rel`` by: on one that ignores case and
+    Unicode normalisation (APFS, HFS+: ``fold``), ``Logs/Café`` and
+    ``logs/café`` (NFC or NFD) are one path."""
+    return unicodedata.normalize("NFC", rel).casefold() if fold else rel
+
+
+def under(hidden: Iterable[str], rel: str, fold: bool = False) -> bool:
+    """Whether ``rel`` is one of ``hidden`` or inside one of them, by the
+    volume's own identity."""
+    rel = ident(rel, fold)
+    return any(rel == h or rel.startswith(h + "/")
+               for h in (ident(h, fold) for h in hidden))
 
 
 # Why a restore keeps a file the checkpoint lacks. The rule: a restore
@@ -475,12 +486,12 @@ _KEPT_WHY = {
 
 def why_kept(root: str, rel: str, since_ns: int,
              hidden: list[str] | None,
-             birth: Callable[[str, str], int | None] = None  # type: ignore[assignment]
-             ) -> str | None:
+             birth: Callable[[str, str], int | None] = None,  # type: ignore[assignment]
+             fold: bool = False) -> str | None:
     """None when a restore to the state taken at ``since_ns`` (whose
     listing left out ``hidden``; None: it cannot say what it left out)
     may remove the file at ``rel``; else why it keeps it."""
-    if hidden is None or under(hidden, rel):
+    if hidden is None or under(hidden, rel, fold):
         return KEPT_UNSEEN
     made = (birth or birth_ns)(root, rel)
     if made is None:
@@ -597,6 +608,17 @@ def list_paths(root: str, deadline: float, max_files: int,
                 if len(hidden) > HIDDEN_MAX:
                     hidden = None
                     break
+        if hidden is not None:
+            # Git names the files; which folders were seen in full comes
+            # from reading them here (git skips one it cannot read, and
+            # still exits 0).
+            dirs, why = _walk(root, deadline, max_files, clock, fold,
+                              skip_names=(), skip_paths=hidden, files=False)
+            if dirs is None:
+                return None, why
+            hidden = None if dirs.hidden is None else hidden + dirs.hidden
+            if hidden is not None and len(hidden) > HIDDEN_MAX:
+                hidden = None
         return Listing(sorted(out), hidden), None
     return _walk(root, deadline, max_files, clock, fold)
 
@@ -634,11 +656,22 @@ def _open_dir(root: str, rel_dir: str) -> int:
 
 
 def _walk(root: str, deadline: float, max_files: int,
-          clock: Callable[[], float], fold: bool = False
+          clock: Callable[[], float], fold: bool = False, *,
+          skip_names: Iterable[str] = SKIP_DIRS,
+          skip_paths: Iterable[str] = (), files: bool = True
           ) -> tuple[Listing | None, str | None]:
+    """The files under ``root`` (with ``files``) and the folders it did
+    not read in full: each folder is read here, from the filesystem, so
+    one it could not read (permissions, an I/O error, a race) is unseen
+    with all under it, and so is the folder of a name that is not UTF-8.
+    ``skip_names`` are folder names it does not enter (SKIP_DIRS),
+    ``skip_paths`` folders it does not enter (git's ignored ones); both
+    are recorded unseen. ``hidden`` is None when the root itself could
+    not be read in full, or past HIDDEN_MAX."""
     out: list[str] = []
     hidden: list[str] | None = []
-    skip = {d.casefold() for d in SKIP_DIRS} if fold else SKIP_DIRS
+    skip = {ident(d, fold) for d in skip_names}
+    skip_at = {ident(p, fold) for p in skip_paths}
     stack = [""]
     while stack:
         if clock() > deadline:
@@ -683,11 +716,12 @@ def _walk(root: str, deadline: float, max_files: int,
                     hidden.append(rel)
                 continue
             if is_dir:
-                if (name.casefold() if fold else name) not in skip:
+                if ident(name, fold) not in skip \
+                        and ident(rel, fold) not in skip_at:
                     stack.append(rel)
                 elif hidden is not None:
                     hidden.append(rel)
-            elif is_file:
+            elif is_file and files:
                 out.append(rel)
                 if len(out) > max_files:
                     return None, "files"
@@ -1210,9 +1244,10 @@ def _rollback_note(left: list[str], stuck: list[str]) -> str:
     if stuck:
         one = len(stuck) == 1
         out += (f" {_named(stuck)} {'has' if one else 'have'} the "
-                f"checkpoint's version: the rollback could not write "
-                f"{'it' if one else 'them'} back. It is tried again before "
-                "the next turn or restore.")
+                f"checkpoint's version"
+                + ("; the rest is as it was" if not others else "")
+                + f". The rollback could not write {'it' if one else 'them'}"
+                " back; it is tried again before the next turn or restore.")
     return out
 
 
@@ -1260,6 +1295,8 @@ class Checkpoints:
         # What recover() found already done (a restore whose result was
         # saved before its keeper stopped), for the keeper to log.
         self.finished: dict | None = None
+        # The command id of the restore recover() last looked at.
+        self.recovered_command = ""
         # SWE's own data folder (this store, the keeper's log), when the
         # session runs above it (from $HOME): never part of a snapshot,
         # or every scan would see its own bookkeeping as changes.
@@ -1326,9 +1363,14 @@ class Checkpoints:
         last = self._last_entries() or {}
         if last:
             listed = set(paths)
-            # Only those still there count: a renamed folder's old names
-            # would double the count for files that exist once.
-            kept = [p for p in last if p not in listed and path_ok(p)
+            # By the volume's identity: on a case-blind disk Readme.md,
+            # renamed README.md, is listed (under its new name). Only
+            # those still there count: a renamed folder's old names would
+            # double the count for files that exist once.
+            listed_ids = {ident(p, self.fold) for p in paths} \
+                if self.fold else listed
+            kept = [p for p in last
+                    if ident(p, self.fold) not in listed_ids and path_ok(p)
                     and not self._mine(p)
                     and os.path.lexists(os.path.join(self.root, p))]
             if kept:
@@ -1586,7 +1628,8 @@ class Checkpoints:
             if b is not None:
                 item["to"] = b.token()
             if a is None and since is not None and why_kept(
-                    self.root, path, since.t, since.hidden, self.birth):
+                    self.root, path, since.t, since.hidden, self.birth,
+                    self.fold):
                 item["unsure"] = True
             if (a is not None and a.k == "b") or (b is not None and b.k == "b"):
                 item["big"] = True
@@ -1710,6 +1753,24 @@ class Checkpoints:
         outside.update(diff_paths(last, got.entries))
         plan = sorted(p for p in touched
                       if not same(old.get(p), got.entries.get(p)))
+        # Two planned names this volume holds as one file (they differ
+        # only in case or accents: a rename between them): putting one
+        # back would remove the other.
+        if self.fold:
+            first: dict[str, str] = {}
+            for p in plan:
+                twin = first.setdefault(ident(p, True), p)
+                if twin != p:
+                    how = ("their accents are written differently"
+                           if unicodedata.normalize("NFC", twin)
+                           == unicodedata.normalize("NFC", p)
+                           else "their names differ only in case")
+                    raise Refused(
+                        f"Nothing was restored: the agent's turns renamed a "
+                        f"file between {twin} and {p}, two names this disk "
+                        f"holds as one file ({how}), so a restore cannot put "
+                        "back one name without removing the other.",
+                        "renamed")
         # A file the checkpoint lacks is removed only when it was surely
         # made after it: one its listing hid, or one that cannot be
         # dated, may have been there all along, and is kept.
@@ -1720,7 +1781,8 @@ class Checkpoints:
         kept = []
         for p in plan:
             if old.get(p) is None:
-                why = why_kept(self.root, p, since, hidden, self.birth)
+                why = why_kept(self.root, p, since, hidden, self.birth,
+                               self.fold)
                 if why:
                     kept.append((p, why))
         if kept:
@@ -1777,7 +1839,7 @@ class Checkpoints:
 
     def apply(self, prep: Prepared,
               on_pre: Callable[[str], None] | None = None, *,
-              close: bool = True) -> Restored:
+              close: bool = True, command_id: str = "") -> Restored:
         """Carry out a prepared restore. All or nothing: any failure
         rolls back what was done and raises :class:`Refused` with
         "Nothing was restored: ...". Returns what to log. ``on_pre`` is
@@ -1797,6 +1859,7 @@ class Checkpoints:
         for i, op in enumerate(prep.ops):
             op.tmp = f"{TMP_PREFIX}{tag}-{i}"
         journal = {"target": prep.target["id"], "pre": pre_id,
+                   "command_id": command_id,
                    "ops": [{"path": op.path,
                             "from": op.frm.pack() if op.frm else None,
                             "to": op.to.pack() if op.to else None,
@@ -1874,6 +1937,17 @@ class Checkpoints:
             # A path the rollback could not write keeps the journal: the
             # next restore, or the next keeper, tries it again.
             tail = _rollback_note(left, stuck)
+            if stuck:
+                # Some files hold what the restore wrote: "Nothing was
+                # restored" would be untrue.
+                head = "The restore failed part way: "
+                if isinstance(exc, Refused):
+                    why = exc.message.removeprefix("Nothing was restored: ")
+                elif isinstance(exc, OSError):
+                    why = (exc.strerror or str(exc)) + "."
+                else:
+                    why = f"{exc}."
+                raise Refused(head + why + tail, "partial") from exc
             if isinstance(exc, Refused):
                 exc.message += tail
                 raise exc
@@ -1952,8 +2026,14 @@ class Checkpoints:
                 os.close(pfd)
             return
         op = Op(rel, None, entry, f"{TMP_PREFIX}back-{secrets.token_hex(4)}")
-        self._stage(op, [])
-        self._put(op)
+        try:
+            self._stage(op, [])
+            self._put(op)
+        except BaseException:
+            # Its own copy goes: a rollback tried again on a full disk
+            # must not leave one more each time.
+            self._clear([op], [])
+            raise
 
     def _rollback(self, ops: list[Op], done: list[Op],
                   made: list[str]) -> tuple[list[str], list[str]]:
@@ -2016,12 +2096,16 @@ class Checkpoints:
         back would mix the restore's files with the turn's: the files
         are then left as they are, and the person is told which ones
         the restore had changed."""
+        self.recovered_command = ""
         try:
             journal = json.loads(self.store.journal_file.read_bytes())
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
             journal = None
+        if isinstance(journal, dict):
+            # The restore's command, so the keeper can log its result.
+            self.recovered_command = str(journal.get("command_id") or "")
         if not isinstance(journal, dict):
             try:
                 os.unlink(self.store.journal_file)

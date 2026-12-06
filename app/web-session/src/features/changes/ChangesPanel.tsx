@@ -108,8 +108,19 @@ function ChangesPanel({
   const set = changeSets.find((c) => c.seq === selection.seq) ?? changeSets[changeSets.length - 1];
   const heading = useRef<HTMLHeadingElement | null>(null);
 
+  // Focus goes to the heading, unless the confirm the footer asked for took it (it focuses itself as it opens). A
+  // Restore with nothing to do opens no confirm, so the heading still takes it: a sheet must never leave focus
+  // behind it.
   useEffect(() => {
-    if (!selection.restore) heading.current?.focus();
+    if (!selection.restore) {
+      heading.current?.focus();
+      return;
+    }
+    const timer = setTimeout(() => {
+      const here = heading.current?.closest("[data-changes]");
+      if (here !== null && here !== undefined && !here.contains(document.activeElement)) heading.current?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [selection.restore]);
 
   const onKey = (event: KeyboardEvent<HTMLElement>) => {

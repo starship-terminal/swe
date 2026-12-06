@@ -852,6 +852,7 @@ import os, sys
 from pathlib import Path
 from swe.remote.checkpoints import Checkpoints
 key, root, home, target, after = sys.argv[1:6]
+command_id = sys.argv[6] if len(sys.argv) > 6 else ""
 cp = Checkpoints(key, root, home=Path(home))
 prep = cp.prepare(target)
 print(len(prep.ops), flush=True)
@@ -870,19 +871,20 @@ else:
             os._exit(1)
         seen[0] += 1
     cp._before_apply = hook
-cp.apply(prep)
+cp.apply(prep, command_id=command_id)
 os._exit(3)
 """
 
 
 def crash_restore(case: unittest.TestCase, home: Path, root: Path,
-                  key: str, checkpoint_id: str, after: int | str) -> int:
+                  key: str, checkpoint_id: str, after: int | str,
+                  command_id: str = "") -> int:
     """Run a restore in a process that dies (``os._exit``) once
     ``after`` ops are applied (``"commit"``: once its result is saved);
     the number of ops planned."""
     proc = subprocess.run(
         [sys.executable, "-c", CRASH, key, str(root), str(home),
-         checkpoint_id, str(after)],
+         checkpoint_id, str(after), command_id],
         capture_output=True, text=True, timeout=60,
         env={**os.environ, "PYTHONPATH": str(SRC), "HOME": str(home)})
     case.assertEqual(proc.returncode, 1, proc.stderr)

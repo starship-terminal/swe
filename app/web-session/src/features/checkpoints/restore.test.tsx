@@ -451,3 +451,22 @@ describe("Greptile's fifth review", () => {
   });
 });
 
+describe("Greptile's seventh review", () => {
+  it("moves focus into the sheet when an armed Restore has nothing to do", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    const t = await scenario();
+    // The turn's files already match its checkpoint: a restore that came after it put them back.
+    await settle(() =>
+      void t.transport.last.send(
+        frame("changes.updated", 100, { files: FILES.map((f) => ({ ...f, from: f.to, to: f.from })), cause: "restore", checkpoint_id: "cp-9" }, { command_id: "r" }),
+      ),
+    );
+    const restore = q(footerOf(t), "[data-footer=restore]") as HTMLButtonElement;
+    restore.focus();
+    await click(restore);
+    await wait(5);
+    expect(q(panel(t) as HTMLElement, "[data-restore=nothing]")).not.toBeNull();
+    expect(panel(t)?.contains(document.activeElement)).toBe(true);
+  });
+});
+

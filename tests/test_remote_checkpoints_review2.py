@@ -239,8 +239,11 @@ class TestStuckRollback(CpCase):
         # it was" would be untrue.
         self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
         self.assertNotIn("Left as they were: a.txt", msg)
-        self.assertIn("a.txt has the checkpoint's version: the rollback "
-                      "could not write it back", msg)
+        self.assertEqual(msg, (
+            "The restore failed part way: Input/output error. a.txt has the "
+            "checkpoint's version; the rest is as it was. The rollback could "
+            "not write it back; it is tried again before the next turn or "
+            "restore."))
         self.assertNotIn("someone else", msg)
 
 
