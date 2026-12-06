@@ -892,7 +892,7 @@ class McpSyncJsonTest(unittest.TestCase):
                                             "unsupported": [], "via_gateway": [],
                                             "gateway_entry": None, "gateway_services": [],
                                             "gateway_removed": [], "gateway_header": None,
-                                            "disabled": []}])
+                                            "disabled": [], "local_only": False}])
         self.assertIn("github", self.cursor())
 
     def test_never_prints_a_secret_value(self):
