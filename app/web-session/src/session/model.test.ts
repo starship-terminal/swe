@@ -35,6 +35,8 @@ describe("the rows of the recorded default session", () => {
     expect(kinds(rows)).toEqual([
       "user", // hello
       "work", // thinking, read, edit, checkpoint, bash, restore
+      "plan", // G20: the plan updated among those steps, after the group
+      "task", // G20: the subagent started among them
       "assistant", // Done. I changed ...
       "footer", // 1 file
       "user", // once more
@@ -68,7 +70,9 @@ describe("work that is still going", () => {
     const frames = (fixture.connections[0]?.frames ?? []) as Frame[];
     const at = frames.findIndex((frame) => frame.type === "tool.started" && frame.data.call_id === "call-9");
     const rows = buildRows(reduceAll(emptySession(), frames.slice(0, at + 1)).state, []);
-    const last = rows[rows.length - 1];
+    // The running subagent's row (G20) follows the group it started in; the group is still the one at work.
+    const last = rows.filter((row) => row.kind === "work").pop();
+    expect(kinds(rows).slice(-3)).toEqual(["work", "plan", "task"]);
     expect(last).toMatchObject({ kind: "work", running: true, span: null });
     expect(kinds(rows)).not.toContain("footer");
   });

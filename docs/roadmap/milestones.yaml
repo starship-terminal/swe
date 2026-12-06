@@ -251,7 +251,7 @@
 
 - id: G20
   title: Plans, plan mode, subagent rows and stop
-  status: todo
+  status: done
   depends_on: [G16, G13]
   owns:
     - "app/web-session/src/features/plan/**"

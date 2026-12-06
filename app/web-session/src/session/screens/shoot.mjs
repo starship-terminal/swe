@@ -14,6 +14,13 @@ import { join } from "node:path";
 
 const SCENES = {
   default: "scene=default",
+  "plan-card": "scene=plan-card",
+  "plan-approval": "scene=plan-approval",
+  "plan-approval-three": "scene=plan-approval-three",
+  "plan-approved": "scene=plan-approved&click=Plan",
+  "tasks-running": "scene=tasks-running",
+  "tasks-finished": "scene=tasks-finished&click=Look%20for%20timing",
+  "task-stop-confirm": "scene=task-stop-confirm&click=Stop",
   "work-group-expanded": "scene=default&click=Worked%20for",
   "tool-expanded": "scene=default&click=Worked%20for|Edit%20src%2Fapp.py",
   streaming: "scene=streaming",
@@ -92,7 +99,7 @@ const SCENES = {
 const SIZES = { desktop: { width: 1280, height: 800, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
 const BASE = process.env.SCREENS_URL ?? "http://localhost:5199/";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const PORT = 9333;
+const PORT = Number(process.env.CDP_PORT ?? 9333);
 
 const out = process.argv[2];
 if (!out) throw new Error("usage: node shoot.mjs <out-dir> [scene ...]");
