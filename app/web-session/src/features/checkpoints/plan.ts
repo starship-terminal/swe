@@ -1,0 +1,125 @@
+// What a restore to a checkpoint will do, worked out from the change sets the client holds (G19,
+// docs/specs/G19-checkpoints.md, "The plan the confirm shows"). Pure, so every rule is tested on its own.
+//
+// The keeper decides with the full picture and refuses whatever this cannot see (a file changed since the last turn
+// ended); this list is what the person reads before the second press, and the restore carries `at` and `files` so
+// the keeper refuses when the list it would act on is not this one.
+import type { ChangeSet, CheckpointInfo, SessionState } from "../../core";
+
+export type RestoreAction = "put_back" | "remove" | "bring_back";
+
+export interface PlanFile {
+  path: string;
+  action: RestoreAction;
+}
+
+export interface RestorePlan {
+  checkpointId: string;
+  /** The `seq` of the newest checkpoint or change event the plan was drawn from: the restore's `at`. */
+  at: number;
+  /** Every file the restore changes, by path. */
+  files: PlanFile[];
+  /** Files changed between turns (by someone else, as far as the change sets show): the restore is not offered. */
+  conflicts: string[];
+  /** Files too large to keep a copy of: the restore is not offered. */
+  big: string[];
+  /** Every change set after the checkpoint listed all its files: `files.length` is the exact count. */
+  complete: boolean;
+  /** Files changed but not listed by those change sets. */
+  unlisted: number;
+}
+
+type Held = Pick<SessionState, "checkpoints" | "changeSets" | "items">;
+
+/** The `seq` of the newest checkpoint or change event held: what the keeper compares a restore's `at` with. */
+export function checkpointHead(session: Held): number {
+  let head = 0;
+  for (const c of session.checkpoints) head = Math.max(head, c.seq, c.restoredSeq ?? 0);
+  for (const set of session.changeSets) head = Math.max(head, set.seq);
+  for (const item of session.items) if (item.kind === "checkpoint") head = Math.max(head, item.seq);
+  return head;
+}
+
+/** The checkpoint a turn started from, if the keeper took one (or tried to). */
+export function checkpointOfTurn(checkpoints: readonly CheckpointInfo[], turnId: string): CheckpointInfo | undefined {
+  // The newest, should a turn id ever come back after an agent restart.
+  for (let i = checkpoints.length - 1; i >= 0; i--) {
+    const c = checkpoints[i] as CheckpointInfo;
+    if (c.turn_id === turnId) return c;
+  }
+  return undefined;
+}
+
+/** The change set a turn ended with (the keeper's measure of what the agent changed), if it changed anything. */
+export function changeSetOfTurn(sets: readonly ChangeSet[], turnId: string): ChangeSet | undefined {
+  for (let i = sets.length - 1; i >= 0; i--) {
+    const set = sets[i] as ChangeSet;
+    if (set.cause !== "restore" && set.turnId === turnId) return set;
+  }
+  return undefined;
+}
+
+/** The change sets after `seq`, oldest first. */
+function after(sets: readonly ChangeSet[], seq: number): ChangeSet[] {
+  return sets.filter((set) => set.seq > seq);
+}
+
+interface Track {
+  from: string | undefined;
+  to: string | undefined;
+  broken: boolean;
+  big: boolean;
+}
+
+/**
+ * The plan of a restore to `checkpoint`. For each path the change sets after it touch: what it held at the
+ * checkpoint (the first set's `from`) and what it holds now (the last set's `to`). A path whose two agree is left out:
+ * the agent changed it back. A path whose `from` in one set is not the `to` of the set before it changed between
+ * them, outside the agent's turns.
+ */
+export function restorePlan(session: Held, checkpoint: CheckpointInfo): RestorePlan {
+  const tracks = new Map<string, Track>();
+  let unlisted = 0;
+  for (const set of after(session.changeSets, checkpoint.seq)) {
+    unlisted += set.more ?? 0;
+    for (const file of set.files) {
+      const known = tracks.get(file.path);
+      if (known === undefined) {
+        tracks.set(file.path, { from: file.from, to: file.to, broken: false, big: file.big === true });
+      } else {
+        if (known.to !== file.from) known.broken = true;
+        known.to = file.to;
+        known.big = known.big || file.big === true;
+      }
+    }
+  }
+  const files: PlanFile[] = [];
+  const conflicts: string[] = [];
+  const big: string[] = [];
+  for (const [path, track] of [...tracks].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (track.from === track.to) continue;
+    files.push({ path, action: track.from === undefined ? "remove" : track.to === undefined ? "bring_back" : "put_back" });
+    if (track.broken) conflicts.push(path);
+    if (track.big) big.push(path);
+  }
+  return {
+    checkpointId: checkpoint.checkpoint_id,
+    at: checkpointHead(session),
+    files,
+    conflicts,
+    big,
+    complete: unlisted === 0,
+    unlisted,
+  };
+}
+
+/** Whether the timeline holds the checkpoint's own event, so every change set after it is held too. */
+export function checkpointLoaded(session: Pick<SessionState, "items">, checkpointId: string): boolean {
+  return session.items.some((item) => item.kind === "checkpoint" && item.what === "created" && item.checkpointId === checkpointId);
+}
+
+export const ACTION_LABEL: Record<RestoreAction, string> = {
+  put_back: "Put back",
+  remove: "Remove",
+  bring_back: "Bring back",
+};

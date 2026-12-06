@@ -56,6 +56,9 @@ import {
 import { sessionPath, type JsonResponse, type Transport } from "./transport";
 import type { Frame, MessagesPage, Snapshot } from "./types";
 
+/** What `/v1/status` lists when `POST .../restore` exists (G19). */
+export const FEATURE_CHECKPOINT_RESTORE = "checkpoint_restore";
+
 export interface SessionStoreOptions {
   sessionKey: string;
   transport: Transport;
@@ -119,8 +122,14 @@ export interface SessionStoreState {
   respond(requestId: string, decision: string): Promise<ActionResult>;
   /** Stop the turn. Needs a live connection. */
   interrupt(): Promise<ActionResult>;
-  /** Restore the files to a checkpoint. Needs a live connection. */
-  restore(checkpointId: string): Promise<ActionResult>;
+  /**
+   * Restore the files to a checkpoint (G19). Needs a live connection. `at` is the `seq` of the newest checkpoint or
+   * change event the confirm was drawn from, and `files` how many files it listed (left out when the list was cut):
+   * the keeper refuses when either no longer holds.
+   */
+  restore(checkpointId: string, at?: number, files?: number): Promise<ActionResult>;
+  /** Whether the hub lists `checkpoint_restore` (null while not known): Restore is offered only then. */
+  restoreSupported: boolean | null;
   /**
    * Change `model`, `effort` or `plan_mode` while the session runs (G34): `set_option` through
    * `POST .../command` with a fresh command id. The shown value changes only when the hub says so; until then the
@@ -556,6 +565,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       featuresBoot = "";
       optionsSupported = null;
       refreshOptions();
+      if (get().restoreSupported !== null) set({ restoreSupported: null });
     };
 
     const fetchFeatures = async (attempt: number): Promise<void> => {
@@ -578,6 +588,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         features = { requireKeeper: listed.includes(FEATURE_REQUIRE_KEEPER), lookup: listed.includes(FEATURE_COMMAND_LOOKUP) };
         optionsSupported = listed.includes(FEATURE_SESSION_OPTIONS);
         refreshOptions();
+        set({ restoreSupported: listed.includes(FEATURE_CHECKPOINT_RESTORE) });
         outbox?.featuresChanged();
         return;
       }
@@ -667,6 +678,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       outbox: { entries: [], persistent: false, note: "", paused: null, inFlight: null, owner: "", loading: false, storageDown: false },
       sends: [],
       sessionOptions: { known: false, turnOpen: false },
+      restoreSupported: null,
       started: false,
 
       start() {
@@ -795,8 +807,15 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         return sendOption(name, value);
       },
 
-      restore: (checkpointId) =>
-        gated((commandId) => post("restore", { checkpoint_id: checkpointId, command_id: commandId })),
+      restore: (checkpointId, at, files) =>
+        gated((commandId) =>
+          post("restore", {
+            checkpoint_id: checkpointId,
+            ...(at === undefined ? {} : { at }),
+            ...(files === undefined ? {} : { files }),
+            command_id: commandId,
+          }),
+        ),
 
       queueAction: (op, queuedId, text) =>
         gated((commandId) =>

@@ -51,6 +51,9 @@ MESSAGE_KINDS = frozenset({"user", "assistant", "system"})
 DELTA_KINDS = frozenset({"assistant", "thinking", "tool_use"})
 TOOL_STATUSES = frozenset({"ok", "error", "cancelled"})
 FILE_EDIT_KINDS = frozenset({"add", "modify", "delete"})
+# What a ``changes.updated`` measures (G19): one turn's changes, or a
+# restore's.
+CHANGE_CAUSES = frozenset({"turn", "restore"})
 APPROVAL_KINDS = frozenset({"tool", "command", "question", "plan"})
 DECISIONS = frozenset({"allow", "deny", "always"})
 APPROVAL_SOURCES = frozenset({
@@ -103,6 +106,7 @@ ENUMS: dict[tuple[str, str], frozenset] = {
     ("task.updated", "kind"): TASK_KINDS,
     ("task.updated", "status"): TASK_STATUSES,
     ("changes.updated", "files[].kind"): FILE_EDIT_KINDS,
+    ("changes.updated", "cause"): CHANGE_CAUSES,
     ("queue.updated", "items[].mode"): QUEUE_MODES,
     ("command.receipt", "status"): RECEIPT_STATUSES,
     ("notify", "kind"): NOTIFY_KINDS,
@@ -226,8 +230,11 @@ _FILE_EDIT = _Obj({"path": STR, "kind": _Enum(FILE_EDIT_KINDS)},
 _OPTION = _Obj({"id": STR, "label": TEXT},
                {"kind": STR, "standing": BOOL})
 _PLAN_ITEM = _Obj({"text": TEXT, "status": _Enum(PLAN_ITEM_STATUSES)})
+# ``from`` and ``to`` name what the path held before and after (absent:
+# no file), so a client can follow one path across change sets (G19).
 _CHANGED_FILE = _Obj({"path": STR, "kind": _Enum(FILE_EDIT_KINDS)},
-                     {"added": INT, "removed": INT})
+                     {"added": INT, "removed": INT, "from": STR, "to": STR,
+                      "diff": TEXT, "binary": BOOL, "big": BOOL})
 _QUEUED = _Obj({"command_id": STR, "text": TEXT},
                {"by": STR, "mode": _Enum(QUEUE_MODES), "attachments": STRS})
 # One value a ``session.options`` entry offers: the agent's own id, and
@@ -290,10 +297,13 @@ SCHEMAS: dict[str, _Obj] = {
                          {"parent_turn_id": STR, "title": TEXT,
                           "can_stop": BOOL}),
     "checkpoint.created": _Obj({"checkpoint_id": STR},
-                               {"files": INT, "note": TEXT}),
+                               {"files": INT, "note": TEXT,
+                                "skipped": BOOL}),
     "checkpoint.restored": _Obj({"checkpoint_id": STR},
-                                {"files": INT, "by": STR}),
-    "changes.updated": _Obj({"files": _List(_CHANGED_FILE)}),
+                                {"files": INT, "by": STR, "undo_id": STR}),
+    "changes.updated": _Obj({"files": _List(_CHANGED_FILE)},
+                            {"cause": _Enum(CHANGE_CAUSES),
+                             "checkpoint_id": STR, "more": INT}),
     "queue.updated": _Obj({"items": _List(_QUEUED)}),
     "command.receipt": _Obj({"status": _Enum(RECEIPT_STATUSES)},
                             {"reason": TEXT, "op": STR}),
@@ -583,28 +593,45 @@ def task_updated(session: str, task_id: str, kind: str, status: str, *,
 
 def checkpoint_created(session: str, checkpoint_id: str, *,
                        files: int | None = None, note: str | None = None,
+                       skipped: bool | None = None,
                        turn_id: str | None = None,
+                       command_id: str | None = None,
                        ts: float | None = None) -> dict:
+    """``skipped`` marks a checkpoint that was not taken; ``note`` says
+    why (G19)."""
     return make("checkpoint.created", session,
                 {"checkpoint_id": checkpoint_id, "files": files,
-                 "note": note}, turn_id=turn_id, ts=ts)
+                 "note": note, "skipped": skipped}, turn_id=turn_id,
+                command_id=command_id, ts=ts)
 
 
 def checkpoint_restored(session: str, checkpoint_id: str, *,
                         files: int | None = None, by: str | None = None,
+                        undo_id: str | None = None,
                         command_id: str | None = None,
                         ts: float | None = None) -> dict:
+    """``undo_id`` is the checkpoint saved right before the restore."""
     return make("checkpoint.restored", session,
-                {"checkpoint_id": checkpoint_id, "files": files, "by": by},
+                {"checkpoint_id": checkpoint_id, "files": files, "by": by,
+                 "undo_id": undo_id},
                 command_id=command_id, ts=ts)
 
 
 def changes_updated(session: str, files: list, *,
+                    cause: str | None = None,
+                    checkpoint_id: str | None = None,
+                    more: int | None = None,
                     turn_id: str | None = None,
+                    command_id: str | None = None,
                     ts: float | None = None) -> dict:
-    """``files`` is ``[{path, kind, added?, removed?}]``."""
-    return make("changes.updated", session, {"files": files},
-                turn_id=turn_id, ts=ts)
+    """``files`` is ``[{path, kind, added?, removed?, from?, to?, diff?,
+    binary?, big?}]``. ``cause`` is ``turn`` (one turn's changes, with
+    its ``turn_id``) or ``restore``; ``checkpoint_id`` the turn's
+    checkpoint, or the one restored to; ``more`` the files not listed."""
+    return make("changes.updated", session,
+                {"files": files, "cause": cause,
+                 "checkpoint_id": checkpoint_id, "more": more},
+                turn_id=turn_id, command_id=command_id, ts=ts)
 
 
 def queue_updated(session: str, items: list, *,

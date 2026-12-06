@@ -16,6 +16,7 @@ import socket
 import sys
 import threading
 
+from swe.remote import checkpoints
 from swe.remote.adapters import registry
 from swe.remote.adapters.base import StartSpec
 from swe.remote.keeper import discovery, ipc
@@ -72,9 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"keeper: bad spec.json: {exc}", file=sys.stderr)
         return discovery.EXIT_USAGE
+    # G19: the folder's checkpoints, on this machine, unless config.json
+    # turns them off.
+    points = checkpoints.Checkpoints(session, spec["cwd"]) \
+        if spec["cwd"] and checkpoints.enabled() else None
     keeper = Keeper(session, start, lambda: registry.create(resolved),
                     first_seq=spec["first_seq"], park_after=park_after,
-                    token=os.environ.get(discovery.TOKEN_ENV, ""))
+                    token=os.environ.get(discovery.TOKEN_ENV, ""),
+                    checkpoints=points)
     try:
         keeper.open()
     except discovery.KeeperRunning as exc:

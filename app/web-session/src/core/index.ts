@@ -1,7 +1,7 @@
 // What the timeline (G12) and the composer (G13) import: the store, its
 // types, and the pure reducer and selectors for views and tests that want
 // them. The wire types are generated from the hub's schema.
-export { createSessionStore, useSessionStore } from "./store";
+export { createSessionStore, FEATURE_CHECKPOINT_RESTORE, useSessionStore } from "./store";
 export type {
   ActionResult,
   OptionRefusal,
@@ -33,8 +33,9 @@ export type { SendShown, SendView } from "./sends";
 export type { Refusal, RefusalReason } from "./gate";
 export { readOnlyReason } from "./gate";
 export { reduce, reduceAll } from "./reducer";
-export { emptySession } from "./state";
+export { CHANGE_SETS_KEPT, emptySession } from "./state";
 export type {
+  ChangeSet,
   CheckpointInfo,
   CheckpointItem,
   CommandRecord,

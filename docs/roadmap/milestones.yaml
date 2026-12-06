@@ -238,7 +238,7 @@
 
 - id: G19
   title: Checkpoints and changes (backend and UI)
-  status: todo
+  status: done
   depends_on: [G15, G13]
   owns:
     - "src/swe/remote/checkpoints.py"

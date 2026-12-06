@@ -172,7 +172,29 @@ export interface TaskInfo extends TaskUpdatedData {
 export interface CheckpointInfo extends Checkpoint {
   /** The `seq` of the `checkpoint.restored` that last restored it. */
   restoredSeq?: number;
+  /** The checkpoint saved right before that restore (G19): restoring to it undoes the restore. */
+  undoId?: string;
 }
+
+/**
+ * One `changes.updated` (G19): the files one turn changed, or one restore, as the keeper measured them. Every one is
+ * kept, by `seq`, because a turn's footer and a restore's plan need the change sets after a checkpoint, not only the
+ * last (`changes`).
+ */
+export interface ChangeSet {
+  seq: number;
+  ts: number;
+  turnId?: string;
+  commandId?: string;
+  cause?: "turn" | "restore";
+  checkpointId?: string;
+  files: ChangedFile[];
+  /** Files changed but not listed. */
+  more?: number;
+}
+
+/** How many change sets the state keeps (the oldest go first). */
+export const CHANGE_SETS_KEPT = 500;
 
 export interface CommandRecord {
   commandId: string;
@@ -239,6 +261,8 @@ export interface SessionState {
   tasks: TaskInfo[];
   checkpoints: CheckpointInfo[];
   changes: ChangedFile[] | null;
+  /** Every change set held, in `seq` order (G19). */
+  changeSets: ChangeSet[];
   queue: QueuedMessage[];
   usage: UsageUpdatedData | null;
   commands: Record<string, CommandRecord>;
@@ -279,6 +303,7 @@ export function emptySession(): SessionState {
     tasks: [],
     checkpoints: [],
     changes: null,
+    changeSets: [],
     queue: [],
     usage: null,
     commands: {},

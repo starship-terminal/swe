@@ -975,12 +975,13 @@ class TestSnapshot(V2Case):
         self.assertEqual(body["usage"],
                          {"input_tokens": 10, "output_tokens": 5})
         # The timeline: what a view draws, and none of the bookkeeping.
+        # A turn's change set is timeline (G19): the panel needs each.
         types = [m["type"] for m in body["messages"]]
         self.assertEqual(types, [
             "turn.started", "message.completed", "plan.updated",
             "task.updated", "task.updated", "task.updated",
             "checkpoint.created", "tool.started", "tool.completed",
-            "approval.requested"])
+            "changes.updated", "approval.requested"])
         self.assertEqual(body["messages"][1]["data"]["text"], "fix the bug")
         by_seq = {e["seq"]: e for e in self.journal(key)}
         self.assertEqual(body["messages"],
@@ -1608,7 +1609,8 @@ class TestSchema(unittest.TestCase):
             "features": ["sync_v2", "snapshot", "live_resume",
                          "delta_offset", "ping", "command_id",
                          "require_keeper", "command_lookup",
-                         "session_options", "session_runtime"]})
+                         "session_options", "checkpoint_restore",
+                         "session_runtime"]})
 
     def test_the_validator(self):
         root = {"$defs": {

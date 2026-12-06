@@ -20,6 +20,7 @@
       "require_keeper",
       "command_lookup",
       "session_options",
+      "checkpoint_restore",
       "session_runtime"
     ]
   },
@@ -121,6 +122,23 @@
         "removed": {
           "type": "integer",
           "minimum": 0
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diff": {
+          "type": "string"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "big": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -512,6 +530,21 @@
           "items": {
             "$ref": "#/$defs/ChangedFile"
           }
+        },
+        "cause": {
+          "type": "string",
+          "enum": [
+            "restore",
+            "turn"
+          ]
+        },
+        "checkpoint_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "more": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "required": [
@@ -575,6 +608,9 @@
         },
         "note": {
           "type": "string"
+        },
+        "skipped": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -637,6 +673,10 @@
           "minimum": 0
         },
         "by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "undo_id": {
           "type": "string",
           "minLength": 1
         }
@@ -2251,6 +2291,9 @@
         },
         "note": {
           "type": "string"
+        },
+        "skipped": {
+          "type": "boolean"
         },
         "seq": {
           "type": "integer",

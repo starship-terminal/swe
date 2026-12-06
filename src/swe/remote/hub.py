@@ -2984,8 +2984,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             remote_mid = row.get("machine_id")
             if remote_mid and remote_mid != self._state.machine_id:
-                if not agent_mod.to_keeper(self, key, action, row, device_id):
-                    self._forward(key, remote_mid, action, row)
+                if agent_mod.to_keeper(self, key, action, row, device_id):
+                    return
+                if action == "restore":
+                    self._send_error(409, "not_kept", (
+                        "this session is not run by a session keeper"))
+                    return
+                self._forward(key, remote_mid, action, row)
                 return
             if action == "attachments":
                 self._stage_attachment(key)
@@ -2996,6 +3001,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if action == "command":
                 self._kept_command(key, device_id)
+                return
+            if action == "restore":
+                self._restore(key, device_id)
                 return
             if action == "control":
                 self._control(key, row)
@@ -3480,6 +3488,48 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "receipt": status,
                               "command_id": command_id or ""})
+
+    def _restore(self, key: str, device_id: str | None) -> None:
+        """``POST /v1/sessions/{key}/restore {checkpoint_id, at, files?,
+        command_id}`` (G19): put the session's files back as a checkpoint
+        has them. The keeper checks everything before it writes; a
+        refusal is 409 ``restore_refused`` with its sentence. A repeat of
+        a command id is answered from the store."""
+        rt = self._state.runtime
+        if not rt.owns(key):
+            self._send_error(409, "not_kept", (
+                "this session is not run by a session keeper"))
+            return
+        body = self._read_body()
+        if body is None:
+            self._send_error(400, "bad_body", "unreadable JSON body")
+            return
+        try:
+            fields = protocol.parse_restore_command(body)
+            command_id = store_mod.command_id_of(body)
+            # A repeat is answered from the store, and says so.
+            try:
+                seen = rt.store.get_command(command_id) \
+                    if command_id and rt.store is not None else None
+            except store_mod.StoreError:
+                seen = None
+            status, reason = rt.command(
+                key, "restore", device=device_id, command_id=command_id,
+                by=device_id, **fields)
+        except ValueError as exc:
+            self._send_error(422, "bad_command", str(exc))
+            return
+        except runtime_mod.Refused as exc:
+            self._send_error(exc.status, exc.code, exc.message)
+            return
+        if status == "rejected":
+            self._send_error(409, "restore_refused",
+                             runtime_mod._reason(reason))
+            return
+        out = {"ok": True, "receipt": status, "command_id": command_id or ""}
+        if seen is not None:
+            out["duplicate"] = True
+        self._send_json(200, out)
 
     def _kept_control(self, key: str, body: dict, device_id: str | None,
                       command_id: str | None) -> None:

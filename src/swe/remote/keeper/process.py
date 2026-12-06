@@ -62,6 +62,7 @@ from typing import Any, Callable
 import swe
 from swe.remote.adapters import events as ev
 from swe.remote.adapters import options as options_mod
+from swe.remote import checkpoints as checkpoints_mod
 from swe.remote.adapters.base import (
     AdapterError, Answer, Caps, SessionAdapter, StartSpec, TurnInput,
     Unsupported, check_option,
@@ -109,6 +110,11 @@ STARTING, RUNNING, PARKED, AGENT_DOWN, EXITED = (
 
 _CLOSE = object()
 
+# The events a restore's ``at`` counts (G19): the newest of these the
+# client had when it drew the confirm must be the newest logged.
+CHECKPOINT_TYPES = frozenset({"checkpoint.created", "checkpoint.restored",
+                              "changes.updated"})
+
 
 class _Sink:
     """The ``EventSink`` one adapter emits into: the log, plus a note to
@@ -139,6 +145,8 @@ class _Sink:
         stamped = self.keeper.log.emit(event)
         if stamped is None:
             return None
+        if etype in CHECKPOINT_TYPES:
+            self.keeper._cp_seen(stamped)
         if etype == "session.options" and isinstance(data, dict) \
                 and isinstance(data.get("options"), dict):
             # One reference swapped whole: welcomes read it from other
@@ -381,6 +389,7 @@ class Keeper:
         send_timeout: float = SEND_TIMEOUT_S,
         hello_timeout: float = ipc.HELLO_TIMEOUT_S,
         token: str = "",
+        checkpoints: "checkpoints_mod.Checkpoints | None" = None,
     ) -> None:
         if spec.session_key != session_key:
             raise ValueError("the spec is for another session")
@@ -439,6 +448,10 @@ class Keeper:
         self._shown_options: dict = {}
         self._transcript: dict | None = None
         self._log_errors = 0
+        # G19: the session's checkpoints (None: none are taken), and the
+        # seq of the newest checkpoint or change event logged.
+        self._checkpoints = checkpoints
+        self._cp_head = 0
         # Read by connection threads: the last session.state seen, and a
         # snapshot the loop replaces whole.
         self._state = "starting"
@@ -453,6 +466,7 @@ class Keeper:
             "rollback": self._op_rollback,
             "queue_edit": self._op_queue_edit,
             "queue_remove": self._op_queue_remove,
+            "restore": self._op_restore,
             "park": self._op_park,
             "stop": self._op_stop,
         }
@@ -660,6 +674,7 @@ class Keeper:
         try:
             self._rebuild()
             self._retire_stale()
+            self._recover_restore()
             self._start_agent(counted=False)
             self._drain()
             while not self._stopping:
@@ -752,7 +767,9 @@ class Keeper:
         self._idle_since = None
         if what == "agent_down":
             self._agent_lost()
+            self._turn_done()
         elif what in ("turn_ended", "idle"):
+            self._turn_done()
             self._drain()
 
     def _emit(self, event: dict) -> dict | None:
@@ -762,7 +779,14 @@ class Keeper:
         stamped = self.log.emit(event)
         if stamped is not None and event["type"] == "session.options":
             self._shown_options = event["data"]["options"]
+        if stamped is not None and event["type"] in CHECKPOINT_TYPES:
+            self._cp_seen(stamped)
         return stamped
+
+    def _cp_seen(self, stamped: dict) -> None:
+        seq = stamped.get("seq")
+        if isinstance(seq, int) and seq > self._cp_head:
+            self._cp_head = seq
 
     def _shown_queue(self) -> list[dict]:
         """The queue as events and clients see it: message text
@@ -792,6 +816,8 @@ class Keeper:
             data = rec.get("data")
             if not isinstance(data, dict):
                 continue
+            if etype in CHECKPOINT_TYPES and not self._cp_head:
+                self._cp_seen(rec)
             if etype == "command.receipt":
                 cid = rec.get("command_id")
                 if isinstance(cid, str) and cid not in self._seen \
@@ -812,6 +838,7 @@ class Keeper:
                 if isinstance(data.get("options"), dict):
                     self._shown_options = data["options"]
             if queue_found and harness_id and options_found \
+                    and self._cp_head \
                     and len(self._seen) >= RECENT_COMMANDS:
                 break
         # read_back is newest first; duplicates are answered oldest
@@ -1138,9 +1165,11 @@ class Keeper:
         adapter = self._adapter
         assert adapter is not None
         cid = item["command_id"]
+        point = self._checkpoint_before()
         try:
-            adapter.send_turn(_turn(item))
+            turn_id = adapter.send_turn(_turn(item))
         except AdapterError as exc:
+            self._checkpoint_dropped()
             if exc.code == "busy":
                 self._queue.insert(0, dict(item, mode="queue"))
                 self._queue_changed()
@@ -1155,10 +1184,159 @@ class Keeper:
             self._result(cid, "send", False, note=str(exc))
             return False
         except ValueError as exc:
+            self._checkpoint_dropped()
             self._result(cid, "send", False, note=str(exc))
             return False
+        self._checkpoint_taken(point, turn_id)
         self._result(cid, "send", True)
         return True
+
+    # -- checkpoints (G19) -------------------------------------------
+
+    def _checkpoint_before(self) -> dict | None:
+        """Snapshot the folder before the agent sees the turn."""
+        cps = self._checkpoints
+        if cps is None:
+            return None
+        try:
+            return cps.before_turn()
+        except Exception:  # a checkpoint must never stop a turn
+            logger.exception("taking a checkpoint failed")
+            return None
+
+    def _checkpoint_dropped(self) -> None:
+        if self._checkpoints is not None:
+            self._checkpoints.drop_before()
+
+    def _checkpoint_taken(self, point: dict | None, turn_id: Any) -> None:
+        cps = self._checkpoints
+        if cps is None or point is None:
+            return
+        if not isinstance(turn_id, str) or not turn_id:
+            cps.drop_before()
+            return
+        if not point.get("skipped"):
+            try:
+                cps.commit_before(turn_id)
+            except Exception:
+                logger.exception("saving a checkpoint failed")
+                point = {"checkpoint_id": point["checkpoint_id"],
+                         "note": "No checkpoint: it could not be saved.",
+                         "skipped": True}
+        self._emit(ev.checkpoint_created(
+            self.session_key, point["checkpoint_id"],
+            files=point.get("files"), note=point.get("note"),
+            skipped=point.get("skipped"), turn_id=turn_id))
+
+    def _turn_done(self) -> None:
+        """At a turn's end: the snapshot it ended with, and its changes."""
+        cps = self._checkpoints
+        turn = cps.open_turn if cps is not None else None
+        if cps is None or turn is None:
+            return
+        if self.log.snapshot().open_turn == turn:
+            return  # still running (a state note mid-turn)
+        try:
+            changes = cps.after_turn(turn)
+        except Exception:
+            logger.exception("the checkpoint at a turn's end failed")
+            return
+        if changes is not None:
+            self._emit(ev.changes_updated(
+                self.session_key, changes["files"], cause=changes["cause"],
+                checkpoint_id=changes["checkpoint_id"],
+                more=changes.get("more"), turn_id=turn))
+
+    def _recover_restore(self) -> None:
+        """A restore a dead keeper left half done is rolled back before
+        the agent starts."""
+        cps = self._checkpoints
+        if cps is None:
+            return
+        try:
+            note = cps.recover()
+        except Exception:
+            logger.exception("recovering an interrupted restore")
+            note = ("A restore was interrupted when the session's keeper "
+                    "stopped, and could not be undone. Check the files the "
+                    "agent changed.")
+        if note:
+            self._emit(ev.error(self.session_key, "restore_interrupted",
+                                note, fatal=False))
+        cps.sweep()
+
+    def _op_restore(self, conn: _Conn, rpc: Any, cid: str,
+                    frame: dict) -> None:
+        """Put the folder back as a checkpoint has it (G19). Refused
+        before anything is written unless the restore can run whole."""
+        cps = self._checkpoints
+        target = frame.get("checkpoint_id")
+        at = frame.get("at")
+        files = frame.get("files")
+        by = frame.get("by")
+        if cps is None:
+            self._receipt(conn, rpc, cid, "restore", "rejected",
+                          "This session takes no checkpoints.")
+            return
+        if not isinstance(target, str) or not target \
+                or len(target) > MAX_ID \
+                or not isinstance(at, int) or isinstance(at, bool) or at < 0 \
+                or (files is not None and (not isinstance(files, int)
+                                           or isinstance(files, bool)
+                                           or files < 0)) \
+                or (by is not None and not isinstance(by, str)):
+            self._receipt(conn, rpc, cid, "restore", "rejected",
+                          "bad_request")
+            return
+        # A turn that ended a moment ago, before the loop took its note:
+        # its after-snapshot first, so its changes count as the turn's.
+        self._turn_done()
+        snap = self.log.snapshot()
+        if snap.open_turn is not None or snap.pending:
+            self._receipt(conn, rpc, cid, "restore", "rejected", (
+                "Nothing was restored: a turn is running. Wait for it to "
+                "end."))
+            return
+        if at != self._cp_head:
+            self._receipt(conn, rpc, cid, "restore", "rejected", (
+                "Nothing was restored: the files changed since you "
+                "looked. Look again."))
+            return
+        try:
+            prep = cps.prepare(target, files=files)
+        except checkpoints_mod.Refused as exc:
+            self._receipt(conn, rpc, cid, "restore", "rejected", exc.message)
+            return
+        except OSError as exc:
+            logger.exception("preparing a restore")
+            self._receipt(conn, rpc, cid, "restore", "rejected", (
+                f"Nothing was restored: {exc.strerror or exc}."))
+            return
+        if not self._receipt(conn, rpc, cid, "restore", "accepted"):
+            return
+        try:
+            done = cps.apply(prep)
+        except checkpoints_mod.Refused as exc:
+            self._result(cid, "restore", False, note=exc.message)
+            return
+        except Exception as exc:  # apply rolled back already
+            logger.exception("a restore failed")
+            self._result(cid, "restore", False,
+                         note=f"Nothing was restored: {exc}.")
+            return
+        self._emit(ev.checkpoint_created(
+            self.session_key, done.pre_id, files=len(prep.pre.entries),
+            note="Saved before a restore", command_id=cid))
+        self._emit(ev.changes_updated(
+            self.session_key, done.changes["files"],
+            cause=done.changes["cause"],
+            checkpoint_id=done.changes["checkpoint_id"],
+            more=done.changes.get("more"), command_id=cid))
+        self._emit(ev.checkpoint_restored(
+            self.session_key, target, files=done.files, by=by or None,
+            undo_id=done.pre_id, command_id=cid))
+        self._result(cid, "restore", True, note=(
+            f"Restored {done.files} file{'' if done.files == 1 else 's'}"))
 
     def _drain(self) -> None:
         """Send queued messages, oldest first, while no turn is open."""

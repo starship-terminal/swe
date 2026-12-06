@@ -45,13 +45,16 @@ FEATURE_COMMAND_LOOKUP = "command_lookup"
 # a snapshot carries ``options``, and ``POST .../command`` takes
 # ``set_option``.
 FEATURE_SESSION_OPTIONS = "session_options"
+# ``checkpoint_restore`` (G19): ``POST .../restore`` puts a kept
+# session's files back as a checkpoint has them.
+FEATURE_CHECKPOINT_RESTORE = "checkpoint_restore"
 FEATURES = ("sync_v2", "snapshot", "live_resume", "delta_offset", "ping",
             "command_id", FEATURE_REQUIRE_KEEPER, FEATURE_COMMAND_LOOKUP,
-            FEATURE_SESSION_OPTIONS)
+            FEATURE_SESSION_OPTIONS, FEATURE_CHECKPOINT_RESTORE)
 # Listed only while the session runtime's store is open, like
 # ``session_runtime``.
 STORE_FEATURES = (FEATURE_REQUIRE_KEEPER, FEATURE_COMMAND_LOOKUP,
-                  FEATURE_SESSION_OPTIONS)
+                  FEATURE_SESSION_OPTIONS, FEATURE_CHECKPOINT_RESTORE)
 FEATURE_RUNTIME = "session_runtime"
 # A v2 stream sends ``ping {ts, head}`` this often; a client treats
 # ``SILENCE_S`` with no frame at all as a dead connection.
@@ -421,6 +424,28 @@ def parse_approval_command(body: dict) -> dict:
             "approval.decision must be allow|deny|always or a menu row number"
         )
     return {"request_id": request_id, "decision": decision}
+
+
+def parse_restore_command(body: dict) -> dict:
+    """Validate a ``POST .../restore`` body (G19): ``checkpoint_id``,
+    ``at`` (the seq of the newest checkpoint or change event the client
+    had) and, when the client listed every file, ``files`` (how many)."""
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    cid = body.get("checkpoint_id")
+    if not isinstance(cid, str) or not cid or len(cid) > 200:
+        raise ValueError("restore.checkpoint_id is required")
+    at = body.get("at")
+    if not isinstance(at, int) or isinstance(at, bool) or at < 0:
+        raise ValueError("restore.at must be a non-negative integer")
+    out: dict = {"checkpoint_id": cid, "at": at}
+    files = body.get("files")
+    if files is not None:
+        if not isinstance(files, int) or isinstance(files, bool) \
+                or files < 0:
+            raise ValueError("restore.files must be a non-negative integer")
+        out["files"] = files
+    return out
 
 
 def parse_control_command(body: dict) -> dict:

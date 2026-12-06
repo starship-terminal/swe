@@ -1,0 +1,54 @@
+/* The changes panel's own rules (G19): what a utility class cannot say. Every rule sits under .swe-sv, colours come
+ * from tokens only, and motion runs only when the person has not asked for less of it. */
+.swe-sv .sv-sheet {
+  max-height: 85dvh;
+}
+
+.swe-sv .sv-sheet-backdrop {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .swe-sv .sv-sheet {
+    animation: sv-sheet-up 220ms ease-out both;
+  }
+
+  .swe-sv .sv-sheet-backdrop {
+    animation: sv-fade-in 220ms ease-out both;
+  }
+
+  .swe-sv .sv-panel-enter {
+    animation: sv-panel-in 200ms ease-out both;
+  }
+}
+
+@keyframes sv-sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes sv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.72;
+  }
+}
+
+@keyframes sv-panel-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}

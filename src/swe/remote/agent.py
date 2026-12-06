@@ -2175,7 +2175,10 @@ def serve(hub: str, credential: str,
 # Client routes a satellite keeper session takes through the hub, and
 # the op each is stored under.
 _KEPT_OPS = {"message": "send", "approval": "respond", "control": "control",
-             "queue": "queue", "command": "command"}
+             "queue": "queue", "command": "command",
+             # G19: never in HELD_OPS. A restore needs the machine awake
+             # and must not arrive a day late.
+             "restore": "restore"}
 _KEPT_ROUTES = {op: route for route, op in _KEPT_OPS.items()}
 # What the hub holds for a sleeping machine: a message, and the answer
 # to a request that will still be open when the machine wakes (the
@@ -2678,6 +2681,8 @@ class SatelliteKeepers:
             if act.get("text") is not None:
                 out["text"] = act["text"]
             return out
+        if action == "restore":
+            return protocol.parse_restore_command(body)
         return {name: body[name] for name in _COMMAND_FIELDS
                 if body.get(name) is not None}
 

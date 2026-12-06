@@ -1,0 +1,240 @@
+// The changes panel and Restore, drawn by the real session view over a real store (G19).
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Frame } from "../../core";
+import { all, button, click, frame, play, q, settle, setup, text } from "../../session/test-harness";
+
+type T = ReturnType<typeof setup>;
+
+const FILES = [
+  { path: "a.txt", kind: "modify", from: "A0", to: "A1", added: 2, removed: 1, diff: "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n-two\n+TWO\n+three" },
+  { path: "src/new.py", kind: "add", to: "N1", added: 1, removed: 0, diff: "--- /dev/null\n+++ b/src/new.py\n@@ -0,0 +1 @@\n+x = 1" },
+  { path: "old.md", kind: "delete", from: "O0", added: 0, removed: 0 },
+];
+
+const turn = (n: number, files: unknown[], cp: Record<string, unknown> = { checkpoint_id: `cp-${n}`, files: 3 }): Frame[] => {
+  const t = `t${n}`;
+  const base = n * 10;
+  return [
+    frame("turn.started", base, {}, { turn_id: t }),
+    frame("session.state", base + 1, { state: "running" }),
+    frame("checkpoint.created", base + 2, cp, { turn_id: t }),
+    frame("turn.ended", base + 3, { status: "completed" }, { turn_id: t }),
+    ...(files.length > 0 ? [frame("changes.updated", base + 4, { files, cause: "turn", checkpoint_id: cp["checkpoint_id"] }, { turn_id: t })] : []),
+    frame("session.state", base + 5, { state: "idle" }),
+  ];
+};
+
+async function scenario(over: { features?: string[]; files?: unknown[]; cp?: Record<string, unknown> } = {}): Promise<T> {
+  const t = setup();
+  t.transport.on("/v1/status", () => ({ status: 200, body: { ok: true, features: over.features ?? ["sync_v2", "checkpoint_restore"], boot_id: "boot-1" } }), "GET");
+  await play(t, "default");
+  await settle(() => void t.transport.last.send(...turn(9, over.files ?? FILES, over.cp)));
+  return t;
+}
+
+const footerOf = (t: T) => all(t.el, "[data-row=footer]").at(-1) as HTMLElement;
+const panel = (t: T) => q(t.el, "[data-changes]") as HTMLElement | null;
+const wait = (ms: number) => settle(() => new Promise((resolve) => setTimeout(resolve, ms)));
+const restoreButton = (t: T) => button(panel(t) as HTMLElement, "Restore 3 files") as HTMLButtonElement;
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the turn footer", () => {
+  it("counts what the keeper measured and opens the changes panel on it", async () => {
+    const t = await scenario();
+    const changes = q(footerOf(t), "[data-footer=changes]") as HTMLElement;
+    expect(text(changes)).toBe("3 files +3 −1");
+    await click(changes);
+    expect(panel(t)?.dataset["changes"]).toBe("panel");
+    expect(text(q(panel(t) as HTMLElement, "[data-summary]"))).toBe("3 files +3 −1");
+    const files = all(panel(t) as HTMLElement, "button[data-file]");
+    expect(files.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Changed: a.txt, 2 lines added, 1 removed",
+      "Deleted: old.md, 0 lines added, 0 removed",
+      "Added: src/new.py, 1 lines added, 0 removed",
+    ]);
+    await click(files[0]);
+    const lines = all(panel(t) as HTMLElement, "pre code span").map(text);
+    expect(lines).toContain("+TWO");
+    expect(lines).toContain("-two");
+    await click(files[1]);
+    expect(text(panel(t))).toContain("too long to show here");
+  });
+
+  it("offers no Restore when the hub does not list checkpoint_restore", async () => {
+    const t = await scenario({ features: ["sync_v2"] });
+    expect(q(footerOf(t), "[data-footer=restore]")).toBeNull();
+    expect(q(footerOf(t), "[data-footer=changes]")).not.toBeNull();
+  });
+
+  it("says why a turn has no checkpoint", async () => {
+    const t = await scenario({ cp: { checkpoint_id: "cp-9", skipped: true, note: "No checkpoint: this folder has more than 50,000 files." } });
+    expect(text(q(footerOf(t), "[data-footer=skipped]"))).toBe("No checkpoint: this folder has more than 50,000 files.");
+    expect(q(footerOf(t), "[data-footer=restore]")).toBeNull();
+  });
+
+  it("offers no Restore while a turn runs", async () => {
+    const t = await scenario();
+    expect(q(footerOf(t), "[data-footer=restore]")).not.toBeNull();
+    await settle(() => void t.transport.last.send(frame("turn.started", 100, {}, { turn_id: "t10" }), frame("session.state", 101, { state: "running" })));
+    expect(all(t.el, "[data-footer=restore]")).toEqual([]);
+    await click(q(t.el, "[data-footer=changes]"));
+    const open = button(panel(t) as HTMLElement, "Restore to before this turn") as HTMLButtonElement;
+    expect(open.disabled).toBe(true);
+    expect(text(panel(t))).toContain("Wait for the turn to end.");
+  });
+});
+
+describe("Restore", () => {
+  it("asks twice, names every file, settles before the second press, and posts once with at and files", async () => {
+    const t = await scenario();
+    t.transport.on("/restore", () => ({ status: 200, body: { ok: true, receipt: "accepted", command_id: "x" } }), "POST");
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(group.dataset["restore"]).toBe("settling");
+    expect(all(group, "li").map(text)).toEqual(["Put back a.txt", "Bring back old.md", "Remove src/new.py"]);
+    expect(text(group)).toContain("The conversation stays as it is");
+    expect(restoreButton(t).disabled).toBe(true);
+    expect(text(q(group, "[data-status]"))).toBe("One moment, then press again.");
+    await wait(150);
+    expect(restoreButton(t).disabled).toBe(true);
+    await wait(410);
+    expect(restoreButton(t).disabled).toBe(false);
+    // A click from a pointer that went down elsewhere is no press of it.
+    await settle(() => restoreButton(t).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(t.transport.posts("/restore")).toEqual([]);
+    // The same button pressed twice (a double click): one post.
+    const press = restoreButton(t);
+    await settle(() => {
+      press.click();
+      press.click();
+    });
+    const posts = t.transport.posts("/restore");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ checkpoint_id: "cp-9", at: 94, files: 3 });
+    expect(button(panel(t) as HTMLElement, "Restoring")?.disabled).toBe(true);
+    const commandId = posts[0]?.["command_id"] as string;
+    await settle(() =>
+      void t.transport.last.send(
+        frame("command.receipt", 100, { status: "accepted", op: "restore" }, { command_id: commandId }),
+        frame("checkpoint.restored", 101, { checkpoint_id: "cp-9", files: 3, undo_id: "cp-pre" }, { command_id: commandId }),
+        frame("command.result", 102, { op: "restore", ok: true, note: "Restored 3 files" }, { command_id: commandId }),
+      ),
+    );
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=done]"))).toBe("Restored 3 files.");
+  });
+
+  it("shows the keeper's refusal in its own words and changes nothing else", async () => {
+    const t = await scenario();
+    const why = "Nothing was restored: 1 file changed outside the agent's turns: notes.md.";
+    t.transport.on("/restore", () => ({ status: 409, body: { ok: false, error: { code: "restore_refused", message: why } } }), "POST");
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    await click(restoreButton(t));
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=failed]"))).toBe(why);
+  });
+
+  it("closes the confirm when the files change while it is open", async () => {
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await settle(() =>
+      void t.transport.last.send(frame("changes.updated", 98, { files: [FILES[0]], cause: "restore", checkpoint_id: "cp-9" })),
+    );
+    expect(q(panel(t) as HTMLElement, "[data-outcome=stale]")).not.toBeNull();
+    expect(button(panel(t) as HTMLElement, "Restore 3 files")).toBeUndefined();
+    expect(t.transport.posts("/restore")).toEqual([]);
+  });
+
+  it("is not offered across a file changed between turns", async () => {
+    const t = await scenario();
+    // A later turn whose change to a.txt does not start where this one left it.
+    await settle(() => void t.transport.last.send(...turn(11, [{ path: "a.txt", kind: "modify", from: "SOMEONE", to: "A2", added: 1, removed: 1 }])));
+    const footers = all(t.el, "[data-row=footer]");
+    await click(q(footers.at(-2) as HTMLElement, "[data-footer=restore]"));
+    await wait(560);
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(text(q(group, "[data-status]"))).toContain("changed between the agent's turns (a.txt)");
+    expect((all(group, "button").find((b) => text(b).startsWith("Restore ")) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("turns its button off when a turn starts while the confirm is open", async () => {
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    await settle(() => void t.transport.last.send(frame("turn.started", 100, {}, { turn_id: "t10" }), frame("session.state", 101, { state: "running" })));
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(text(q(group, "[data-status]"))).toBe("Wait for the turn to end.");
+    expect((all(group, "button").find((b) => text(b).startsWith("Restore ")) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("takes the store's gate: a session that became read-only cannot be restored", async () => {
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    const row = t.store.getState().session.row ?? {};
+    await settle(() => void t.transport.last.send(frame("session.row", 0, { row: { ...row, control: "read_only", control_reason: "Started in a terminal" } })));
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(text(q(group, "[data-status]"))).toBe("Started in a terminal");
+    expect((all(group, "button").find((b) => text(b).startsWith("Restore ")) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("refuses without touching the network while the connection is down", async () => {
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await settle(() => void t.transport.last.end({ kind: "closed" }));
+    await wait(560);
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect((all(group, "button").find((b) => text(b).startsWith("Restore ")) as HTMLButtonElement).disabled).toBe(true);
+    expect(t.transport.posts("/restore")).toEqual([]);
+  });
+});
+
+describe("the panel", () => {
+  it("draws paths and diff lines as text, cut to size", async () => {
+    const hostile = "<img src=x onerror=alert(1)>" + "/deep".repeat(100) + ".txt";
+    const t = await scenario({ files: [{ path: hostile, kind: "add", to: "H1", added: 1, removed: 0, diff: "+<b>bold</b>\n".repeat(400) }] });
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    expect(q(panel(t) as HTMLElement, "img")).toBeNull();
+    expect(q(panel(t) as HTMLElement, "b")).toBeNull();
+    const folder = all(panel(t) as HTMLElement, "p span").find((s) => s.getAttribute("title") !== null) as HTMLElement;
+    expect(text(folder).length).toBeLessThanOrEqual(300);
+    await click(q(panel(t) as HTMLElement, "button[data-file]"));
+    expect(all(panel(t) as HTMLElement, "pre code span").length).toBeLessThanOrEqual(300);
+  });
+
+  it("closes on Escape and gives focus back to what opened it", async () => {
+    const t = await scenario();
+    const opener = q(footerOf(t), "[data-footer=changes]") as HTMLButtonElement;
+    opener.focus();
+    await click(opener);
+    const aside = panel(t) as HTMLElement;
+    await settle(() => aside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await wait(5);
+    expect(panel(t)).toBeNull();
+    expect(document.activeElement).toBe(q(footerOf(t), "[data-footer=changes]"));
+  });
+
+  it("is a sheet, a dialog, on a narrow screen", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    expect(panel(t)?.dataset["changes"]).toBe("sheet");
+    expect(panel(t)?.getAttribute("role")).toBe("dialog");
+    expect(panel(t)?.getAttribute("aria-modal")).toBe("true");
+    // Tab goes round inside the sheet.
+    const inside = all(panel(t) as HTMLElement, "button:not([disabled]), select");
+    (inside.at(-1) as HTMLElement).focus();
+    await settle(() => inside.at(-1)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })));
+    expect(document.activeElement).toBe(inside[0]);
+  });
+
+  it("moves between files with the arrow keys", async () => {
+    const t = await scenario();
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    const files = all(panel(t) as HTMLElement, "button[data-file]") as HTMLButtonElement[];
+    files[0]?.focus();
+    await settle(() => files[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(files[1]);
+  });
+});

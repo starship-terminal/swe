@@ -50,6 +50,11 @@ FAKE_CLAUDE_NO_INIT
 FAKE_CLAUDE_LOG
     A file every line we receive is appended to, and the argv on the
     first line.
+FAKE_CLAUDE_EDITS
+    A JSON list with one entry per turn, each a list of file edits the
+    turn makes in its working folder before it replies (G19's end-to-end
+    run): ``{"write": path, "text": ...}``, ``{"delete": path}``,
+    ``{"chmod": path, "mode": 493}``. Paths are relative to the cwd.
 """
 
 import json
@@ -174,7 +179,29 @@ def result(error=False, subtype="success", terminal_reason="completed"):
          "modelUsage": {MODEL: {"contextWindow": 200000}}})
 
 
+def edit_files():
+    """This turn's entry of FAKE_CLAUDE_EDITS, if any."""
+    raw = os.environ.get("FAKE_CLAUDE_EDITS")
+    if not raw:
+        return
+    n = state.get("edits_done", 0)
+    state["edits_done"] = n + 1
+    turns = json.loads(raw)
+    for op in turns[n] if n < len(turns) else []:
+        if "write" in op:
+            path = op["write"]
+            if os.path.dirname(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(op["text"])
+        elif "delete" in op:
+            os.unlink(op["delete"])
+        elif "chmod" in op:
+            os.chmod(op["chmod"], op["mode"])
+
+
 def finish_turn():
+    edit_files()
     say(REPLY)
     result()
     set_state("idle")
