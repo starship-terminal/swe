@@ -126,7 +126,12 @@ const SessionFrame = (() => {
     if (view.broken) return { use: "old", note: NOTES[view.broken] };
     let r = row || null;
     if (!r) {
-      const got = await api(`/v1/sessions?key=${encodeURIComponent(key)}`);
+      // A hub that stalls here is a hub that did not answer (status 0):
+      // the view opens and retries by itself.
+      const abort = typeof AbortController === "function" ? new AbortController() : null;
+      const cut = setTimeout(() => { if (abort) abort.abort(); }, STATUS_MS);
+      const got = await api(`/v1/sessions?key=${encodeURIComponent(key)}`, abort ? { signal: abort.signal } : {});
+      clearTimeout(cut);
       if (got.status === 401) return { use: "gate" };
       const found = got.status === 200 && got.data
         ? (got.data.sessions || []).find((x) => x.key === key) || null : null;
@@ -163,28 +168,33 @@ const SessionFrame = (() => {
     return { text: "", files: [] };
   }
 
+  /* Whether the draft was stored: storage can be off or full. */
   function writeViewDraft(key, text, files) {
     try {
       localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify({ t: text, f: files, a: Date.now() }));
-    } catch { /* storage off or full: the old chat's text stays in its own box */ }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /* Old chat -> view. The old chat keeps no draft of its own, so whatever
    * is in its box goes into the view's: an empty draft takes it, the same
    * text changes nothing, text the old chat was given from the view and
    * then edited replaces that same text, and anything else (two different
-   * drafts) keeps both, the view's first. Files do not travel. */
+   * drafts) keeps both, the view's first. Files do not travel. Returns
+   * false when the text could not be stored: the old chat then stays open
+   * with its text (the link is cancelled), since the view would replace it. */
   function carryToView(key, text) {
-    if (!key || !String(text || "").trim()) return;
+    if (!key || !String(text || "").trim()) return true;
     const cur = readViewDraft(key);
     const given = view.carried.get(key);
     view.carried.delete(key);
-    if (cur.text === text) return;
+    if (cur.text === text) return true;
     if (cur.text === "" || (given !== undefined && cur.text === given)) {
-      writeViewDraft(key, text, cur.files);
-    } else {
-      writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
+      return writeViewDraft(key, text, cur.files);
     }
+    return writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
   }
 
   /* View -> old chat: the text waits for the chat to open (carryIn).
@@ -322,6 +332,8 @@ const SessionFrame = (() => {
     if (!text) return;
     const bar = document.getElementById("chat-bar");
     if (!bar) return;
+    const old = document.getElementById("chat-view-note");
+    if (old && old.remove) old.remove();
     const el = document.createElement("div");
     el.className = "card chat-view-note";
     el.id = "chat-view-note";

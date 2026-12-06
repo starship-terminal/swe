@@ -2034,7 +2034,15 @@ const SessionChat = (() => {
     // The link to the new session view (pages/session-frame.js, only while
     // remote.session_view is on): what is typed here goes with it.
     const toView = $("chat-switch");
-    if (toView) toView.onclick = () => sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "");
+    if (toView) {
+      toView.onclick = (e) => {
+        // The text could not be stored for the view (storage off or full):
+        // stay here, with it.
+        if (sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "")) return;
+        e.preventDefault();
+        sessionFrame().note("Your text could not be saved for the new view, so this chat stays open. Copy it first, or free some browser storage.");
+      };
+    }
     setConn(chat.connState || "connecting");
     const chip = $("chat-tmux");
     if (chip) Fmt.copyTick(chip, () => `tmux attach -t ${Fmt.shellWord((chat.row || {}).tmux || "")}`);

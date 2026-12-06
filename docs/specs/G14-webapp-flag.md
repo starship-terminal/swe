@@ -124,7 +124,7 @@ is removed, so leaving a chat leaves no connection behind.
 | 5 | a deep link, so no list row: `GET /v1/sessions?key=` says 401 | the pair card (`renderGate`) |
 | 6 | the hub does not list the session (404) | the old chat, which says so in its own words |
 | 7 | the row is a mirrored copy (`mirrored`) | the old chat, no note: it words that calmly and the view has no wording for it |
-| 8 | anything else, including a row read the hub did not answer | the new view |
+| 8 | anything else, including a row read the hub did not answer or took over 3 seconds (`STATUS_MS`, as for the status read) | the new view, which retries by itself |
 
 Row 8 includes the sessions the view cannot drive: a session whose row says
 `control: read_only` gets the view's own read-only bar with the reason in
@@ -176,6 +176,7 @@ uses the link, and never moves or overwrites it:
 |---|---|---|
 | the view | the old chat | the view's draft text is put into the old chat's empty box (the view is asked to save first). The view's draft stays where it is, so leaving the old chat without sending loses nothing |
 | the old chat | the view | the box's text is written to the view's draft. An empty draft takes it; the same text changes nothing; text that came from the view and was then edited replaces that same text instead of repeating it; two different texts are both kept, the view's first, with a blank line between |
+| the old chat | the view, storage off or full | the text cannot be stored for the view, so the link is cancelled: the old chat stays open with its text and a note says why |
 | any | any | attached files do not travel: the view's stay in its draft; a file attached in the old chat stays where the hub staged it (seven days) and is not in the view |
 
 Going by the browser's back button, or by typing an address, carries

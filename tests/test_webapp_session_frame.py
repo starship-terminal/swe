@@ -239,6 +239,21 @@ class TestTheChoice(NodeCase):
         out = self.choose("SessionFrame._test.view.broken = 'unbuilt';", row='{ key: "claude:a" }')
         self.assertIn("not built", out["verdict"]["note"])
 
+    def test_a_row_read_that_stalls_is_cut_and_the_view_opens_to_retry(self):
+        out = self.run_js("""
+            let signal = null;
+            globalThis.api = (path, opts) => { signal = opts.signal;
+              return new Promise((resolve) => { signal.addEventListener('abort', () => resolve({ status: 0, data: null })); }); };
+            const pending = SessionFrame.choose('claude:a', null);
+            // The status read answers first, so the row read is the one waiting.
+            await new Promise((r) => setImmediate(r));
+            await new Promise((r) => setImmediate(r));
+            const armed = liveTimers();
+            fireTimers(SessionFrame._test.STATUS_MS);
+            const verdict = await pending;
+            return { armed, verdict, aborted: signal.aborted };""")
+        self.assertEqual(out, {"armed": [3000], "verdict": {"use": "new", "row": None}, "aborted": True})
+
     def test_the_address_parts(self):
         out = self.run_js("""
             const t = SessionFrame._test;
@@ -344,6 +359,15 @@ class TestDrafts(NodeCase):
             SessionFrame.carryToView(K, 'draft one, edited in the old chat');
             return draft();""")
         self.assertEqual(out["text"], "draft one, typed on in another tab\n\ndraft one, edited in the old chat")
+
+    def test_text_that_cannot_be_stored_cancels_the_switch_and_says_so(self):
+        out = self.go("""
+            const ok = SessionFrame.carryToView(K, 'fine');
+            localStorage.setItem = () => { throw new Error('quota'); };
+            const failed = SessionFrame.carryToView(K + '2', 'lost?');
+            const blank = SessionFrame.carryToView(K + '2', '  ');
+            return { ok, failed, blank };""")
+        self.assertEqual(out, {"ok": True, "failed": False, "blank": True})
 
     def test_an_old_or_unreadable_view_draft_is_none_as_the_view_itself_reads_it(self):
         out = self.go("""
@@ -646,6 +670,8 @@ class TestOldChatLink(unittest.TestCase):
         self.assertIn("sessionFrame().offerHtml(chat.key, chat.row)", text)
         self.assertIn('$("chat-switch")', text)
         self.assertIn('sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "")', text)
+        # A failed store cancels the link and says so.
+        self.assertIn("e.preventDefault();", text.split("const toView", 1)[1][:900])
         # The old chat works without the new script.
         self.assertIn('const sessionFrame = () => globalThis.SessionFrame || null;', text)
 
