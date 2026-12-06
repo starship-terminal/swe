@@ -10,8 +10,9 @@ import { createSessionStore, describeSends, MAYBE_SENT, type Frame, type OutboxE
 import { MemoryStorage } from "../../core/outbox-storage";
 import type { OutboxView } from "../../core/outbox";
 import type { Environment, Timers } from "../../core/supervisor";
-import type { JsonRequest, StreamHandlers, Transport } from "../../core/transport";
+import type { JsonRequest, JsonResponse, StreamHandlers, Transport } from "../../core/transport";
 import { composerScene, seedDraft } from "../../composer/scenes";
+import { settingsScene } from "../../composer/settings/scenes";
 import { SessionView } from "../SessionView";
 
 const KEY = "claude:session-1";
@@ -30,17 +31,19 @@ const fixture = (name: string): Recording => {
 
 class Script implements Transport {
   handlers: StreamHandlers | null = null;
-  /** Answers by path: the scene sets the ones it needs. `/v1/status` lists what the hub can do, as a real hub does. */
-  answers = new Map<string, (request: JsonRequest) => { status: number; body: unknown }>([
-    ["/v1/status", () => ({ status: 200, body: { ok: true, features: ["sync_v2", "checkpoint_restore"], boot_id: "screens" } })],
-  ]);
   open(_path: string, handlers: StreamHandlers) {
     this.handlers = handlers;
     return { close() {} };
   }
-  async json(path: string, request: JsonRequest = {}) {
-    for (const [end, answer] of this.answers) if (path.split("?")[0]?.endsWith(end)) return answer(request);
-    return { status: 404, body: undefined };
+  // Answers a scene gave for a route (a path that holds `match`); every other request is a 404. The newest answer wins.
+  private routes: { match: string; method: "GET" | "POST"; handler: (path: string, request?: unknown) => Promise<JsonResponse> | JsonResponse }[] = [];
+  on(match: string, handler: (path: string, request?: unknown) => Promise<JsonResponse> | JsonResponse, method: "GET" | "POST" = "GET"): void {
+    this.routes.unshift({ match, method, handler });
+  }
+  async json(path?: string, request?: JsonRequest): Promise<JsonResponse> {
+    const method = request?.method ?? "GET";
+    const route = this.routes.find((entry) => (path ?? "").includes(entry.match) && entry.method === method);
+    return route === undefined ? { status: 404, body: undefined } : route.handler(path ?? "", request);
   }
   frames(...frames: Frame[]): void {
     this.handlers?.onOpen();
@@ -94,6 +97,11 @@ const theme = params.get("theme");
 if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
 
 const transport = new Script();
+// `/v1/status` lists what the hub can do, as a real hub does; a scene that needs another list answers it again.
+transport.on("/v1/status", () => ({
+  status: 200,
+  body: { ok: true, v: 1, protocols: [1, 2], features: ["sync_v2", "snapshot", "command_id", "command_lookup", "checkpoint_restore"], boot_id: "screens" },
+}));
 const env = new Env();
 const store = createSessionStore({
   sessionKey: KEY,
@@ -173,6 +181,8 @@ async function run(): Promise<void> {
   await sleep(30);
   // G13: the composer's own scenes (src/composer/scenes.ts) script the whole state themselves.
   if (await composerScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
+  // G35: the settings chip and sheet's scenes.
+  if (await settingsScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
   switch (scene) {
     case "loading":
       break;
@@ -213,18 +223,22 @@ async function run(): Promise<void> {
     case "restore-kept":
     case "restore-done":
       transport.frames(...all, ...changedTurn([...CHANGED, APPEARED]));
-      transport.answers.set("/restore", (request) => {
-        const commandId = (request.body as { command_id: string }).command_id;
+      transport.on("/restore", (_path, request) => {
+        const commandId = ((request as JsonRequest).body as { command_id: string }).command_id;
         setTimeout(() => transport.frames(...restored(commandId, "Restored 3 files. Kept .env: it existed before these turns.")), 50);
         return { status: 200, body: { ok: true, receipt: "accepted", command_id: commandId } };
-      });
+      }, "POST");
       break;
     case "restore-refused":
       transport.frames(...all, ...changedTurn(CHANGED));
-      transport.answers.set("/restore", () => ({
-        status: 409,
-        body: { ok: false, error: { code: "restore_refused", message: "Nothing was restored: 1 file changed outside the agent's turns: src/app.py." } },
-      }));
+      transport.on(
+        "/restore",
+        () => ({
+          status: 409,
+          body: { ok: false, error: { code: "restore_refused", message: "Nothing was restored: 1 file changed outside the agent's turns: src/app.py." } },
+        }),
+        "POST",
+      );
       break;
     case "restore-nothing":
       transport.frames(...all, ...changedTurn([APPEARED]));
