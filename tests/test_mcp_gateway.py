@@ -837,6 +837,9 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.assertEqual(sync_command(["a,b"]), "swe mcp sync swe --all --force")
         self.assertEqual(sync_command(["a"], gateway_only=True),
                          "swe mcp sync swe --all --only=a --gateway-only")
+        # A name --only cannot hold: only the full sync hands it back.
+        self.assertEqual(sync_command(["a,b"], gateway_only=True), "swe mcp sync swe --all --force")
+        self.assertEqual(sync_command([], gateway_only=True), "swe mcp sync swe --all --force")
         self.assertEqual(sync_command([]), "swe mcp sync swe --all --force")
 
     def test_add_takes_one_catalogue_id_and_nothing_of_the_custom_form(self):

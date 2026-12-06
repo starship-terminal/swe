@@ -95,12 +95,16 @@ def sync_command(names: list[str] | None = None, gateway_only: bool = False) -> 
 
     ``--only`` takes comma-separated fnmatch patterns, so each name is
     escaped to match only itself. A comma cannot be escaped there: with a
-    name that holds one, or an empty one, the sync is not narrowed.
+    name that holds one, or an empty one, the sync is not narrowed, and it
+    is the full one even for ``gateway_only``: a gateway-only run hands a
+    server back to a harness that keeps the ``warp-gate`` entry only when
+    narrowed to it, so the unnarrowed one would leave an unshared server
+    out of reach.
     """
     if names and all(n and "," not in n for n in names):
         only = f" --only={','.join(_only_pattern(n) for n in names)}"
     else:
-        only = ""
+        only, gateway_only = "", False
     return f"swe mcp sync swe --all{only} {'--gateway-only' if gateway_only else '--force'}"
 
 
