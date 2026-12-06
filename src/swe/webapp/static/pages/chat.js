@@ -1988,6 +1988,9 @@ const SessionChat = (() => {
     paintTray();
   }
 
+  /* pages/session-frame.js, when loaded: the old chat works without it. */
+  const sessionFrame = () => globalThis.SessionFrame || null;
+
   /* The bar's second line: harness, folder, then the model of the newest
    * reply as on the phone (nothing while the hub doesn't know it), and
    * the machine of a satellite's session. */
@@ -2026,7 +2029,20 @@ const SessionChat = (() => {
       ${chat.row && typeof openSessionMenu === "function" ? `<button type="button" class="icon-button" id="chat-more"
         aria-label="More actions" aria-haspopup="menu" title="Pin, rename or fork">${MORE_ICON}</button>` : ""}
       ${chat.details ? `<button type="button" class="icon-button" id="chat-details" aria-label="Details" title="Details">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></button>` : ""}`;
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg></button>` : ""}
+      ${sessionFrame() ? sessionFrame().offerHtml(chat.key, chat.row) : ""}`;
+    // The link to the new session view (pages/session-frame.js, only while
+    // remote.session_view is on): what is typed here goes with it.
+    const toView = $("chat-switch");
+    if (toView) {
+      toView.onclick = (e) => {
+        // The text could not be stored for the view (storage off or full):
+        // stay here, with it.
+        if (sessionFrame().carryToView(chat.key, ($("chat-text") || {}).value || "")) return;
+        e.preventDefault();
+        sessionFrame().note("Your text could not be saved for the new view, so this chat stays open. Copy it first, or free some browser storage.");
+      };
+    }
     setConn(chat.connState || "connecting");
     const chip = $("chat-tmux");
     if (chip) Fmt.copyTick(chip, () => `tmux attach -t ${Fmt.shellWord((chat.row || {}).tmux || "")}`);
@@ -3913,6 +3929,9 @@ const SessionChat = (() => {
   async function sendText(text, mode, sent = []) {
     const clientId = newClientId();
     const gen = chat.gen, key = chat.key;
+    // Text copied from the new view's draft that this message carries
+    // (pages/session-frame.js): spent once the hub accepts the send.
+    const carriedText = sessionFrame() ? sessionFrame().claim(key) : null;
     const names = sent.map((it) => it.name);
     const body = messageBody(text, mode, clientId, sent);
     // Sent files leave the composer; failed ones were never part of it.
@@ -3927,6 +3946,8 @@ const SessionChat = (() => {
       updateWorking();
     }
     const { status, data } = await post(sessionPath(key, "message"), body);
+    // The view's draft is spent even if this chat was left meanwhile.
+    if (status === 202 && carriedText !== null && sessionFrame()) sessionFrame().sent(key, carriedText);
     // Another chat may be open by now; its tray and dots aren't ours.
     if (gen !== chat.gen) return;
     // A fast command.result may already have settled the send (its row
@@ -5036,7 +5057,7 @@ const SessionChat = (() => {
       echoes, sendsToTray, mergeQueue, queueNote, trayHtml, posted, takeQueued, echoLeavesTray, sendText,
       sendNow, removeQueued, removeAllQueued, beginEdit, cancelEdit, saveEdit, loadQueue, commandResult, appendMessage,
       backfill, showLive, cancelDetach, loadRail, attach, paintTray, paintBanner, settleMirroredLog, isMirrored, MIRRORED_NOTE, MIRRORED_EMPTY,
-      replyStreams, receiveDelta, paintStreams, clearStreams, revealNext, enqueue, STREAM_MS, mdStream, renderMd },
+      paintBar, replyStreams, receiveDelta, paintStreams, clearStreams, revealNext, enqueue, STREAM_MS, mdStream, renderMd },
   };
 })();
 
