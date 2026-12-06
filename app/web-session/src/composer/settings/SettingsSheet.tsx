@@ -13,6 +13,8 @@ import { Notes } from "./Notes";
 import { pickOption } from "./pick";
 import { turnNote } from "./words";
 
+/** How far down a swipe on the header must go to close the sheet. */
+export const SWIPE_PX = 60;
 const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), [tabindex="0"]';
 
 function Section({ title, note, children }: { title: string; note?: string | null; children: ReactNode }) {
@@ -22,12 +24,14 @@ function Section({ title, note, children }: { title: string; note?: string | nul
       <h3 className="px-1 pb-1.5 text-xs font-medium text-secondary" id={id}>
         {title}
       </h3>
+      {children}
       {note !== null && note !== undefined ? (
-        <p className="px-1 pb-1.5 text-xs text-secondary" data-turn-note>
-          {note}
+        // What happens if this is changed now, in the line style of a row's pending note.
+        <p className="flex items-start gap-1.5 px-1 pt-2 text-xs text-secondary" data-turn-note>
+          <Icon className="mt-0.5 size-3.5 shrink-0" name="clock" />
+          <span className="min-w-0 break-words">{note}</span>
         </p>
       ) : null}
-      {children}
     </section>
   );
 }
@@ -180,9 +184,18 @@ export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) 
   const [ready, setReady] = useState(settleMs <= 0);
   // A press on the scrim closes the sheet only if its pointer went down on the scrim, after the sheet could be used.
   const armed = useRef(false);
+  // Where a press on the header began, for a swipe down.
+  const swipe = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     dialog.current?.focus();
+    // The sheet is modal: a focus that lands behind it (a message being saved gives the box its focus back) is brought back in.
+    const keep = (event: FocusEvent): void => {
+      const root = dialog.current;
+      if (root !== null && event.target instanceof Node && !root.contains(event.target)) root.focus();
+    };
+    document.addEventListener("focusin", keep);
+    return () => document.removeEventListener("focusin", keep);
   }, []);
 
   useEffect(() => {
@@ -224,7 +237,7 @@ export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) 
     }
   };
 
-  const round = "grid size-10 shrink-0 place-items-center rounded-full border border-glass-border focus-visible:outline-2 focus-visible:outline-interactive motion-safe:transition-colors";
+  const round = "grid size-10 shrink-0 place-items-center rounded-full border border-transparent bg-primary text-card focus-visible:outline-2 focus-visible:outline-interactive motion-safe:transition-colors";
 
   return createPortal(
     <div className="sv-sheet-root absolute inset-0 z-30 flex flex-col justify-end" data-settings-sheet>
@@ -249,16 +262,32 @@ export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) 
           role="dialog"
           tabIndex={-1}
         >
-          <header className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-1">
-            <button aria-label="Close settings" className={cx(round, "bg-subtle hover:bg-hover")} onClick={close} title="Close" type="button">
-              <Icon className="size-4.5" name="x" />
-            </button>
-            <h2 className="min-w-0 truncate text-base font-semibold" id={titleId}>
-              Session settings
-            </h2>
-            <button aria-label="Done" className={cx(round, "border-transparent bg-primary text-card")} onClick={close} title="Done" type="button">
-              <Icon className="size-4.5" name="check" />
-            </button>
+          {/* A swipe down on the header closes the sheet (a phone's way); it is a press of its own, like every other. */}
+          <header
+            className="sv-swipe flex shrink-0 flex-col items-center gap-1 px-3 pt-2 pb-1"
+            data-swipe
+            onPointerCancel={() => void (swipe.current = null)}
+            onPointerDown={(event) => {
+              swipe.current = ready && !closing.current ? { x: event.clientX, y: event.clientY } : null;
+            }}
+            onPointerUp={(event) => {
+              const from = swipe.current;
+              swipe.current = null;
+              if (from === null || closing.current) return;
+              const down = event.clientY - from.y;
+              if (down >= SWIPE_PX && down > 2 * Math.abs(event.clientX - from.x)) close();
+            }}
+          >
+            <span aria-hidden="true" className="h-1 w-9 rounded-full bg-border-strong sm:hidden" />
+            <div className="flex w-full items-center justify-between gap-2">
+              <span aria-hidden="true" className="size-10 shrink-0" />
+              <h2 className="min-w-0 truncate text-base font-semibold" id={titleId}>
+                Session settings
+              </h2>
+              <button aria-label="Done" className={round} onClick={close} title="Done" type="button">
+                <Icon className="size-4.5" name="check" />
+              </button>
+            </div>
           </header>
           <Guard message="The settings could not be shown. Close this and open it again. Nothing was changed." part="settings" resetKey={optionsView}>
             <Body closing={closing} presses={presses} ready={ready} store={store} />

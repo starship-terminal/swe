@@ -1,5 +1,9 @@
 // G35: the settings chip and sheet over a real store and the real composer. One test per row of G34's table
 // ("What the picker UI needs") and per safety case; each guard was removed in turn and a test fails without it.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 
@@ -7,7 +11,7 @@ import type { JsonRequest } from "../../core/transport";
 import { all, btn, click, feed, frame, idle, mount, posts, q, settle, snapshotWith, text, type Mounted } from "../harness";
 import { CHOICES_READ, ROWS_SHOWN } from "./choices";
 import { pickOption } from "./pick";
-import { readChoices } from "./choices";
+import { readChoices, shortName } from "./choices";
 import { hostileModels, manyModels } from "./scenes";
 
 const CHOICES = [
@@ -89,6 +93,23 @@ describe("the chip", () => {
     expect(chip(m)?.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("has a short name for a phone while no reply runs, and none while one does; its accessible name is the whole name", async () => {
+    const m = await session();
+    expect(text(q(m.el, "[data-chip-short]"))).toBe("Claude Sonnet");
+    expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: Claude Sonnet 5.5");
+    await feed(m, frame("turn.started", 530, {}, { turn_id: "tz" }));
+    expect(q(m.el, "[data-chip-short]")).toBeNull();
+    expect(text(q(m.el, "[data-chip-name]"))).toBe("Claude Sonnet 5.5");
+    expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: Claude Sonnet 5.5");
+  });
+
+  it("cuts the short name to two words and an ellipsis", () => {
+    expect(shortName("Claude Sonnet 5.5")).toBe("Claude Sonnet");
+    expect(shortName("  one  ")).toBe("one");
+    expect(shortName("Default (recommended) model").endsWith("…")).toBe(true);
+    expect(shortName("Default (recommended) model").length).toBeLessThanOrEqual(15);
+  });
+
   it("is not drawn when the only option is the permission mode, which a page never changes", async () => {
     const m = await session({ mode: "default" });
     expect(chip(m)).toBeNull();
@@ -165,13 +186,35 @@ describe("the sheet", () => {
     expect(document.activeElement).toBe(chip(m));
   });
 
-  it("has a close control and a done control at the top, and both close it without sending anything", async () => {
+  it("has one control at the top, Done, which only closes (a pick already sends, so there is nothing to confirm)", async () => {
     const m = await session();
     await open(m);
-    await click(btn(m, "Close settings"));
-    expect(sheet(m)).toBeNull();
-    await open(m);
+    expect(btn(m, "Close settings")).toBeUndefined();
+    expect(all(m.el, '[role="dialog"] header button').map((b) => b.getAttribute("aria-label"))).toEqual(["Done"]);
     await click(btn(m, "Done"));
+    expect(sheet(m)).toBeNull();
+    expect(posts(m, "command")).toHaveLength(0);
+  });
+
+  it("closes on a swipe down on the header, once the sheet can be used, and sends nothing", async () => {
+    const m = await session();
+    const header = () => q(m.el, "[data-swipe]") as Element;
+    const swipe = (dx: number, dy: number) =>
+      settle(() => {
+        header().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: 100, clientY: 100 }));
+        header().dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: 100 + dx, clientY: 100 + dy }));
+      });
+    await click(chip(m));
+    await swipe(0, 120); // before the sheet could be used
+    expect(sheet(m)).not.toBeNull();
+    await act(async () => void (await wait(70)));
+    await swipe(0, 20); // too short
+    expect(sheet(m)).not.toBeNull();
+    await swipe(150, 80); // more across than down
+    expect(sheet(m)).not.toBeNull();
+    await swipe(0, -120); // up
+    expect(sheet(m)).not.toBeNull();
+    await swipe(10, 120);
     expect(sheet(m)).toBeNull();
     expect(posts(m, "command")).toHaveLength(0);
   });
@@ -492,7 +535,7 @@ describe("one pick sends once", () => {
     const m = await session(undefined, () => new Promise(() => {}));
     await open(m);
     await press(row(m, "opus") as Element);
-    await click(btn(m, "Close settings"));
+    await click(btn(m, "Done"));
     expect(options(m)).toHaveLength(1);
     expect(m.store.getState().sessionOptions.model?.pending).toMatchObject({ value: "opus" });
     // The chip still says a change is out.
@@ -511,6 +554,16 @@ describe("while a reply is being written", () => {
     expect(note("Model")).toBe("The current reply finishes first.");
     expect(note("Effort")).toBe("Applies to the next turn.");
     expect(note("Plan mode")).toBe("Sent now; its effect on the current reply is not known.");
+  });
+
+  it("draws the wording as a note with a clock, under the rows it is about", async () => {
+    const m = await session();
+    await feed(m, turn(530));
+    await open(m);
+    const section = q(m.el, '[data-section="Model"]') as Element;
+    const note = q(section, "[data-turn-note]") as Element;
+    expect(q(note, "svg")).not.toBeNull();
+    expect(q(section, '[data-choices="model"]')?.compareDocumentPosition(note)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   it("says nothing of the sort when no reply is being written", async () => {
@@ -578,7 +631,7 @@ describe("a list from an agent", () => {
     const broken = { ...good, plan_mode: { ...good.plan_mode, get message(): never { throw new Error("hostile"); } } } as never;
     await settle(() => m.store.setState({ sessionOptions: broken }));
     expect(q(m.el, '[data-composer-failed="settings"]')).not.toBeNull();
-    expect(btn(m, "Close settings")).toBeDefined();
+    expect(btn(m, "Done")).toBeDefined();
     expect(chip(m)).not.toBeNull();
     await settle(() => m.store.setState({ sessionOptions: good }));
     expect(row(m, "opus")).not.toBeNull();
@@ -727,3 +780,73 @@ describe("what an agent's list is read as", () => {
 async function click_(m: Mounted): Promise<void> {
   await click(chip(m));
 }
+
+describe("the phone's bottom edge", () => {
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "settings.css"), "utf8");
+
+  it("lifts the whole sheet, search field included, above the home indicator and the keyboard, as the bar rides them", () => {
+    const rule = css.slice(css.indexOf(".swe-sv .sv-sheet {"), css.indexOf("}", css.indexOf(".swe-sv .sv-sheet {")));
+    expect(rule).toContain("padding-bottom: max(var(--safe-bottom, 0px), var(--keyboard-inset, 0px))");
+  });
+
+  it("draws the search field inside the sheet, under the scrolling list", async () => {
+    const m = await session();
+    await open(m);
+    const field = q(m.el, 'input[aria-label="Find a model"]') as Element;
+    const body = q(m.el, "[data-settings-body]") as Element;
+    expect(body.contains(field)).toBe(false);
+    expect(q(m.el, '[role="dialog"]')?.contains(field)).toBe(true);
+    expect(body.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
+
+describe("review findings", () => {
+  it("a focus that lands behind the open sheet is brought back into it", async () => {
+    const m = await session();
+    document.body.append(m.el);
+    await open(m);
+    const box = q(m.el, 'textarea[aria-label="Message"]') as HTMLTextAreaElement;
+    await settle(() => box.focus());
+    const dialog = q(m.el, '[role="dialog"]') as HTMLElement;
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    // After it closes the box can take the focus again.
+    await click(btn(m, "Done"));
+    await settle(() => box.focus());
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("Home, End and the arrows skip the value that is not in the list and keep the Tab stop on the row focused", async () => {
+    const m = await session({ model: { value: "mystery", choices: CHOICES } });
+    document.body.append(m.el);
+    await open(m);
+    const keyOn = (target: Element, key: string) => act(() => void target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+    const first = row(m, "default") as HTMLElement;
+    first.focus();
+    keyOn(first, "End");
+    expect((document.activeElement as HTMLElement).dataset["choice"]).toBe("haiku");
+    keyOn(document.activeElement as Element, "Home");
+    expect((document.activeElement as HTMLElement).dataset["choice"]).toBe("default");
+    keyOn(document.activeElement as Element, "ArrowDown");
+    expect((document.activeElement as HTMLElement).dataset["choice"]).toBe("opus");
+    expect(all(m.el, 'button[role="option"][tabindex="0"]').map((r) => (r as HTMLElement).dataset["choice"])).toEqual(["opus"]);
+  });
+
+  it("says a change and its failure once each when their row is filtered out", async () => {
+    const m = await session(undefined, (_path, request) => (request?.body as { value?: string })?.value === "opus" ? { status: 409, body: { error: { message: "no such model" } } } : new Promise(() => {}));
+    await open(m);
+    await press(row(m, "opus") as Element);
+    // A second pick fails and is then asked again behind it: opus has both an error and a pending note.
+    const field = q(m.el, 'input[aria-label="Find a model"]') as HTMLInputElement;
+    await press(row(m, "opus") as Element);
+    await settle(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "haiku");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const view = m.store.getState().sessionOptions.model;
+    expect(view?.error?.value).toBe("opus");
+    // Make the same value pending and failed at once, as a retry behind a failure is.
+    await settle(() => m.store.setState({ sessionOptions: { ...m.store.getState().sessionOptions, model: { ...view, pending: { value: "opus", commandId: null, waiting: null } } } as never }));
+    expect(all(m.el, "[data-change-error]")).toHaveLength(1);
+    expect(all(m.el, "[data-pending]")).toHaveLength(1);
+  });
+});

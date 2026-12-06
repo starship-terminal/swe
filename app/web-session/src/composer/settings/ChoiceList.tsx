@@ -68,7 +68,7 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>): void => {
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     if (!keys.includes(event.key)) return;
-    const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button[role="option"]'));
     if (options.length === 0) return;
     event.preventDefault();
     const at = options.indexOf(document.activeElement as HTMLElement);
@@ -144,9 +144,12 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
           {list.unread > 0 ? `The agent listed ${list.total.toLocaleString("en-US")}; only the first ${CHOICES_READ.toLocaleString("en-US")} can be searched.` : ""}
         </p>
       ) : null}
-      {/* A change whose value is not in a row (the list moved on, or the row is past the cap) is still said. */}
-      {view.pending !== null && !rows.some((row) => row.id === view.pending?.value) ? <NotesFor noun={noun} value={view.pending.value} view={view} /> : null}
-      {view.error !== null && !rows.some((row) => row.id === view.error?.value) ? <NotesFor noun={noun} value={view.error.value} view={view} /> : null}
+      {/* A change whose value is not in a row (the list moved on, or the row is past the cap) is still said, once per value. */}
+      {[...new Set([view.pending?.value, view.error?.value])]
+        .filter((value): value is string => value !== undefined && !rows.some((row) => row.id === value))
+        .map((value) => (
+          <NotesFor key={value} noun={noun} value={value} view={view} />
+        ))}
     </div>
   );
 }

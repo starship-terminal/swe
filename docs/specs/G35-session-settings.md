@@ -11,7 +11,7 @@ changes nothing in `src/core/**` or `src/swe/remote/`.
 |---|---|
 | `SettingsChip.tsx` | the chip in the bar's slot, and the state that opens and closes the sheet |
 | `SettingsSheet.tsx` | the dialog (header, sections, search field), its keys, its settle rule |
-| `ChoiceList.tsx` | an agent's list of values as a listbox of rows, with each row's pending state and error |
+| `ChoiceList.tsx` | an agent's list of values as a listbox of rows (arrow keys move over the buttons only), with each row's pending state and error, once per value |
 | `Notes.tsx` | what sits under a row: where its change is, or why it did not take |
 | `choices.ts` | reading an agent's list as untrusted text: the caps, the search, the chip's name |
 | `pick.ts` | `pickOption`, the one place the sheet changes an option |
@@ -33,8 +33,10 @@ Edits outside that folder, each the smallest that does the job:
 ## What the chip does
 
 Drawn between the box and the buttons. Its name is the model in force as the agent lists it (`label ?? id`, cut at 24
-characters with an ellipsis), else the value as the agent spelled it, with a chevron. Below 40 rem it is an icon alone, so the
-bar's controls (attach, box, Stop, Queue or Send) never move or wrap; the full name is its accessible name and tooltip
+characters with an ellipsis), else the value as the agent spelled it, with a chevron. Below 40 rem the icon is joined by a
+short name (the label's first two words, cut at 14 characters with an ellipsis: "Claude Sonnet"), but only while no reply
+runs: with a reply running (`turnOpen`) Stop and Queue need the room and the chip is the icon alone, so the bar's controls
+(attach, box, Stop, Queue or Send) never move or wrap. The accessible name and tooltip are the full name either way
 ("Session settings: Claude Sonnet 5.5"). A session with plan mode and no model gets the icon and no name.
 
 *Absent* (nothing drawn, not a disabled chip) when the hub has not said what the session offers, or when none of model,
@@ -60,13 +62,17 @@ press that closes it. Both are in the glass of G13 (`sv-glass`: solid without `b
 transparency), with the radius `--glass-radius`; it arrives with a 220 ms rise that runs only under
 `prefers-reduced-motion: no-preference`.
 
-**Shape**, from Kai's reference ("Thread settings" of t3code, `2-t3code-thread-settings-model-picker.webp`). A round close
-control at the top left, the title "Session settings", a round filled done control at the top right. The list is a card with
+**Shape**, from Kai's reference ("Thread settings" of t3code, `2-t3code-thread-settings-model-picker.webp`). The title
+"Session settings" and one round filled control at the top right, **Done** (a check). t3code draws a close control as well;
+here it would do what Done does, because a pick already sends at once and nothing waits to be confirmed, so it is left out
+(the check only closes). The sheet also closes with Escape, with a press on the scrim, and, on a phone, with a swipe down on
+the header (60 px or more, mostly vertical, started after the sheet could be used; a small grip on the header says so).
+None of these sends or cancels anything. The list is a card with
 rows, grouped under the session's agent (`row.harness`, as it arrived, shown with the first letter capitalised by style
 only), a name and a line under each row, a check at the right of the value in force, a Default badge, and a search pill at
-the bottom. Both top controls only close the sheet: closing sends nothing and cancels nothing (a change in flight goes on,
-and the chip keeps its mark). t3code's drag handle is not drawn (nothing here drags), nor the filter button beside its search
-field (it would do nothing), nor the star, nor Cursor-style collapsible groups (one agent, one group).
+the bottom. Closing, by any route, sends nothing and cancels nothing (a change in flight goes on, and the chip keeps its mark). The
+filter button beside t3code's search field is not drawn (it would do nothing), nor the star, nor collapsible groups (one agent,
+one group).
 
 Sizes are estimates from the screenshot (924 px wide, about 2.35 px to the point): rows about 44 pt high, a 40 px round
 header button (the reference's are about 44 pt), a 44 px search pill (the reference's about 48 pt). They are not t3code's measured values.
@@ -91,10 +97,15 @@ header button (the reference's are about 44 pt), a 44 px search pill (the refere
 | what a change does mid-turn | `turnOpen`, `midTurn`, `changedThisTurn`, `fromNextMessage` | below |
 | the agent's own spelling | `reported` | "The agent calls it claude-sonnet-5-5." |
 
-*Mid-turn wording* (a sentence under the section's title while a turn is open; `words.ts`): `fromNextMessage` "From your next
+*Mid-turn wording* (a note under the section's rows while a turn is open, in the line style of a row's pending note with a small
+clock, so it reads as what happens if the option is changed now; `words.ts`): `fromNextMessage` "From your next
 message."; else `reply_finishes` with `changedThisTurn` "After the current reply."; else by `midTurn`: `next_turn` "Applies to
 the next turn.", `reply_finishes` "The current reply finishes first.", `unverified` "Sent now; its effect on the current reply
 is not known." These are the table's phrases with a capital and a full stop. With no turn open there is no such line.
+
+**The phone's bottom edge.** The sheet, its search field included, is lifted by `max(--safe-bottom, --keyboard-inset)`, as the bar is,
+so the field and the filtered list stay above the home indicator and above the on-screen keyboard when the iPhone embed sets the
+variable (scenes `settings-safe-area`, `settings-keyboard`).
 
 **Keys.** Focus moves to the dialog when it opens (not into the search field, whose focus would raise a phone's keyboard).
 Arrow Down from the dialog or the search field goes to the list, onto the value in force; Up, Down, Home and End move through
@@ -114,7 +125,9 @@ fails without it (Verification).
 | A pick while one is out | the store's `next` rule (G34): the latest value goes when the first settles; the row shows "Next: ...". Picking the value in force while another is in flight is handed to the store too, since that is how a person goes back |
 | A press that began before the sheet could be used (the finger that opened it, a second tap), a key still down from the chip | `usePresses` (G13's `press.ts`): a click counts only if its pointer went down on that row after `settleMs` (500 ms, the composer's default); a key that went down before, and a held key's repeat, never count. The same for the plan switch and the scrim |
 | A pick as the sheet closes | `close()` sets a ref before it asks to close, and the pick checks it: whatever arrives in the same turn picks nothing |
+| A swipe down | counts only if it began after the sheet could be used and not while it closes, went down 60 px or more, and went more down than across (`SWIPE_PX`) |
 | A held key on the chip | the repeat's default is prevented |
+| Focus behind the sheet | the sheet is modal: a `focusin` outside it (the box takes the focus back when a message finishes saving) is brought back into the dialog, and the listener ends when the sheet closes |
 | A value the hub has not confirmed | the check, the chip, the switch and the in-force row come from `value` only; `pending.value` is drawn as a spinner and a line, never as the answer |
 | `permission_mode` | `ChangeName` leaves it out of `pickOption`'s type, no control draws it, and the store refuses it as well (`display_only`); a test presses every control of the sheet and finds no post that names it |
 | Closing | nothing sends or cancels on close, done or Escape |
@@ -140,7 +153,7 @@ no links), every letter that is shown is the letter that arrived, and these caps
 An entry with no string id (a number, null, a string, an object with no id) is left out. The id is kept whole and is what
 is sent. The list scrolls inside the sheet, which is held to the height of the view. A list of 5,000 draws about 100 rows
 (test: `a list from an agent`). The sheet's body is in a `Guard` that tries again when the options change, so a part that
-cannot be drawn costs the body, not the close and done controls; the chip's own `Guard` in the bar does the same for the chip.
+cannot be drawn costs the body, not the header and its Done control; the chip's `Guard` in the bar (a hidden marker, not a sentence) does the same for the chip.
 
 ## Left out
 
@@ -169,7 +182,7 @@ cannot be drawn costs the body, not the close and done controls; the chip's own 
 
 `pnpm exec vite --config src/session/screens/vite.config.ts`, then `node src/session/screens/shoot.mjs <dir> settings-chip ...`. Scenes:
 `settings-chip`, `-chip-long`, `-chip-busy` (a reply running: Stop and Queue beside it), `-chip-pending`, `-sheet`, `-pending`,
-`-pending-next`, `-many` (40 models), `-many-search`, `-no-list`, `-effort-plan`, `-effort-choices`, `-disabled`, `-offline`,
+`-pending-next`, `-many` (40 models), `-safe-area` (a 34 px home indicator), `-keyboard` (a 336 px keyboard, a search typed), `-many-search`, `-no-list`, `-effort-plan`, `-effort-choices`, `-disabled`, `-offline`,
 `-error`, `-mid-turn`, `-mid-turn-changed`, `-hostile` (5,000 entries), `-hostile-search`; each at 1280x800 and a 390x844 phone, light and dark.
 The scenes answer `/v1/status` with a feature list that has `session_options`, and a held or refused command route, so the store behaves as against a G34 hub.
 

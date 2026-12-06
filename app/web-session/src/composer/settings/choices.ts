@@ -88,3 +88,9 @@ export function chipName(value: string, list: ChoiceList | null): string {
   const found = list?.list.find((entry) => entry.id === value);
   return shown(found?.name ?? value, CHIP_CHARS);
 }
+
+/** The chip's name on a phone: its first two words, cut with an ellipsis. The letters are the agent's. */
+export function shortName(name: string): string {
+  const words = name.trim().split(/\s+/).slice(0, 2).join(" ");
+  return shown(words, 14);
+}

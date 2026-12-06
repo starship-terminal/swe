@@ -151,6 +151,19 @@ export async function settingsScene(scene: string, c: SceneContext): Promise<boo
       await openSheet(c);
       await search(c, "anthropic");
       break;
+    case "settings-safe-area":
+      // A phone with a home indicator: the sheet, the search field included, stands above it.
+      document.documentElement.style.setProperty("--safe-bottom", "34px");
+      send(c, ...base, ...offer(k, { model: claude, mode: "default" }));
+      await openSheet(c);
+      break;
+    case "settings-keyboard":
+      // The on-screen keyboard is up for the search field (the iPhone embed sets the variable): the field and the filtered list stay above it.
+      document.documentElement.style.setProperty("--keyboard-inset", "336px");
+      send(c, ...base, ...offer(k, { model: { value: "openai/model-5", choices: manyModels(40) } }));
+      await openSheet(c);
+      await search(c, "google");
+      break;
     case "settings-many":
       send(c, ...base, ...offer(k, { model: { value: "openai/model-5", choices: manyModels(40) } }));
       await openSheet(c);

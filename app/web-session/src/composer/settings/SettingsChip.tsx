@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useSessionStore, type SessionStore } from "../../core";
 import { cx, Icon, Spinner } from "../../ui";
-import { chipName, readChoices } from "./choices";
+import { chipName, readChoices, shortName } from "./choices";
 import { SettingsSheet } from "./SettingsSheet";
 
 /**
@@ -62,6 +62,8 @@ export function SettingsChip({ store, settleMs }: { store: SessionStore; settleM
       >
         {changing ? <Spinner className="size-4.5 p-0.5" /> : <Icon className="size-4.5" name="sliders" />}
         {name !== "" ? <span className="hidden max-w-36 truncate text-sm sm:inline" data-chip-name>{name}</span> : null}
+        {/* On a phone the name is short, and only while no reply runs: Stop and Queue need the room then. */}
+        {name !== "" && !view.turnOpen ? <span className="max-w-24 truncate text-sm sm:hidden" data-chip-short>{shortName(name)}</span> : null}
         <Icon className="hidden size-3 rotate-90 sm:block" name="chevron" />
       </button>
       {target !== null ? (

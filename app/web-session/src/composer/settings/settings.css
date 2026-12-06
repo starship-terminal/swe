@@ -45,3 +45,8 @@
     animation: sv-sheet-in 220ms ease-out both;
   }
 }
+
+/* The header takes a swipe down: the browser must not scroll or zoom the page for it. */
+.swe-sv .sv-swipe {
+  touch-action: pan-x;
+}
