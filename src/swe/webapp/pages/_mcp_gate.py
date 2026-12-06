@@ -71,14 +71,40 @@ def _static() -> Path:
     return pages.STATIC.parent
 
 
-def _icon(service_id: str) -> str | None:
-    """The shipped mark for a service (``harness-<name>.svg``, the name
-    being the id after its ``xx__`` prefix), or None: the card then shows
-    the service's first letter."""
-    slug = service_id.split("__", 1)[-1].lower()
-    for name in (f"harness-{slug}-color.svg", f"harness-{slug}.svg"):
-        if re.fullmatch(r"[a-z0-9_.-]+", name) and (_static() / name).is_file():
-            return name
+# Logo ids for hub servers whose id does not name their logo. warp-gate's
+# catalogue names the logo of each built-in service itself (its ``icon``);
+# this covers servers outside it. Keys are lowercase. Keep in step with
+# ``WarpGate.serverLogos`` on the Mac.
+SERVER_LOGOS = {
+    "so__hn": "hackernews",
+    "rf__phunt": "producthunt",
+    "pd__gcalendar": "googlecalendar",
+    "pd__gdocs": "googledocs",
+    "pd__gdrive": "googledrive",
+    "pd__gslides": "googleslides",
+    "node_repl": "nodejs",
+    "codex-computer-use": "codex",
+    "openaideveloperdocs": "openai",
+}
+
+
+def icon_file(service_id: str, icon: object = None) -> str | None:
+    """The shipped logo for an MCP server (``harness-<logo>-color.svg``
+    first, then ``harness-<logo>.svg``), or None: the page then shows the
+    server's first letter. The logo is the first of these the web app
+    ships: warp-gate's ``icon`` for the service, swe's ``SERVER_LOGOS``
+    entry, the id itself, the id after its ``xx__`` prefix
+    (``WarpGate.logoID`` on the Mac)."""
+    sid = str(service_id or "").lower()
+    candidates = [icon.lower() if isinstance(icon, str) else "", SERVER_LOGOS.get(sid, ""), sid]
+    if "__" in sid:
+        candidates.append(sid.rsplit("__", 1)[1])
+    for logo in candidates:
+        if not re.fullmatch(r"[a-z0-9-]+", logo):
+            continue
+        for name in (f"harness-{logo}-color.svg", f"harness-{logo}.svg"):
+            if (_static() / name).is_file():
+                return name
     return None
 
 
@@ -346,7 +372,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     catalogue = [{"id": c["id"], "title": c.get("title") or c["id"],
                   "category": _category(c.get("category")),
                   "addable": bool(c.get("addable")), "why_not": c.get("why_not"),
-                  "icon": _icon(c["id"])}
+                  "icon": icon_file(c["id"], c.get("icon"))}
                  for c in (document or {}).get("catalogue") or []
                  if isinstance(c, dict) and isinstance(c.get("id"), str)]
     catalogue.sort(key=lambda c: c["title"].casefold())
@@ -410,7 +436,7 @@ def _service_row(row: dict, hub: dict, holders: dict) -> dict:
             out["gateable"], out["why_not"] = False, "url"
         elif not entry.get("command") and out["gateable"] is not False:
             out["gateable"], out["why_not"] = False, "invalid"
-    out["icon"] = _icon(out["id"])
+    out["icon"] = icon_file(out["id"], row.get("icon"))
     out["in_hub"] = out["id"] in hub
     out["places"] = ["swe", *holders.get(out["id"], [])] if out["in_hub"] else []
     return out

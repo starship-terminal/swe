@@ -372,9 +372,11 @@ function mcpServerRow(s, folders, harnesses, showHealth) {
     }
     return `<td class="mcp-cell">${mcpSvg("check", "mcp-tick")}</td>`;
   }).join("");
+  // The server's logo, or its first letter, as the Warp-Gate view draws it.
+  const logo = globalThis.mcpGate ? globalThis.mcpGate.logo({ icon: s.icon, title: s.name }, "mcp-row-logo") : "";
   return `<tr class="mcp-row" data-mcp-server="${esc(s.name)}">
     <td class="mcp-name-col"><div class="mcp-name-cell">
-      ${showHealth && s.health ? mcpHealthDot(s) : ""}
+      ${showHealth && s.health ? mcpHealthDot(s) : ""}${logo}
       <div class="mcp-name-main">
         <button class="mcp-open" aria-label="${esc(`${s.name}, in ${mcpNames(s.harnesses)}`)}"><span class="mcp-title">${esc(s.name)}</span>${warn}</button>
         <div class="mcp-secondary caption">${secondary}</div>
