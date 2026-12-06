@@ -2,7 +2,8 @@ import "./composer.css";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 
-import { readOnlyReason, useSessionStore, type SessionStore } from "../core";
+import { useSessionStore, type SessionStore } from "../core";
+import { readOnlyCause, ReadOnlyNotice, WAIT_MS, type Cause } from "../readonly";
 import { asArrived } from "../session/format";
 import { cx, Icon, Spinner, StateArrow, type IconName } from "../ui";
 import { dropDraftsOnSignOut, fileKept, FILES_KEPT, sweepDrafts, type StagedFile } from "./draft";
@@ -48,6 +49,8 @@ export interface ComposerProps {
    * another machine has run it, and the store has no later result for these, so what the view sees is all it has.
    */
   confirmMs?: number;
+  /** How long a Continue in SWE the hub took waits for the row to change before the bar says it did not (G21). */
+  continueWaitMs?: number;
   /**
    * The slot between the box and the buttons. By default it holds the settings chip (G35), which is not drawn when
    * the session offers nothing the page may change. A caller passes its own node, or `null` for an empty slot.
@@ -125,15 +128,14 @@ function useStickToBottom(area: RefObject<HTMLDivElement | null>): void {
   }, [area]);
 }
 
-function ReadOnlyBar({ reason }: { reason: string }) {
+function ReadOnlyBar({ store, cause, settleMs, waitMs }: { store: SessionStore; cause: Cause; settleMs: number; waitMs: number }) {
   const { host, stack } = useFloating();
   return (
     <div ref={host} className="sv-composer-host pointer-events-none absolute inset-0 z-10 flex flex-col justify-end" data-composer="read-only" data-composer-host>
       <div ref={stack} className="sv-composer mx-auto flex w-full max-w-3xl flex-col">
-        <p className="sv-glass pointer-events-auto flex items-start gap-2 rounded-glass px-3.5 py-2.5 text-sm text-secondary shadow-sm" role="status">
-          <StateArrow className="mt-1" colour="grey" />
-          <span>{asArrived(reason)}</span>
-        </p>
+        <div className="sv-glass pointer-events-auto rounded-glass px-3.5 py-2.5 shadow-sm">
+          <ReadOnlyNotice cause={cause} settleMs={settleMs} store={store} waitMs={waitMs} />
+        </div>
       </div>
     </div>
   );
@@ -171,7 +173,7 @@ function RoundButton({
   );
 }
 
-function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: Required<Omit<ComposerProps, "chip">> & { chip: ReactNode }) {
+function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: Required<Omit<ComposerProps, "chip" | "continueWaitMs">> & { chip: ReactNode }) {
   const { draft, latest, update, clear, kept } = useDraft(sessionKey);
   const { host, stack } = useFloating();
   const [submitting, setSubmitting] = useState(false);
@@ -650,12 +652,13 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
  * The message bar, the approval and question dock, and the queued tray: everything over the bottom of the
  * timeline. A session that cannot be driven gets a bar with the reason in place of all of it.
  */
-export function Composer({ store, sessionKey, upload, settleMs = SETTLE_MS, holdMs = HOLD_MS, confirmMs = CONFIRM_MS, chip }: ComposerProps) {
-  const readOnly = useSessionStore(store, (s) => readOnlyReason(s.session.row ?? null));
+export function Composer({ store, sessionKey, upload, settleMs = SETTLE_MS, holdMs = HOLD_MS, confirmMs = CONFIRM_MS, continueWaitMs = WAIT_MS, chip }: ComposerProps) {
+  const row = useSessionStore(store, (s) => s.session.row ?? null);
+  const cause = useMemo(() => readOnlyCause(row), [row]);
   // A part that failed tries again when the options change (the value that broke it may be gone).
   const optionsView = useSessionStore(store, (s) => s.sessionOptions);
   const stage = useMemo<Upload>(() => upload ?? httpUpload(sessionKey), [upload, sessionKey]);
-  if (readOnly !== null) return <ReadOnlyBar reason={readOnly} />;
+  if (cause !== null) return <ReadOnlyBar cause={cause} settleMs={settleMs} store={store} waitMs={continueWaitMs} />;
   const slot =
     chip === undefined ? (
       <Guard fallback={<span data-composer-failed="chip" hidden />} message="The settings could not be shown." part="chip" resetKey={optionsView}>

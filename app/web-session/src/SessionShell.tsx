@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { createSessionStore, fetchTransport, type SessionStore } from "./core";
+import { DeviceDirectoryProvider } from "./multidevice";
 import { authHeaders, SessionView } from "./session";
 import { describeKey } from "./session-key";
 import { StateArrow } from "./ui";
@@ -20,7 +21,11 @@ function Connected({ sessionKey }: { sessionKey: string }) {
     store.getState().start();
     return () => store.getState().stop();
   }, [store]);
-  return <SessionView sessionKey={sessionKey} store={store} />;
+  return (
+    <DeviceDirectoryProvider>
+      <SessionView sessionKey={sessionKey} store={store} />
+    </DeviceDirectoryProvider>
+  );
 }
 
 /** The page's header when no session was named: nothing to connect to. */

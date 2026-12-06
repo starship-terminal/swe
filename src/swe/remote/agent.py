@@ -1887,8 +1887,21 @@ class RemoteAgent:
                 for name in ("model", "effort"):
                     if data.get(name):
                         body[name] = str(data[name])
+                if data.get("keeper_only") is True:
+                    # This machine's own route enforces it: session
+                    # control can change between the check above and
+                    # the route, and the old attach stops the terminal.
+                    body["keeper_only"] = True
                 return self._local_result(
                     *self._local_post(key, "control", body))
+            if op == "attach" and data.get("keeper_only") is True:
+                # The session view asked for a keeper and this machine
+                # cannot give one: the old attach below would stop the
+                # terminal's own process.
+                return False, self.local.runtime.continue_path(
+                    session.tool_name)[1] or (
+                    "this machine cannot continue this session through "
+                    "SWE's own session control"), False
             if op == "attach":
                 # Same as the hub: attaching again cancels a when_idle
                 # detach (one already running finishes first).

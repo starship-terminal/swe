@@ -49,6 +49,14 @@ const NOT_LIVE: Record<ConnectionStatus["state"], { reason: RefusalReason; messa
 export function gate(connection: ConnectionStatus, session: SessionState): Refusal | null {
   const readOnly = readOnlyReason(session.row);
   if (readOnly !== null) return { ok: false, reason: "read_only", message: readOnly };
+  return gateConnected(connection, session);
+}
+
+/**
+ * `gate` without the read-only check: the connection must be live and caught up. The one action that ends a
+ * session's read-only state, Continue in SWE (G21), asks through this.
+ */
+export function gateConnected(connection: ConnectionStatus, session: Pick<SessionState, "caughtUp">): Refusal | null {
   if (connection.state !== "live") {
     const why = NOT_LIVE[connection.state];
     return { ok: false, reason: why.reason, message: why.message };

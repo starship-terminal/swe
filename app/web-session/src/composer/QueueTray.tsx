@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type MouseEvent } from "react";
 
 import { useSessionStore, type SessionStore } from "../core";
+import { SentFrom } from "../multidevice";
 import { cx, Icon, Spinner } from "../ui";
 import { AnswerButton } from "./AnswerButton";
 import { ErrorNote } from "./ErrorNote";
@@ -140,6 +141,7 @@ function Item({
                   {plural(item.attachments.length, "attachment")}
                 </p>
               ) : null}
+              <SentFrom by={item.by} />
             </div>
             {busy !== null ? <Spinner /> : null}
             <IconButton disabled={!idle || edit?.pending === true} icon="edit" label="Edit queued message" onClick={() => setEdit(id, { text: item.text, original: item.text })} />

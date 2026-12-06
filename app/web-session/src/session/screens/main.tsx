@@ -15,6 +15,8 @@ import { composerScene, seedDraft } from "../../composer/scenes";
 import { planScene } from "../../features/plan/scenes";
 import { tasksScene } from "../../features/tasks/scenes";
 import { settingsScene } from "../../composer/settings/scenes";
+import { DeviceDirectory, DeviceDirectoryProvider } from "../../multidevice";
+import { readonlyScene } from "../../readonly/scenes";
 import { SessionView } from "../SessionView";
 
 const KEY = "claude:session-1";
@@ -115,6 +117,10 @@ const store = createSessionStore({
   newId: () => `w-${Math.random().toString(16).slice(2, 10)}`,
 });
 
+// What the screens page's device directory answers (a caption scene sets it).
+let deviceList: unknown = { devices: [] };
+const directory = new DeviceDirectory({ read: async () => ({ status: 200, body: deviceList }) });
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // G19: a turn that changed three files (and, in some scenes, made a file the keeper is not sure the agent made).
@@ -181,6 +187,19 @@ async function run(): Promise<void> {
   const base = fixture("default");
   const all = base.connections[0]?.frames ?? [];
   await sleep(30);
+  // G21: the read-only bar, Continue in SWE and the device captions.
+  const ro = {
+    key: KEY,
+    store,
+    transport,
+    env,
+    fixture,
+    sleep,
+    answer: (handler: (path: string, body: unknown) => Promise<{ status: number; body: unknown }>) =>
+      transport.on("/control", (path, request) => handler(path, (request as { body?: unknown } | undefined)?.body), "POST"),
+    devices: (body: unknown) => void (deviceList = body),
+  };
+  if (await readonlyScene(scene, ro)) return;
   // G13: the composer's own scenes (src/composer/scenes.ts) script the whole state themselves.
   if (await composerScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
   // G20: the plan and task scenes.
@@ -314,7 +333,13 @@ Object.assign(window, { __scene: { store, transport, env, fixture, showSends, en
 
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
-    <SessionView sessionKey={KEY} store={store} />
+    {scene.startsWith("caption-") ? (
+      <DeviceDirectoryProvider directory={directory}>
+        <SessionView sessionKey={KEY} store={store} />
+      </DeviceDirectoryProvider>
+    ) : (
+      <SessionView sessionKey={KEY} store={store} />
+    )}
   </StrictMode>,
 );
 // A scene that throws (it never reached the state it is for) says so, and the shoot stops on it: no picture of a wrong state.

@@ -779,6 +779,9 @@ class Catalog:
         # why SWE let go of one it used to drive.
         self.owned_rows: Callable[[], list[dict]] | None = None
         self.read_only_reason: Callable[[str], str | None] | None = None
+        # How Continue in SWE would take a terminal session of a harness
+        # over: ``(via, reason)`` (``runtime.SessionRuntime.continue_path``).
+        self.continue_path: Callable[[str], tuple[str | None, str]] | None = None
         self._github_rows: list[dict] = []
         # gh_thread_id → updated_at of the last-seen unread state; None
         # until the first successful poll, which is a silent baseline —
@@ -826,10 +829,22 @@ class Catalog:
         supervised = _supervised(self.home)
         kept = _kept(self.home)
         rows: list[tuple[str, Session | None, dict, str]] = []
+        paths: dict[str, tuple[str | None, str]] = {}
         for session, status, model in zip(sessions, statuses, models):
             key, row = session_to_row(
                 session, status, self.machine_id, supervised, kept, model
             )
+            if self.continue_path is not None and row.get("attachable"):
+                if session.tool_name not in paths:
+                    paths[session.tool_name] = self.continue_path(
+                        session.tool_name)
+                via, why = paths[session.tool_name]
+                if row.get("kept"):
+                    # A kept tmux pane is taken back as the pane it is.
+                    via, why = "attach", ""
+                row["continue_via"] = via
+                if why:
+                    row["continue_reason"] = why
             if self.read_only_reason is not None:
                 reason = self.read_only_reason(key)
                 if reason:

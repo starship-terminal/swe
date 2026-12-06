@@ -514,6 +514,7 @@ class HubState:
         self.runtime = runtime_mod.SessionRuntime(self, **(runtime or {}))
         self.catalog.owned_rows = self.runtime.rows
         self.catalog.read_only_reason = self.runtime.read_only_reason
+        self.catalog.continue_path = self.runtime.continue_path
         self.tail_manager.skip = self.runtime.owns
         self.runtime.open()
 
@@ -3695,10 +3696,21 @@ class _Handler(BaseHTTPRequestHandler):
                         f"{mid} runs an agent too old to take launch "
                         "options; upgrade it, or attach without them")
                     return
+                keeper_only = body.get("keeper_only") is True
+                if keeper_only and row.get("continue_via") != "keeper":
+                    # The session view asks for a keeper and nothing
+                    # else; this machine says its harness has none.
+                    self._send_error(
+                        422, "keeper_only",
+                        str(row.get("continue_reason") or "") or
+                        f"{mid} cannot continue this session through "
+                        "SWE's own session control")
+                    return
                 queued = self._state.queue_command(mid, "attach", key, {
                     "mode": body.get("mode") or "auto",
                     "status": row.get("status") or "",
                     "model": a_model or "", "effort": a_effort or "",
+                    **({"keeper_only": True} if keeper_only else {}),
                 })
             else:
                 if self._refuse_unless_attached(row):
@@ -4216,6 +4228,18 @@ class _Handler(BaseHTTPRequestHandler):
                 f"mode must be one of {sorted(supervise.ATTACH_MODES)}",
             )
             return
+        keeps = mode == "auto" and not row.get("kept") \
+            and self._state.runtime.can_drive(session.tool_name)
+        if body.get("keeper_only") is True and not keeps:
+            # The session view asks for a keeper and nothing else: the
+            # old attach path would stand up a tmux pane and stop the
+            # terminal's own process. Refuse by name, with the reason.
+            _via, why = self._state.runtime.continue_path(session.tool_name)
+            self._send_error(
+                422, "keeper_only",
+                why or "this session cannot be continued through SWE's "
+                "own session control")
+            return
         if mode == "auto" and not row.get("kept") \
                 and self._state.runtime.can_drive(session.tool_name):
             # Continue in SWE: resume it under a keeper. An explicit
@@ -4292,6 +4316,37 @@ class _Handler(BaseHTTPRequestHandler):
         self._emit_ownership(key)
         self._send_json(200, {"ok": True, "note": note})
 
+    def _writer_refusal(self, session) -> str | None:
+        """The message to refuse Continue in SWE with while another
+        process may still write ``session``, or None. Two checks: a
+        process of the harness that names the session's id, and any
+        process of the harness running in the session's folder (a plain
+        ``claude`` typed in a terminal names nothing). A check that
+        cannot run refuses too."""
+        writers = supervise._local_writer_pids(session)
+        if writers:
+            pids = ", ".join(str(pid) for pid in writers)
+            return (f"{session.tool_name} still has this session open in a "
+                    f"terminal (pid {pids}); quit it there, then continue "
+                    "here")
+        try:
+            folder_writers = supervise.local_folder_writer_pids(
+                session, self._state.home)
+        except supervise.WriterCheckFailed:
+            return (f"SWE could not check whether a {session.tool_name} "
+                    f"process is still running in {session.path}. Close it "
+                    "if it is, then try again.")
+        if folder_writers:
+            pids = ", ".join(str(pid) for pid in folder_writers)
+            return (f"A {session.tool_name} process is still running in "
+                    f"{session.path} (pid {pids}). Close it, then continue.")
+        return None
+
+    def _writers_or_refuse(self, session) -> None:
+        message = self._writer_refusal(session)
+        if message is not None:
+            raise runtime_mod.Refused(409, "session_in_use", message)
+
     def _continue_in_swe(self, key: str, row: dict, session,
                          body: dict) -> None:
         """Attach a terminal-started session by resuming it under a
@@ -4326,20 +4381,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         except OSError:
             pass
-        writers = supervise._local_writer_pids(session)
-        if writers:
-            pids = ", ".join(str(pid) for pid in writers)
-            self._send_error(409, "session_in_use", (
-                f"{session.tool_name} still has this session open in a "
-                f"terminal (pid {pids}); quit it there, then continue "
-                "here"))
+        refusal = self._writer_refusal(session)
+        if refusal is not None:
+            self._send_error(409, "session_in_use", refusal)
             return
         from swe.sessions.resume import account_env
 
         try:
             note = state.runtime.continue_session(
                 key, session, model=model or "", effort=effort or "",
-                env=account_env(session))
+                env=account_env(session),
+                # Asked again inside the session's lock, right before
+                # the keeper starts: the first ask can be old by then.
+                check=lambda: self._writers_or_refuse(session))
         except runtime_mod.Refused as exc:
             self._send_error(exc.status, exc.code, exc.message)
             return

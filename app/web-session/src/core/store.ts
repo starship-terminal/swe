@@ -11,7 +11,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 
-import { gate, gateSend, type Refusal } from "./gate";
+import { gate, gateConnected, gateSend, type Refusal } from "./gate";
 import {
   FEATURE_COMMAND_LOOKUP,
   FEATURE_REQUIRE_KEEPER,
@@ -82,6 +82,18 @@ export type ActionResult =
 
 export type SendResult = { ok: true; entry: OutboxEntry } | Refusal;
 
+/**
+ * What `continueInSwe` answers (G21): the hub took it (`queued` when the session is on another machine and that
+ * machine will answer later; `note` is the hub's own words), or why not, as the hub said it (`code` is its error
+ * code, `message` its message).
+ */
+export type ContinueResult =
+  | { ok: true; commandId: string; queued: boolean; note: string }
+  | Refusal
+  | { ok: false; reason: "refused"; message: string; status: number; code: string }
+  /** No answer, or a server error (408, 5xx): the hub may have continued the session. `message` is the hub's own words when it had any. */
+  | { ok: false; reason: "network"; message: string };
+
 /** Why `setOption` did not send a change, without touching the network. */
 export interface OptionRefusal {
   ok: false;
@@ -145,6 +157,13 @@ export interface SessionStoreState {
    * gates. `permission_mode` is refused here: it is shown, never sent from a page.
    */
   setOption<N extends OptionName>(name: N, value: OptionValue<N>): Promise<SetOptionResult>;
+  /**
+   * Continue a read-only session in SWE (G21): `control {op: "attach", keeper_only: true}` with a fresh command id
+   * (`keeper_only`: the hub resumes it under a keeper or refuses by name, never by the old tmux attach). Needs a live
+   * connection that has caught up, and is allowed on a read-only session (it is what ends that). The row says
+   * when it worked: it becomes attached.
+   */
+  continueInSwe(): Promise<ContinueResult>;
   /** Edit, cancel, or send now (steer) a message in the queue. Needs a live connection. */
   queueAction(op: "edit" | "cancel" | "steer", commandId: string, text?: string): Promise<ActionResult>;
   /** Load the page of timeline before the oldest one held. */
@@ -842,6 +861,37 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
             command_id: commandId,
           }),
         ),
+
+      async continueInSwe() {
+        const refusal = gateConnected(get().connection, get().session);
+        if (refusal !== null) return refusal;
+        const commandId = newId();
+        let response: JsonResponse;
+        try {
+          response = await post("control", { op: "attach", mode: "auto", keeper_only: true, command_id: commandId });
+        } catch (error) {
+          return { ok: false, reason: "network", message: error instanceof Error ? error.message : "The hub could not be reached" };
+        }
+        const body = response.body as { note?: unknown; error?: { code?: unknown; message?: unknown } } | undefined;
+        if (response.status >= 200 && response.status < 300) {
+          return { ok: true, commandId, queued: response.status === 202, note: typeof body?.note === "string" ? body.note : "" };
+        }
+        if (response.status === 401 || response.status === 403) {
+          return { ok: false, reason: "unauthorized", message: "This device is not signed in to the hub." };
+        }
+        const text = body?.error?.message;
+        const code = body?.error?.code;
+        const message = typeof text === "string" && text !== "" ? text : `The hub answered ${response.status}`;
+        // A gateway or server error does not say the attach failed: it may have run before the answer went wrong.
+        if (response.status >= 500 || response.status === 408) return { ok: false, reason: "network", message };
+        return {
+          ok: false,
+          reason: "refused",
+          message,
+          status: response.status,
+          code: typeof code === "string" ? code : "",
+        };
+      },
 
       stopTask: (taskId) => gated((commandId) => post("command", { op: "stop_task", task_id: taskId, command_id: commandId })),
 

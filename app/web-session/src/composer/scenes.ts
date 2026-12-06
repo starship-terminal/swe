@@ -444,8 +444,10 @@ export async function composerScene(scene: string, c: SceneContext): Promise<boo
     case "composer-read-only":
       send(
         ...base,
-        { v: 2, type: "session.row", session: k, ts: 1760000200, data: { row: { ...(c.fixture("default").snapshots[0]?.body.row ?? { key: k }), control: "read_only", control_reason: "Started in a terminal. Continue in SWE to drive it from here." } } } as unknown as Frame,
+        { v: 2, type: "session.row", session: k, ts: 1760000200, data: { row: { ...(c.fixture("default").snapshots[0]?.body.row ?? { key: k }), control: "read_only", control_reason: "Started in a terminal. Continue in SWE to drive it from here.", attachable: true, continue_via: "keeper" } } } as unknown as Frame,
       );
+      // The bar's button stays off for a moment after it shows: the picture is taken once it can be pressed.
+      await c.sleep(650);
       break;
     case "composer-attachments":
       send(...base);
