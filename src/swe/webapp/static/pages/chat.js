@@ -3947,7 +3947,12 @@ const SessionChat = (() => {
     if (gen !== chat.gen) return;
     // A fast command.result may already have settled the send (its row
     // left the tray, or its bubble lost .pending): posted() leaves it.
-    if (status === 202) { posted(clientId, bubble, !!(data && data.waiting)); return; }
+    if (status === 202) {
+      // A message the new view's draft was copied into is spent (session-frame.js).
+      if (sessionFrame()) sessionFrame().sent(key);
+      posted(clientId, bubble, !!(data && data.waiting));
+      return;
+    }
     const why = errorText(data) || (status ? `Send failed (${status})` : "Request failed: connection lost");
     noteRefusal(data);
     restoreUploads(sent, status, data);
@@ -5052,7 +5057,7 @@ const SessionChat = (() => {
       echoes, sendsToTray, mergeQueue, queueNote, trayHtml, posted, takeQueued, echoLeavesTray, sendText,
       sendNow, removeQueued, removeAllQueued, beginEdit, cancelEdit, saveEdit, loadQueue, commandResult, appendMessage,
       backfill, showLive, cancelDetach, loadRail, attach, paintTray, paintBanner, settleMirroredLog, isMirrored, MIRRORED_NOTE, MIRRORED_EMPTY,
-      replyStreams, receiveDelta, paintStreams, clearStreams, revealNext, enqueue, STREAM_MS, mdStream, renderMd },
+      paintBar, replyStreams, receiveDelta, paintStreams, clearStreams, revealNext, enqueue, STREAM_MS, mdStream, renderMd },
   };
 })();
 

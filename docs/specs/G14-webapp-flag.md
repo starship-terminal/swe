@@ -76,21 +76,36 @@ still serves a keeper that was running (G8). A hub from before this change
 leaves the field out. `/v1/status` is public and already read by the
 view's own client, and a boolean names nothing about the machine.
 
-The page reads the answer when a chat opens, and keeps it for 30 seconds
-(`FLAG_TTL_MS`), sharing one request between callers in flight. The request is cut after 3 seconds (`STATUS_MS`): a hub that stalls is a hub that did not answer, the chat opens as the old chat, and the next chat asks again. It reads the
-setting as on only from a hub that sends `session_view: true` and lists
-protocol 2. So:
+The page reads the answer when a chat opens and keeps it for 30 seconds
+(`FLAG_TTL_MS`), sharing one request between callers in flight. The request
+is cut after 3 seconds (`STATUS_MS`): a hub that stalls is a hub that did
+not answer. Every outcome is kept for the 30 seconds, a failed read as off,
+so a failing hub costs one wait, not one per chat. The page reads the
+setting as on only from a hub that answers 200 with `session_view: true` and
+lists protocol 2. Who waits:
+
+| The answer the page holds | A chat opens |
+|---|---|
+| none yet (the first chat of a page load) | waits for the read: normally one request to the hub, at most 3 seconds |
+| off, fresh or stale | at once, as the old chat; a stale answer is asked for again in the background |
+| on, fresh | at once, as the view |
+| on, stale | waits for the read, at most 3 seconds |
+
+So with the setting off only the first chat of a page load can wait, and
+every later one opens as fast as it did before G14. When it changes:
 
 | Event | When the web app notices |
 |---|---|
 | `swe config set remote.session_view true`, hub not restarted | never: the hub is still running without keepers, and the status still says off. The setting needs a restart, as before |
-| the hub restarts with the setting changed | the first chat opened 30 seconds or more after the last read; a reload at once |
+| the hub restarts with the setting turned on | a chat opened 30 seconds or more after the last read is still the old chat (the stale off is used, and read again behind it); the next one is the view. A reload at once |
+| the hub restarts with the setting turned off | the first chat opened 30 seconds or more after the last read waits for the read, then is the old chat |
 | a chat is open when the hub restarts | nothing moves: an open view or chat is never switched under the person |
-| the status request fails or takes over 3 seconds | that call says off (the old chat) and nothing is kept, so the next chat asks again |
+| the status request fails or takes over 3 seconds | off for 30 seconds (the old chat); the first chat after that opens as the old chat and asks again behind it |
 
-This is the one change to the hub, and it adds one request per 30 seconds
-at most. With the setting off the cost is that read before the first chat
-opens in a page load.
+This is the one change to the hub (the `Status` schema in
+`session_v2.json` lists the field as optional, and the generated type in
+`app/web-session` follows it; the bundle's files are unchanged), and it adds
+one request per 30 seconds at most.
 
 ## The view runs in a frame
 
@@ -146,7 +161,7 @@ Chrome ("Verification"); the first five are tests too.
 | no bundle in this copy of SWE | the frame's page is the hub's 503 page, which has no `#root` | the old chat, with "The new session view is not built in this copy of SWE, so this is the old chat." | `TestTheFrame`, `TestHubSide` |
 | a script or chunk of the bundle fails | the page has `#root` but no `window.SWESessionView` | the old chat, with "The new session view did not load, so this is the old chat. Reload the page to try it again." | `TestTheFrame` |
 | the view loads and never draws | no `.swe-sv` in the frame six seconds after it loaded (`READY_MS`) | the same | `TestTheFrame` |
-| the hub does not answer the frame | the browser's own error page: reading the frame throws | the same | `TestTheFrame` |
+| the hub does not answer the frame | Chromium gives the frame no document at all after `load`; another browser's error page throws when read | the same, at once | `TestTheFrame`, and the end-to-end run |
 | the frame's page or a script stalls | no `load` event 15 seconds after the frame opened (`LOAD_MS`) | the same | `TestTheFrame` |
 | an older hub, no v2 | `/v1/status` has no `session_view` or no protocol 2 | the old chat, no link, no note | `TestTheFlag`, `TestTheChoice` |
 | the status read fails or stalls | the request fails, answers oddly, or takes over 3 seconds | the old chat, no note; nothing is kept | `TestTheFlag` |
@@ -170,18 +185,25 @@ route empties it (it always did). The view keeps one draft per session in
 `localStorage` under `swe.sv.draft.v1:<key>`, with its attached files,
 for 14 days ([G13](G13-composer.md)); `pairForget` removes them with the
 credential. `session-frame.js` copies text between the two when a person
-uses the link, and never moves or overwrites it:
+uses the link, and never overwrites it. **Carried text lives in the view's
+draft until it is sent or the person edits it away; it is in the old chat's
+box as well while the old chat is open.** The copy in the view is spent the
+moment the old chat sends a message from that box (the hub answered 202), if
+the view's draft is still what was given, so the view never offers a sent
+text again:
 
 | From | To | What happens |
 |---|---|---|
-| the view | the old chat | the view's draft text is put into the old chat's empty box (the view is asked to save first). The view's draft stays where it is, so leaving the old chat without sending loses nothing |
+| the view | the old chat | the view's draft text is put into the old chat's box, if the view still holds that text when the old chat has opened (so a draft dropped by a sign-out is not brought back). The view's draft stays, so leaving the old chat without sending loses nothing, and goes when the old chat sends from that box; a draft that was not carried, or that changed since, is left alone |
+| the view fails to load | the old chat | whatever the view's draft holds goes into the old chat's box, so text carried to a view that then fails is in front of the person again |
 | the old chat | the view | the box's text is written to the view's draft. An empty draft takes it; the same text changes nothing; text that came from the view and was then edited replaces that same text instead of repeating it; two different texts are both kept, the view's first, with a blank line between |
 | the old chat | the view, storage off or full | the text cannot be stored for the view, so the link is cancelled: the old chat stays open with its text and a note says why |
 | any | any | attached files do not travel: the view's stay in its draft; a file attached in the old chat stays where the hub staged it (seven days) and is not in the view |
 
 Going by the browser's back button, or by typing an address, carries
 nothing: the view's draft is still stored, and the old chat has none to
-lose.
+lose. Signing out clears the drafts (`pairForget`) and the text waiting in
+memory for the old chat (`SessionFrame.forget()`).
 
 ## Navigation
 

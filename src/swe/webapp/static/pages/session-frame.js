@@ -46,7 +46,7 @@ const SessionFrame = (() => {
   };
 
   const view = {
-    // The last answered status read: { on, at }. A failed read is not kept.
+    // The last status read: { on, at }. A read that failed is kept as off.
     flag: null, reading: null,
     // "" | "unbuilt" | "failed": the view did not load in this page load.
     broken: "",
@@ -86,16 +86,14 @@ const SessionFrame = (() => {
       && Array.isArray(status.protocols) && status.protocols.includes(2);
   }
 
-  /* Whether the new view is on, from the cache while it is fresh. A read
-   * that fails (hub down, odd answer) says off for this call and is not
-   * kept, so the next chat asks again. */
-  async function readFlag(now = Date.now) {
-    if (view.flag && now() - view.flag.at < FLAG_TTL_MS) return view.flag.on;
+  /* One status request at a time, shared by whoever asks. It ends after
+   * STATUS_MS: a hub that stalls (restarting, a network change) is a hub
+   * that did not answer. Every outcome is kept for FLAG_TTL_MS, a failed
+   * read as off, so a bad hub costs one wait, not one per chat. */
+  function refreshFlag(now = Date.now) {
     if (!view.reading) {
       view.reading = (async () => {
-        let on = null;
-        // A hub that stalls (restarting, a network change) is a hub that
-        // did not answer: the read ends, and the next chat asks again.
+        let on = false;
         const abort = typeof AbortController === "function" ? new AbortController() : null;
         const cut = setTimeout(() => { if (abort) abort.abort(); }, STATUS_MS);
         try {
@@ -104,12 +102,26 @@ const SessionFrame = (() => {
         } catch { /* hub down or too slow: off for now */ }
         clearTimeout(cut);
         view.reading = null;
-        if (on === null) return false;
         view.flag = { on, at: now() };
         return on;
       })();
     }
     return view.reading;
+  }
+
+  /* Whether the new view is on. A fresh answer is used as it is. A stale
+   * "off" is used too, with no wait, and asked again in the background: with
+   * the setting off a chat opens as fast as it did before G14. Only the very
+   * first chat of a page load (nothing known yet), and a stale "on", wait
+   * for the read, which ends within STATUS_MS. */
+  async function readFlag(now = Date.now) {
+    const known = view.flag;
+    if (known && now() - known.at < FLAG_TTL_MS) return known.on;
+    if (known && !known.on) {
+      refreshFlag(now);
+      return false;
+    }
+    return refreshFlag(now);
   }
 
   /* The last answered read, for the old chat's link: no request. */
@@ -209,15 +221,43 @@ const SessionFrame = (() => {
     view.toOld = { key, text };
   }
 
-  /* Called by sessions.js right after chat.open() painted its shell. */
+  /* Called by sessions.js right after chat.open() painted its shell. The
+   * text goes in only if the view still holds it: a draft sent or dropped
+   * since (a sign-out clears them all) is not brought back. */
   function carryIn(key) {
     const c = view.toOld;
     view.toOld = null;
     if (!c || c.key !== key) return;
+    if (readViewDraft(key).text !== c.text) {
+      view.carried.delete(key);
+      return;
+    }
     const box = document.getElementById("chat-text");
     if (!box) return;
     box.value = box.value ? `${box.value}\n\n${c.text}` : c.text;
     box.dispatchEvent(new Event("input"));
+  }
+
+  /* The old chat sent a message in ``key``. If its box was filled from the
+   * view's draft and that draft is still as it was given, the view's copy
+   * is spent: it goes, so the view never offers a sent text again. Text
+   * lives in the view's draft until the old chat sends it. */
+  function sent(key) {
+    const given = view.carried.get(key);
+    if (given === undefined) return;
+    view.carried.delete(key);
+    const cur = readViewDraft(key);
+    if (cur.text !== given) return;
+    if (cur.files.length) writeViewDraft(key, "", cur.files);
+    else {
+      try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* nothing to remove */ }
+    }
+  }
+
+  /* Signed out (app.js pairForget removes the drafts themselves). */
+  function forget() {
+    view.toOld = null;
+    view.carried.clear();
   }
 
   /* ------------------------------------------------------------- the frame */
@@ -280,7 +320,13 @@ const SessionFrame = (() => {
     try {
       win = view.frame.contentWindow;
       doc = view.frame.contentDocument;
-      if (!doc || !win || win.location.pathname !== VIEW_PATH) return;  // about:blank before the real load
+      // No document at all: Chromium's page for a request that failed. (The
+      // first document of a frame is about:blank, which has one.)
+      if (!doc || !win) {
+        clearTimeout(view.loadTimer);
+        return fail(gen, "failed", fallback);
+      }
+      if (win.location.pathname !== VIEW_PATH) return;  // about:blank before the real load
       clearTimeout(view.loadTimer);
     } catch {
       clearTimeout(view.loadTimer);
@@ -310,6 +356,9 @@ const SessionFrame = (() => {
   function fail(gen, reason, fallback) {
     if (gen !== view.gen) return;
     view.broken = reason;
+    // What was typed (a draft the person just carried in from the old chat
+    // included) goes back into the old chat that is about to open.
+    if (view.key !== null) carryFromView(view.key);
     close();
     if (fallback) fallback(NOTES[reason]);
   }
@@ -355,11 +404,11 @@ const SessionFrame = (() => {
   });
 
   return {
-    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn,
+    choose, open, close, note, carryIn, carryToView, offerHtml, flagOn, sent, forget,
     get key() { return view.key; },
     // Pure helpers and the page's state, for tests.
     _test: { view, viewParam, chatKey, chatHash, flagOf, readFlag, readViewDraft, writeViewDraft, carryFromView,
-      DRAFT_PREFIX, NOTES, FLAG_TTL_MS, READY_MS, STATUS_MS, LOAD_MS },
+      DRAFT_PREFIX, NOTES, FLAG_TTL_MS, READY_MS, STATUS_MS, LOAD_MS, refreshFlag },
   };
 })();
 
