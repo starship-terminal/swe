@@ -258,6 +258,9 @@ NOT_ON_PATH = ("warp-gate is not on PATH. It is its own package "
                "(github.com/starship-terminal/warp-gate): install it, then run this again.")
 # What has to run after the gateway's settings change what sync writes.
 SYNC_COMMAND = "swe mcp sync swe --all --force"
+# What has to run after a mode change: the gateway's own entries and
+# nothing else, so a harness's unrelated catch-up waits for a full sync.
+GATEWAY_SYNC_COMMAND = "swe mcp sync swe --all --gateway-only"
 LOCAL_ONLY = "local servers only"
 # Seconds. ``tools --refresh`` may start the service and list its tools
 # (warp-gate allows 120 s for the listing); ``install`` waits for the
@@ -499,7 +502,7 @@ def _mode(args: list[str]) -> int:
     mode = data.get("mode")
     # A sync has to follow a write only while the gateway is on: off, the
     # mode changes nothing sync writes.
-    sync = SYNC_COMMAND if args and current_settings()["enabled"] else None
+    sync = GATEWAY_SYNC_COMMAND if args and current_settings()["enabled"] else None
     if json_view:
         emit({**data, "changed": bool(args) and _stored_mode() != before, "sync": sync})
         return 0
@@ -509,7 +512,8 @@ def _mode(args: list[str]) -> int:
     note = {"single": "one warp-gate entry per harness",
             "per_server": "one entry per shared server"}.get(mode, "")
     print(f"mode: {mode}" + (f"  ({note})" if note else ""))
-    print(c("dim", f"  bring the harness files in line: {sync}" if sync else
+    print(c("dim", f"  bring the harness files in line: {sync} (add --dry-run to see it first, "
+                   "and what a full sync would also change)" if sync else
             "  the gateway is off, so sync writes the same as before"))
     return 0
 

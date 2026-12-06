@@ -459,6 +459,7 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
         ("--assume-mode=", "With --dry-run: preview in per_server or single mode"),
         ("--assume-shared=", "With --dry-run: preview with these servers shared"),
         ("--assume-unshared=", "With --dry-run: preview with these servers not shared"),
+        ("--gateway-only", "Only the gateway's entries: warp-gate and each /mcp/<name>"),
         ("--strict", "Exit nonzero on any conflict"),
         ("--prune", "Delete target servers not in the selection"),
         ("--json", "Print what moved as JSON (implies --no-interactive)"),

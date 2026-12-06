@@ -703,11 +703,11 @@ class WarpGateCommandsTest(unittest.TestCase):
         # still be behind, so the sync is named all the same.
         self.assertEqual(json.loads(out)["data"],
                          {"mode": "single", "changed": False,
-                          "sync": "swe mcp sync swe --all --force"})
+                          "sync": "swe mcp sync swe --all --gateway-only"})
         code, out, _ = self.run_cmd("mode", "per_server")
         self.assertEqual(code, 0)
         self.assertIn("mode: per_server  (one entry per shared server)", out)
-        self.assertIn("swe mcp sync swe --all --force", out)
+        self.assertIn("swe mcp sync swe --all --gateway-only", out)
         self.assertEqual(self.hub_data()["gateway"], {"enabled": True, "mode": "per_server"})
         code, out, _ = self.run_cmd("mode", "--json")
         self.assertEqual(json.loads(out)["data"],
@@ -1106,7 +1106,7 @@ class GatewayEndToEndTest(unittest.TestCase):
     def test_mode(self):
         data = self.check_fixture("swe-mcp-gateway-mode.json", "mode", "per_server")
         self.assertEqual(data, {"mode": "per_server", "changed": True,
-                                "sync": "swe mcp sync swe --all --force"})
+                                "sync": "swe mcp sync swe --all --gateway-only"})
         # Every key warp-gate keeps there is still there.
         self.assertEqual(self.gateway_key(), {
             "enabled": True, "port": self.PORT, "mode": "per_server", "idle_minutes": 30,
