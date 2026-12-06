@@ -368,6 +368,12 @@ Where each came from is in `Resources/harness-icons.tsv`:
   pulled out of the logo file docs.tinyfish.ai ships, Apify's is
   apify.com's favicon and Replicate's is from Simple Icons (CC0-1.0);
   the trademark-only ones are like the rest.
+- The MCP server marks for Hacker News (Y Combinator's mark, which Hacker
+  News shows as its logo), Reddit, RSS, Telegram, WhatsApp, X, YouTube,
+  Product Hunt, Google Calendar, Google Docs, Google Drive, Google Slides
+  and Node.js come from Simple Icons 16.38.0 (simple-icons, CC0-1.0),
+  imported as single-colour marks; each is a trademark of its owner, used
+  only to name the service, and its source URL is in `harness-icons.tsv`.
 - The `tool-*.svg` marks Settings draws for uninstalled terminals and
   editors — Ghostty, iTerm2, WezTerm, Cursor, Zed, VSCodium and Xcode —
   come from Simple Icons (simple-icons, CC0-1.0); Visual Studio Code's

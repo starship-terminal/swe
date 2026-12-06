@@ -220,6 +220,60 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
 
+class TestServerLogos(unittest.TestCase):
+    """_mcp_gate.icon_file, ported from WarpGate.logoID: warp-gate's
+    ``icon`` first, then swe's own map, the id, the id after its prefix;
+    None (the first letter) when the web app ships none of them."""
+
+    def test_the_order_logos_are_picked_in(self):
+        f = _mcp_gate.icon_file
+        self.assertEqual(f("pd__notion", "github"), "harness-github.svg")  # warp-gate's icon wins
+        self.assertEqual(f("so__hn"), "harness-hackernews.svg")  # swe's map
+        self.assertEqual(f("openaiDeveloperDocs"), "harness-openai.svg")  # map keys ignore case
+        self.assertEqual(f("codex-computer-use"), "harness-codex-color.svg")  # colour first
+        self.assertEqual(f("tinyfish"), "harness-tinyfish-color.svg")  # the id itself
+        self.assertEqual(f("so__reddit"), "harness-reddit.svg")  # after the prefix
+        self.assertEqual(f("rf__youtube", "no-such-logo"), "harness-youtube.svg")  # an icon with no file
+        for none in ("sources", "constellations", "rf__lazyweb", "pd__fathom", "dv__playwright", ""):
+            self.assertIsNone(f(none), none)
+
+    def test_an_icon_is_a_logo_id_never_a_path(self):
+        for icon in ("../../etc/passwd", "github.svg", "harness-github", "GitHub/../x", 7, None):
+            self.assertIsNone(_mcp_gate.icon_file("custom", icon), icon)
+
+    def test_every_hub_server_in_the_brief_resolves(self):
+        expected = {
+            "so__hn": "hackernews", "so__reddit": "reddit", "so__rss": "rss", "so__telegram": "telegram",
+            "so__whatsapp": "whatsapp", "so__x": "x", "rf__youtube": "youtube", "rf__phunt": "producthunt",
+            "pd__gcalendar": "googlecalendar", "pd__gdocs": "googledocs", "pd__gdrive": "googledrive",
+            "pd__gslides": "googleslides", "node_repl": "nodejs", "codex-computer-use": "codex-color",
+            "openaiDeveloperDocs": "openai", "dv__github": "github", "dv__linear": "linear",
+            "pd__notion": "notion", "sr__brave": "brave-color", "dv__supabase": "supabase",
+            "dv__sentry": "sentry", "dv__vercel": "vercel", "sr__exa": "exa-color", "tinyfish": "tinyfish-color"}
+        for sid, logo in expected.items():
+            self.assertEqual(_mcp_gate.icon_file(sid), f"harness-{logo}.svg", sid)
+
+    def test_every_logo_the_map_names_is_shipped(self):
+        for sid, logo in _mcp_gate.SERVER_LOGOS.items():
+            self.assertEqual(sid, sid.lower())
+            self.assertIsNotNone(_mcp_gate.icon_file(sid), logo)
+
+
+class TestGateLogosOnThePage(GateHome, unittest.TestCase):
+    def test_services_and_catalogue_take_warp_gates_icon(self):
+        self.services(svc("notion", icon="github"), svc("so__reddit"),
+                      catalogue=[{"id": "rf__phunt", "title": "Product Hunt", "icon": "producthunt"},
+                                 {"id": "dv__playwright", "title": "Playwright", "icon": "playwright"}])
+        d = self.get()
+        icons = {s["id"]: s["icon"] for s in d["services"] + d["catalogue"]}
+        self.assertEqual(icons, {"notion": "harness-github.svg", "so__reddit": "harness-reddit.svg",
+                                 "rf__phunt": "harness-producthunt.svg", "dv__playwright": None})
+
+    def test_per_harness_rows_carry_the_logo(self):
+        rows = {s["name"]: s["icon"] for s in mcp.get(self.ctx, {})["servers"]}
+        self.assertEqual((rows["notion"], rows["linear"]), ("harness-notion.svg", "harness-linear.svg"))
+
+
 class TestAssumeFlags(GateHome, unittest.TestCase):
     """The preview runs swe's own dry run with the G32 --assume flags and
     writes nothing, the hub file included."""
@@ -1131,6 +1185,17 @@ class TestGateScript(unittest.TestCase):
             line({ tools: null, keys: [] })]));""")
         self.assertEqual(got, ["24 tools · key saved", "8 tools · no key needed", "1 tool · keys saved",
                                "Needs MCP_NOTION_TOKEN", "Needs A and 1 more", "Tools not listed yet · no key needed"])
+
+    def test_a_logo_or_the_letter_as_the_mac_draws_it(self):
+        got = self.run_js("""process.stdout.write(JSON.stringify([
+          ["Notion", "dv__playwright", "so__x", "lazyweb", "  _x", "", "__"].map(gateLetter),
+          gateLogo({ icon: "harness-reddit.svg", title: "so__reddit" }),
+          gateLogo({ icon: "harness-codex-color.svg", title: "c" }, "mcp-row-logo"),
+          gateLogo({ icon: null, title: "dv__playwright" }, "mcp-row-logo")]));""")
+        self.assertEqual(got[0], ["N", "P", "X", "L", "X", "?", "?"])
+        self.assertIn('<img class="logo mono" src="/harness-reddit.svg"', got[1])
+        self.assertIn('class="mcp-gate-logo mcp-row-logo"><img class="logo" src="/harness-codex-color.svg"', got[2])
+        self.assertEqual(got[3], '<span class="mcp-gate-logo glyph mcp-row-logo" aria-hidden="true">P</span>')
 
     def test_reasons_come_from_the_word_warp_gate_sent(self):
         got = self.run_js("""process.stdout.write(JSON.stringify(

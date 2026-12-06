@@ -349,13 +349,25 @@ function gateCardLine(s) {
   return `${tools} · ${keys}`;
 }
 
-function gateLogo(item) {
+/* WarpGateIcon.letter: the letter for a service with no logo, the title's
+ * first, or for a title that is the id ("dv__playwright") the first after
+ * its prefix. */
+function gateLetter(title) {
+  const name = String(title || "");
+  const cut = name.lastIndexOf("__");
+  const ch = Array.from(cut >= 0 ? name.slice(cut + 2) : name).find((c) => /[\p{L}\p{N}]/u.test(c));
+  return (ch || "?").toUpperCase();
+}
+
+/* WarpGateIcon: the logo the page data names (`icon`, resolved by
+ * _mcp_gate.icon_file), or the letter on the subtle tile. */
+function gateLogo(item, cls = "") {
+  const extra = cls ? ` ${cls}` : "";
   if (item.icon) {
     const mono = item.icon.endsWith("-color.svg") ? "" : " mono";
-    return `<span class="mcp-gate-logo"><img class="logo${mono}" src="/${esc(item.icon)}" alt=""></span>`;
+    return `<span class="mcp-gate-logo${extra}"><img class="logo${mono}" src="/${esc(item.icon)}" alt=""></span>`;
   }
-  const letter = (item.title || item.id || "?").trim()[0] || "?";
-  return `<span class="mcp-gate-logo glyph" aria-hidden="true">${esc(letter.toUpperCase())}</span>`;
+  return `<span class="mcp-gate-logo glyph${extra}" aria-hidden="true">${esc(gateLetter(item.title || item.id))}</span>`;
 }
 
 function gateStateHtml(state) {
@@ -1237,7 +1249,7 @@ async function gateAddCustom() {
 }
 
 globalThis.mcpGate = {
-  view: gateView, switchHtml: gateSwitchHtml, bindSwitch: gateBindSwitch, render: gateRender,
+  view: gateView, logo: gateLogo, letter: gateLetter, switchHtml: gateSwitchHtml, bindSwitch: gateBindSwitch, render: gateRender,
   /* The Per harness view's warp-gate row: its switch is Connect. */
   openConnect() { gate.pendingConnect = true; gateSetView("gateway"); },
   /* The Per harness view wrote something: this view reads again next time. */
