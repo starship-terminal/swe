@@ -201,7 +201,7 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let changed = try await SweClient(runner: mode).gatewayMode(WarpGate.perServer)
         #expect(mode.calls == [["mcp", "gateway", "mode", "per_server", "--json"]])
         #expect(changed == WarpGateModeResult(mode: "per_server", changed: true,
-                                              sync: "swe mcp sync swe --all --force"))
+                                              sync: "swe mcp sync swe --all --gateway-only"))
     }
 
     @Test func theSyncReportCarriesTheGatewayFields() async throws {

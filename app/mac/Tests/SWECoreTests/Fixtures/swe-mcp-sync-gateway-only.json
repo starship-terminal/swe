@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "data": {
+    "source": "swe",
+    "dry_run": true,
+    "selected": [
+      "api",
+      "dv__playwright",
+      "notes"
+    ],
+    "targets": [
+      {
+        "name": "claude",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      },
+      {
+        "name": "claude-desktop",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "unsupported",
+        "gateway_services": [],
+        "gateway_removed": [],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": true
+      },
+      {
+        "name": "cursor",
+        "added": [],
+        "updated": [
+          "api",
+          "notes"
+        ],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "off",
+        "gateway_services": [],
+        "gateway_removed": [],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      },
+      {
+        "name": "copilot",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      },
+      {
+        "name": "opencode",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      },
+      {
+        "name": "codex",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      },
+      {
+        "name": "droid",
+        "added": [],
+        "updated": [],
+        "skipped": [],
+        "pruned": [],
+        "unsupported": [],
+        "via_gateway": [],
+        "gateway_entry": "added",
+        "gateway_services": [
+          "api",
+          "notes"
+        ],
+        "gateway_removed": [
+          "api",
+          "notes"
+        ],
+        "gateway_header": null,
+        "disabled": [],
+        "local_only": false
+      }
+    ],
+    "adopted": [],
+    "gateway_only": true,
+    "gateway_services": [
+      "api",
+      "notes"
+    ],
+    "catch_up": {
+      "targets": [
+        {
+          "name": "claude",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        },
+        {
+          "name": "cursor",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        },
+        {
+          "name": "copilot",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        },
+        {
+          "name": "opencode",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        },
+        {
+          "name": "codex",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        },
+        {
+          "name": "droid",
+          "added": [
+            "dv__playwright",
+            "remote"
+          ],
+          "updated": [],
+          "removed": []
+        }
+      ],
+      "error": null
+    }
+  }
+}
