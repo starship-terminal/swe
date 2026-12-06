@@ -532,3 +532,19 @@
     - "each guard removed in turn fails a test"
   tier: implement-hard
   est_runtime: 240m
+
+- id: G35
+  title: "Session settings sheet: a model chip in the composer bar that opens a sheet for the model, effort and plan mode"
+  status: done
+  depends_on: [G13, G34]
+  owns:
+    - "app/web-session/src/composer/settings/**"
+    - "docs/specs/G35-session-settings.md"
+  questions: []
+  verify:
+    - "pnpm typecheck && pnpm lint:tokens && pnpm test && pnpm build in app/web-session"
+    - "each guard removed in turn fails a test"
+    - "a real hub on a throwaway HOME: open the sheet, change the model, see the hub's value come back"
+    - "screens: settings-* at desktop 1280 and phone 390, light and dark"
+  tier: implement-standard
+  est_runtime: 180m

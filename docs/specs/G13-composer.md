@@ -144,7 +144,7 @@ none with a visible word:
   a line. On a touch screen (`pointer: coarse`) Enter adds a line and Ctrl or
   Cmd+Enter sends.
 - a slot for the model chip: `ComposerProps.chip`, a `ReactNode` drawn between
-  the box and the buttons, `null` now. Nothing is drawn, not a disabled chip.
+  the box and the buttons. Empty in G13: nothing is drawn, not a disabled chip. [G35](G35-session-settings.md) fills it with the settings chip.
 - right, idle: one filled round **Send** (arrow up).
 - right, a reply running (`openTurn` is set, or the phase is `running` or
   `waiting`): **Stop** (a square on a danger-coloured circle; posts `interrupt`,
