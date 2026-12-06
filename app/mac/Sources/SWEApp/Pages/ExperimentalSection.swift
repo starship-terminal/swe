@@ -19,7 +19,7 @@ struct ExperimentalSection: View {
                               detail: "How a session opens from the Sessions page.") {
                 SettingsCard {
                     SettingRow(title: "New session view",
-                               detail: "Open sessions in the view the web app uses, loaded from swe on this Mac. Off keeps the native chat; the new view has an Old chat button either way.") {
+                               detail: "Open sessions in the view the web app uses, loaded from swe on this Mac. Off keeps the native chat. With it on, Old chat switches one session back.") {
                         HStack(spacing: 12) {
                             Badge("Experimental")
                             SettingSwitch(title: "New session view", isOn: $sessionWebView)

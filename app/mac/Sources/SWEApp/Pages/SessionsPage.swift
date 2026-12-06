@@ -75,7 +75,10 @@ private struct SessionsContent: View {
             if let chat {
                 HStack(alignment: .top, spacing: 24) {
                     Group {
-                        if sessionWebView, nativeChatRow != chat.id {
+                        // A mirrored copy stays in the native chat, as G14
+                        // keeps it in the web app's old chat: the view has
+                        // no words for a copy swe restored.
+                        if sessionWebView, !chat.session.mirrored, nativeChatRow != chat.id {
                             SessionWebPage(row: chat,
                                            title: model.hubOverlay.title(for: chat) ?? chat.session.title ?? chat.session.id,
                                            onBack: { self.chat = nil }, onDetails: { detail = chat },

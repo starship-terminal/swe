@@ -19,7 +19,7 @@ Status: built, behind Settings › Experimental › New session view (UserDefaul
 | off | the native chat, as before | nothing new |
 | on | the new view, beside the same session rail | a bar: "Sessions" back (⌘[), a "New session view" badge, "Old chat", Details |
 
-"Old chat" shows the native chat for that session until another session is picked; opening it again from the list shows the new view (G14's choice is per link too). The page's own header names the session (project / title) and its connection, so the native bar carries no title.
+A mirrored copy (`mirrored`, a session swe restored from its transcript mirror) always opens in the native chat, as G14 keeps it in the web app's old chat. "Old chat" shows the native chat for that session until another session is picked; opening it again from the list shows the new view (G14's choice is per link too). The page's own header names the session (project / title) and its connection, so the native bar carries no title.
 
 ## How the page loads
 
