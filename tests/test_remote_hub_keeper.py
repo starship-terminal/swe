@@ -1673,8 +1673,12 @@ class TestContinueInSwe(KeeperHubCase):
         self.assertEqual(sorted(a[0] for a in answers), [200, 200])
         self.assertEqual(len(self.specs), 1)
         self.assertEqual(len(self.keepers), 1)
-        self.assertEqual(sorted(a[1]["note"] for a in answers),
-                         ["already continued in SWE", "continued in SWE"])
+        # One press took it; the other found it taken (by the lock, or
+        # by the row already saying attached when it arrived late).
+        notes = [a[1]["note"] for a in answers]
+        self.assertEqual(notes.count("continued in SWE"), 1)
+        self.assertIn(sorted(notes)[0], ("already attached",
+                                         "already continued in SWE"))
 
     def test_the_row_says_which_path_a_continue_takes(self):
         status, out = self.call("GET", f"/v1/sessions?key={self.key}")
