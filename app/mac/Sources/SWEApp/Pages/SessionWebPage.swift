@@ -111,14 +111,17 @@ struct SessionWebPage: View {
 enum MacSessionWeb {
     /// The page-facing host: `swe-hub://local/`.
     static let endpointID = "local"
-    /// Fixed, not derived from the port: a loopback API that moved port
-    /// keeps the page's IndexedDB (outbox, drafts).
-    static let dataStoreID = HubEndpoint.dataStoreID(named: "mac-local")
+    /// Fixed by the home, not the port: a loopback API that moved port keeps
+    /// the page's IndexedDB (outbox, drafts), and a scratch home
+    /// (`SWE_APP_HOME`) never shares the real one's waiting messages.
+    static func dataStoreID(home: URL) -> UUID {
+        HubEndpoint.dataStoreID(named: "mac-local:\(home.standardizedFileURL.path)")
+    }
 
     static func makeModel(home: URL = AppHome.url()) -> SessionWebModel {
         let file = LocalAPIFile(home: home)
         let cache = DiskShellCache(directory: home.appending(path: ".swe/cache/session-web/local"))
-        return SessionWebModel(endpointID: endpointID, dataStoreID: dataStoreID, cache: cache) {
+        return SessionWebModel(endpointID: endpointID, dataStoreID: dataStoreID(home: home), cache: cache) {
             file.read().target
         }
     }

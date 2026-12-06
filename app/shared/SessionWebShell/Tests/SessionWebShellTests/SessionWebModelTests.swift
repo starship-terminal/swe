@@ -158,6 +158,28 @@ struct SessionWebModelTests {
         await until("ready") { model.phase == .ready }
     }
 
+    @Test func aSlowLoadIsNotCancelledByTheRetryTimer() async throws {
+        // The page takes 1 s to answer; the timer ticks every 100 ms. Each
+        // tick used to start another load and cancel the one in flight.
+        let hub = TinyHub { request in
+            if request.path.hasPrefix("/session/") {
+                Thread.sleep(forTimeInterval: 1)
+                return .html(Self.page)
+            }
+            return .json(#"{"ok":true}"#)
+        }
+        try await hub.start()
+        defer { hub.stop() }
+        let source = Source(.unavailable(.notStarted))
+        let model = model(source)
+        defer { model.stop() }
+        model.open(key: "claude:slow")
+        #expect(model.phase == .unavailable(.notStarted))
+        source.target = .hub(origin: hub.origin, credential: Self.token)
+        await until("ready") { model.phase == .ready }
+        #expect(hub.requests.filter { $0.path == "/session/" }.count == 1)
+    }
+
     @Test func aHubThatMovedPortIsFollowed() async throws {
         let first = Self.hub()
         try await first.start()

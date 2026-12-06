@@ -246,6 +246,10 @@ public final class SessionWebModel {
     /// One retry tick: try again while there is nothing to show, follow a
     /// hub that moved, and reload once a refused credential has changed.
     func tick() {
+        // A quiet retry still loading keeps the published phase: let it
+        // finish (the handler gives it 6 s) rather than cancel it with
+        // another load every tick.
+        if load.phase == .loading { return }
         switch phase {
         case .unavailable, .unreachable:
             start(quiet: true)

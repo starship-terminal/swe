@@ -95,7 +95,6 @@ private struct SessionsContent: View {
                     }
                         .frame(maxWidth: .infinity)
                         .onChange(of: app.navReselects) { self.chat = nil }
-                        .onChange(of: chat.id) { nativeChatRow = nil }
                     SessionRail(model: model, current: chat, select: { self.chat = $0 })
                         .frame(width: 220)
                         .padding(.trailing, 40)
@@ -105,6 +104,9 @@ private struct SessionsContent: View {
                 listPage
             }
         }
+        // "Old chat" lasts for one open: closing the chat or opening another
+        // session brings the new view back.
+        .onChange(of: chat?.id) { nativeChatRow = nil }
         .cardSheet(item: $detail) { row in
             SessionDetail(row: row, title: model.hubOverlay.title(for: row),
                           resume: { resume(row) }, restore: { restore(row) }, close: { detail = nil })
@@ -308,6 +310,10 @@ private struct SessionsContent: View {
         guard row.location == .local else { return detail = row }
         let key = HubSessionRow.key(harness: row.session.harness, id: row.session.id)
         if app.hub.opensChat(key) { return chat = row }
+        // The new view has its own screens for a hub that is down (the saved
+        // page, a first launch, no service): with the switch on, a down hub
+        // still opens it rather than Details.
+        if sessionWebView, !row.session.mirrored, app.hub.keys == .unavailable { return chat = row }
         // The list may predate a session started since.
         Task {
             await app.hub.refreshKeys()

@@ -19,7 +19,7 @@ Status: built, behind Settings › Experimental › New session view (UserDefaul
 | off | the native chat, as before | nothing new |
 | on | the new view, beside the same session rail | a bar: "Sessions" back (⌘[), a "New session view" badge, "Old chat", Details |
 
-A mirrored copy (`mirrored`, a session swe restored from its transcript mirror) always opens in the native chat, as G14 keeps it in the web app's old chat. "Old chat" shows the native chat for that session until another session is picked; opening it again from the list shows the new view (G14's choice is per link too). The page's own header names the session (project / title) and its connection, so the native bar carries no title.
+With the switch on, a row on this Mac opens the new view even while the hub is down (the list's own read found no hub), so its saved page or its native screen shows instead of Details. A mirrored copy (`mirrored`, a session swe restored from its transcript mirror) always opens in the native chat, as G14 keeps it in the web app's old chat. "Old chat" shows the native chat for that session until another session is picked; opening it again from the list shows the new view (G14's choice is per link too). The page's own header names the session (project / title) and its connection, so the native bar carries no title.
 
 ## How the page loads
 
@@ -37,7 +37,7 @@ SessionWebPage ── SessionWebModel ── SessionWebController ── WKWebVi
 1. `MacSessionWeb.makeModel` reads `<home>/.swe/data/remote/local.json` (the home is `AppHome`, so `SWE_APP_HOME` moves it). `url` is the address: the port is never assumed (8476, or `remote.local_port`, or any free port with `0`). Only `http://` on 127.0.0.1, localhost or [::1] with a port is accepted; a token with a space or control byte is refused, so it can never split a header.
 2. The page is `swe-hub://local/session/?key=<key>`. The handler rewrites every request to the API's origin and adds the token. Nothing the page can read carries it (G2's rules: no URL, response header or cache file).
 3. The credential is read per request through `LocalAPIFile`, which `stat`s the file and parses it again only when its time, size or inode changed. A token that changed in the file is used by the next request with no reload.
-4. The page's web data (IndexedDB outbox, drafts) is in a persistent `WKWebsiteDataStore` whose id comes from a fixed name (`HubEndpoint.dataStoreID(named: "mac-local")`), not from the port: an API that moved port keeps it.
+4. The page's web data (IndexedDB outbox, drafts) is in a persistent `WKWebsiteDataStore` whose id comes from a fixed name with the home in it (`HubEndpoint.dataStoreID(named: "mac-local:<home>")`), not from the port: an API that moved port keeps it, and a scratch home (`SWE_APP_HOME`) never shares the real one's waiting messages.
 5. The shell's offline copies are in `<home>/.swe/cache/session-web/local/` (`DiskShellCache`: 8 MiB per answer, 64 MiB on disk).
 
 The local API serves `/session/`, `/tokens.css` and the hub's `/v1/sessions` routes, `/v1/status`, `/v1/events`, `/v1/machines`, `/v1/folders`, `/v1/inbox` and `/v1/launches/*`, and checks that `Host` is loopback and `Origin` (when sent) equals `http://<Host>`. The handler's `Origin` is the API's own, so the check passes.
@@ -56,7 +56,7 @@ Every state but `ready` has native words. A spinner, not a blank page, covers th
 | `unavailable(.notStarted)` | no `local.json`: neither `swe remote serve` nor `swe remote agent` has run as this account | "This Mac's session service hasn't started", and how to start it | yes, once the file appears |
 | `unavailable(.notBound)` | `local.json` has a token and no `url`: the API could not bind its port | "…couldn't open its port", and `remote.local_port` | yes, once the file names an address |
 | `unavailable(.unreadable)` | the file is not what swe writes | "SWE can't read where the session service is" | yes, once the file is good |
-| `refused` | the API answered 401 or 403 | "The session service refused SWE" | yes, when the token in the file changes |
+| `refused` | the API answered 401 or 403, for the page or for a request the page made (including its first, while it loads) | "The session service refused SWE" | yes, when the token in the file changes |
 | `notBuilt` | the API answered 503 for the page: this swe has no bundle | "This copy of swe has no new session view", Use the old chat | no |
 | `broken(words)` | the page answered another error, or loaded and drew no `.swe-sv` within 6 s (G14's check) | "The session view didn't load" and the words | no |
 
@@ -82,7 +82,7 @@ WebKit hands its navigation delegate a plain `URLResponse` for a custom scheme, 
 
 | Check | Result |
 |---|---|
-| `swift test` in `app/shared/SessionWebShell` (`swift test --filter SessionWeb` runs the same suites) | 82 tests pass: the reducer's matrix (`SessionWebPhaseTests`, every phase against 28 events, plus the table above), `local.json` parsing and the reader following an atomic rewrite (`LocalAPITests`), the handler's hooks, the saved-at header and the shared cache key (`SessionWebHooksTests`), and the model end to end against a real HTTP server on 127.0.0.1 with a real `WKWebView` (`SessionWebModelTests`: live with the token, a first launch that recovers by itself with no spinner flashing, down then saved copy then back, a changed token, a moved port, no record then a record, no bundle, a page that never drew) |
+| `swift test` in `app/shared/SessionWebShell` (`swift test --filter SessionWeb` runs the same suites) | 83 tests pass: the reducer's matrix (`SessionWebPhaseTests`, every phase against 28 events, plus the table above), `local.json` parsing and the reader following an atomic rewrite (`LocalAPITests`), the handler's hooks, the saved-at header and the shared cache key (`SessionWebHooksTests`), and the model end to end against a real HTTP server on 127.0.0.1 with a real `WKWebView` (`SessionWebModelTests`: live with the token, a first launch that recovers by itself with no spinner flashing, a slow load the retry timer does not cancel, down then saved copy then back, a changed token, a moved port, no record then a record, no bundle, a page that never drew) |
 | `swift build` and `script/build-app.sh debug` in `app/mac` | pass |
 | `app/web-session`: `pnpm typecheck`, `pnpm test`, `pnpm build` | pass (1,254 tests); the build leaves the committed bundle unchanged. Nothing under `app/web-session` changed |
 | The debug app against `swe remote serve` on a throwaway HOME (`SWE_APP_HOME`), the fake Claude agent, `remote.local_port 0` (the API landed on a random port) | the screenshots listed in the PR: switch off, switch on with a live session, the hub down (reconnecting, then the saved copy), a first launch with nothing cached, and no `local.json`, in light and dark |
@@ -95,7 +95,7 @@ WebKit hands its navigation delegate a plain `URLResponse` for a custom scheme, 
 4. **The bridge.** `sweNative.back()` goes back and `open(key)` opens another session; `wake()` does nothing on the Mac (the page's own retries and the model's timer cover it). The page does not call any of them yet.
 5. **One web view per page.** Leaving the Sessions page drops the web view; opening a session again starts its WebContent process again. Switching sessions from the rail keeps it.
 6. **Outside `owns`.** `SessionsPage.swift` and `ExperimentalSection.swift` gained a switch each; nothing else in them changed.
-7. **CI.** `mac-unit-tests.yml` runs on `app/mac/**` only, and the Mac app's test script does not run the shared package's tests: a change under `app/shared/**` alone is covered by the nightly `native.yml` only.
+7. **CI.** `ios-unit-tests.yml` runs the shared package's `swift test` on pull requests that change `app/shared/SessionWebShell/**`, and `native.yml` runs it nightly. `mac-unit-tests.yml` builds the Mac app on `app/mac/**` changes only, so a change to the shared package alone does not rebuild the Mac app before merge.
 
 ## What G18 must know
 

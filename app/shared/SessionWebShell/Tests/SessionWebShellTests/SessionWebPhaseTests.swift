@@ -152,8 +152,28 @@ import Testing
             #expect(Self.after(phase, .response(status: 401, source: .network)) == .refused)
             #expect(Self.after(phase, .response(status: 403, source: .network)) == .refused)
         }
-        // While loading, answers are the page's own files: the document decides.
+        // While loading the spinner stays, but the load ends refused: the
+        // page's first API call was refused and its client will not retry.
         #expect(Self.after(.loading, .response(status: 401, source: .network)) == .loading)
+        var load = SessionWebLoad()
+        for event: ShellEvent in [.loadStarted, .mainDocument(status: 200, source: .network, savedAt: nil),
+                                  .response(status: 200, source: .network), .response(status: 403, source: .network),
+                                  .loadFinished] {
+            load.apply(event)
+        }
+        #expect(load.phase == .refused)
+        // A new load forgets it.
+        for event: ShellEvent in [.loadStarted, .mainDocument(status: 200, source: .network, savedAt: nil),
+                                  .loadFinished] {
+            load.apply(event)
+        }
+        #expect(load.phase == .ready)
+        // A refusal answered from the cache is no refusal by the hub.
+        var cached = SessionWebLoad()
+        for event: ShellEvent in [.loadStarted, .response(status: 401, source: .cache), .loadFinished] {
+            cached.apply(event)
+        }
+        #expect(cached.phase == .ready)
     }
 
     @Test func aPageThatNeverDrewIsBroken() {

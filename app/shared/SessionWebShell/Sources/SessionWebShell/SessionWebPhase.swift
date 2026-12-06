@@ -120,6 +120,9 @@ public struct SessionWebLoad: Equatable, Sendable {
     public private(set) var phase: SessionWebPhase = .loading
     /// The main document's source and saved time, once it answered.
     private var document: (source: ShellSource, savedAt: Date?)?
+    /// A request the page made while loading was refused (401 or 403): the
+    /// page's client stops there, so the load ends refused, not ready.
+    private var refusedWhileLoading = false
 
     /// The script the host runs once the page has loaded: whether the
     /// session view mounted (its root carries `.swe-sv`, the class G14's
@@ -134,12 +137,14 @@ public struct SessionWebLoad: Equatable, Sendable {
     public static func == (lhs: SessionWebLoad, rhs: SessionWebLoad) -> Bool {
         lhs.phase == rhs.phase && lhs.document?.source == rhs.document?.source
             && lhs.document?.savedAt == rhs.document?.savedAt
+            && lhs.refusedWhileLoading == rhs.refusedWhileLoading
     }
 
     /// The host has no hub to load from.
     public mutating func markUnavailable(_ reason: SessionWebUnavailable) {
         phase = .unavailable(reason)
         document = nil
+        refusedWhileLoading = false
     }
 
     public mutating func apply(_ event: ShellEvent) {
@@ -147,6 +152,7 @@ public struct SessionWebLoad: Equatable, Sendable {
         case .loadStarted:
             phase = .loading
             document = nil
+            refusedWhileLoading = false
 
         case .mainDocument(let status, let source, let savedAt):
             switch status {
@@ -159,7 +165,9 @@ public struct SessionWebLoad: Equatable, Sendable {
 
         case .loadFinished:
             guard phase == .loading else { return }
-            if let document, document.source == .cache {
+            if refusedWhileLoading {
+                phase = .refused
+            } else if let document, document.source == .cache {
                 phase = .savedCopy(savedAt: document.savedAt)
             } else {
                 phase = .ready
@@ -186,6 +194,10 @@ public struct SessionWebLoad: Equatable, Sendable {
         case .response(let status, let source):
             guard source == .network else { return }
             switch phase {
+            case .loading:
+                // The page's own files load without a credential; a refusal
+                // here is its first API call, which it will not retry.
+                if status == 401 || status == 403 { refusedWhileLoading = true }
             case .ready, .savedCopy, .reconnecting:
                 if status == 401 || status == 403 {
                     phase = .refused
