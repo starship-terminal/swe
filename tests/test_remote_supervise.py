@@ -2299,6 +2299,14 @@ class TestFolderWriters(unittest.TestCase):
                                      registry=registry), [])
         self.assertEqual(self._found(mine, (851, 1, me, ["node", "/opt/tools/mine.js"]),
                                      registry=registry), [851])
+        # A script or program with a space in its name is one name.
+        spaced = {"a": {"capabilities": {"session": {"argv": ["node", "/opt/tools/Claude Code.js"]}}},
+                  "b": {"capabilities": {"acp": {"argv": ["/opt/My Tools/mine-cli", "--acp"]}}}}
+        self.assertEqual(supervise.harness_process_names("a", spaced), {"a", "Claude Code.js"})
+        self.assertEqual(supervise.harness_process_names("b", spaced), {"b", "mine-cli"})
+        self.assertEqual(self._found(_session(tool="a", path=str(self.work)),
+                                     (852, 1, me, ["node", "/opt/tools/Claude Code.js"]),
+                                     registry=spaced), [852])
         # An interpreter with no script names nothing.
         bare = {"mine": {"capabilities": {"acp": {"argv": ["python3"]}}}}
         self.assertEqual(supervise.harness_process_names("mine", bare), {"mine"})

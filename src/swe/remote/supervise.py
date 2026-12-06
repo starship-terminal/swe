@@ -1497,12 +1497,13 @@ def harness_process_names(tool_name: str, registry: dict | None = None) -> froze
                 if words:
                     # The name a running process shows: the program, or for
                     # an interpreter the script it runs, never the interpreter.
+                    # Taken whole: an argv word may hold a space.
                     shown = _program_names(words)
                     if _INTERPRETERS.match(shown[0]):
-                        if len(shown) > 1:
-                            add(shown[-1])
-                    else:
-                        add(shown[0])
+                        if len(shown) > 1 and shown[-1]:
+                            names.add(shown[-1])
+                    elif shown[0]:
+                        names.add(shown[0])
     try:
         from swe.remote import acp
         from swe.remote.adapters.fallback import SESSION_FALLBACK
