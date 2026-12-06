@@ -128,7 +128,10 @@ public struct WarpGateModePlan: Equatable, Sendable {
         if target.localOnly {
             return Row(harness: name, text: "Skipped: takes local servers only", changes: false, skipped: true)
         }
-        if target.gatewayEntry == "conflict" {
+        let touched = !target.added.isEmpty || !target.updated.isEmpty || !target.gatewayRemoved.isEmpty
+        if target.gatewayEntry == "conflict", !touched {
+            // Its shared servers keep an entry each; with none to write
+            // or take out, nothing in the file changes.
             return Row(harness: name, text: "Skipped: has its own server named warp-gate", changes: false,
                        skipped: true)
         }
@@ -147,6 +150,8 @@ public struct WarpGateModePlan: Equatable, Sendable {
         var addedSaid = false
         var removedSaid = false
         switch target.gatewayEntry {
+        case "conflict":
+            parts.append("keeps its own server named `warp-gate`")
         case "added":
             parts.append("adds `warp-gate`")
             changes = true

@@ -472,6 +472,8 @@ else (see [docs/json-contracts.md](../json-contracts.md)):
   reaches it, written where the entry goes (it reached every shared
   service, so each comes back), swapped for the server's own definition
   for a disconnected harness;
+- a `/mcp/<name>` URL of a server unshared since it was written,
+  swapped for the server's own definition;
 - nothing in a harness that takes local servers only, and nothing for a
   server the harness was never given or a definition it changed (that
   one is kept and counted as skipped).
@@ -483,7 +485,7 @@ Its dry run reports the rest apart, as `catch_up`: what the full
 |---|---|
 | Title | "Turn on Warp-Gate for N harnesses" (mode to `single`) or "Turn off Warp-Gate for N harnesses" (back to `per_server`). N counts the harnesses whose `warp-gate` entry the run adds, keeps or moves (on) or removes (off). "1 harness" when N is 1; "Turn on Warp-Gate" alone while the preview loads. |
 | Lead | On: "Each gets one entry, `warp-gate`, which reaches the M shared services. Nothing else in their configs changes." Off: "Each loses its `warp-gate` entry and gets its own entry back for each of the M shared services. Nothing else in their configs changes." M is `gateway_services` from the report ("service" when 1). |
-| Rows | One per harness: its icon and name, then what changes. "Adds `warp-gate`", plus "removes K per-server entries" only when it holds some (`gateway_removed`). "Removes `warp-gate`", plus "puts back K per-server entries" (`added`). "Already has `warp-gate`", "Moves `warp-gate` to the new port". "Keeps its own NAME" when a definition it changed stays (`skipped`). A disconnected harness (`off`) reads "Disconnected: K entries become their own copies" (`updated`), or "Skipped: disconnected" with nothing to change; any other harness with `updated` adds "rewrites K per-server entries". Skipped rows read "Skipped: takes local servers only" (`local_only`), "Skipped: has its own server named warp-gate" (`conflict`), and are muted. "No change" for anything else. |
+| Rows | One per harness: its icon and name, then what changes. "Adds `warp-gate`", plus "removes K per-server entries" only when it holds some (`gateway_removed`). "Removes `warp-gate`", plus "puts back K per-server entries" (`added`). "Already has `warp-gate`", "Moves `warp-gate` to the new port". "Keeps its own NAME" when a definition it changed stays (`skipped`). A disconnected harness (`off`) reads "Disconnected: K entries become their own copies" (`updated`), or "Skipped: disconnected" with nothing to change; any other harness with `updated` adds "rewrites K per-server entries". Skipped rows read "Skipped: takes local servers only" (`local_only`), "Skipped: has its own server named warp-gate" (`conflict` with nothing else to change; with changes the row reads "Keeps its own server named warp-gate" and then what changes, since its shared servers keep an entry each), and are muted. "No change" for anything else. |
 | Also out of sync | Shown only when `catch_up` has a row or an error: the heading "Also out of sync (not changed unless ticked)" and one unticked checkbox. Its label sums the catch-up: "Add N hub servers missing from H harnesses" (the distinct names in every row's `added`), a line with the first three names and "and N more", "Rewrite NAME in HARNESS" for each `updated` (grouped per harness), and "Remove NAME from HARNESS" for each `removed`. With `error` set the checkbox is disabled and the line says the full sync would stop, and why. |
 | Buttons | Cancel, and **Turn on** or **Turn off**. |
 

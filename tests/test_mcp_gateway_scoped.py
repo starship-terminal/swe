@@ -164,8 +164,12 @@ class TurnOffTest(ScopedCase):
         self.assertEqual(self.path_of("claude-desktop").read_bytes(), desktop)
 
     def test_the_gateway_off_hands_back_copies(self):
+        before = self.others("cursor")
         self.edit_hub(lambda d: d["gateway"].__setitem__("enabled", False))
         self.scoped()
+        # Only what the entry reached: never a server the hub has and the
+        # harness was never given.
+        self.assertEqual(self.others("cursor"), before)
         got = self.servers("cursor")
         self.assertNotIn("warp-gate", got)
         self.assertEqual(got["notes"], {"command": "node", "args": ["/srv/notes.js"]})
@@ -256,6 +260,31 @@ class PreviewTest(ScopedCase):
         result = self.scoped("--dry-run", "--assume-mode=single")
         self.assertIn("Also out of sync", result.stdout)
         self.assertIn("cursor: would add dv__playwright, remote", result.stdout)
+
+
+class UnshareTest(ScopedCase):
+    def test_a_preview_assuming_an_unshare_is_what_the_run_after_it_does(self):
+        # per_server: cursor holds /mcp/notes. Unsharing notes leaves that URL
+        # pointing at a server the gateway no longer serves.
+        preview = self.scoped_json("--dry-run", "--assume-unshared=notes")
+        self.edit_hub(lambda d: d["mcpServers"]["notes"].pop("shared"))
+        done = self.scoped_json()
+        for key in ("added", "updated", "skipped", "gateway_removed"):
+            self.assertEqual([r[key] for r in preview["targets"]],
+                             [r[key] for r in done["targets"]], key)
+        cursor = next(r for r in done["targets"] if r["name"] == "cursor")
+        self.assertEqual(cursor["updated"], ["notes"])
+        self.assertEqual(self.servers("cursor")["notes"]["command"], "node")
+        self.assertEqual(self.servers("cursor")["api"], url("api"))
+
+    def test_a_server_the_harness_changed_and_never_shared_says_nothing(self):
+        held = self.raw("cursor")
+        held["dv__playwright"] = {"command": "node", "args": ["mine.js"]}
+        self.write("cursor", held)
+        self.set_mode("single")
+        row = next(r for r in self.scoped_json()["targets"] if r["name"] == "cursor")
+        self.assertEqual(row["skipped"], [])
+        self.assertEqual(self.servers("cursor")["dv__playwright"]["args"], ["mine.js"])
 
 
 class RefusalTest(ScopedCase):

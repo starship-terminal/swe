@@ -153,6 +153,9 @@ import Testing
                 == "Skipped: takes local servers only")
         #expect(text(Target(name: "c", localOnly: true)) == "Skipped: takes local servers only")
         #expect(text(Target(name: "c", gatewayEntry: "conflict")) == "Skipped: has its own server named warp-gate")
+        // A harness with its own warp-gate still has its shared servers' entries settled.
+        #expect(text(Target(name: "c", updated: ["a", "b"], gatewayEntry: "conflict"))
+                == "Keeps its own server named `warp-gate`, rewrites 2 per-server entries")
         // nothing
         #expect(text(Target(name: "c")) == "No change")
     }

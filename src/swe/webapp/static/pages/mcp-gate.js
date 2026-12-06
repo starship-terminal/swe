@@ -592,7 +592,9 @@ function gateModeLead(plan, on) {
 function gateModeRow(row) {
   const entries = (n) => gatePlural(n, "per-server entry", "per-server entries");
   if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true, changes: false };
-  if (row.entry === "conflict") return { text: "Skipped: has its own server named warp-gate", skipped: true, changes: false };
+  // Its shared servers keep an entry each: skipped only with none to change.
+  const touched = row.added.length || row.updated.length || row.removed.length;
+  if (row.entry === "conflict" && !touched) return { text: "Skipped: has its own server named warp-gate", skipped: true, changes: false };
   if (row.entry === "off") {
     const n = row.updated.length;
     if (!n) return { text: "Skipped: disconnected", skipped: true, changes: false };
@@ -603,7 +605,8 @@ function gateModeRow(row) {
   let changes = false;
   const say = (text, change = true) => { parts.push(text); changes = changes || change; };
   let addedSaid = false, removedSaid = false;
-  if (row.entry === "added") {
+  if (row.entry === "conflict") say("keeps its own server named warp-gate", false);
+  else if (row.entry === "added") {
     say("adds warp-gate");
     if (row.removed.length) { say(`removes ${entries(row.removed.length)}`); removedSaid = true; }
   } else if (row.entry === "removed") {

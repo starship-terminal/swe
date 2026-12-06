@@ -1658,7 +1658,7 @@ def _gate_plan(target: str, target_servers: dict, gateway: dict,
 
 
 def _gateway_only_result(target: str, original: dict, planned: dict, hub: dict,
-                         source: str, entry_before: bool) -> tuple:
+                         source: str, entry_before: bool, reached: set[str]) -> tuple:
     """Cut a full forced plan for ``target`` back to the gateway's entries.
 
     ``original`` is what the harness file holds, ``planned`` what the full
@@ -1670,8 +1670,10 @@ def _gateway_only_result(target: str, original: dict, planned: dict, hub: dict,
       a ``/mcp/<name>`` URL (taken out, rewritten, or replaced by the
       server's own definition), or an unchanged copy of the hub's
       definition (taken out, or replaced by its URL);
-    - an entry where the harness holds none, only when the run takes the
-      ``warp-gate`` entry out of it: what the entry reached is handed back.
+    - for a shared server (``reached``: what the ``warp-gate`` entry can
+      stand for) where the harness holds none, an entry only when the run
+      takes the ``warp-gate`` entry out of it: what it reached is handed
+      back.
 
     Everything else stays as ``original`` holds it: a definition the
     harness changed (reported as skipped), a server never synced there,
@@ -1708,13 +1710,14 @@ def _gateway_only_result(target: str, original: dict, planned: dict, hub: dict,
         if held == plan:
             continue
         if not isinstance(held, dict):
-            if entry_went and plan is not None:
+            if entry_went and plan is not None and name in reached:
                 final[name] = plan
                 added.append(name)
             continue
         was = kind(name, held)
         if was == "other":
-            skipped.append(name)
+            if name in reached:
+                skipped.append(name)  # a second road the harness keeps
         elif plan is None:
             del final[name]
             removed.append(name)
@@ -1993,6 +1996,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                if hub_source else {"enabled": False, "port": 0, "mode": "per_server"})
     # Shared before any assumption below: a server unshared in a preview
     # may still sit in a harness as a /mcp/<name> entry to take back.
+    reached: set[str] = set()  # --gateway-only: what the warp-gate entry stands for
     shared_before = {n for n, cfg in source_servers.items()
                      if gateway_defaults.is_shared(cfg) and cfg.get("command")
                      and not cfg.get("url")}
@@ -2061,10 +2065,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             print(f"The hub has its own server named {gate_name}, so there is no gateway entry "
                   f"to settle. Rename it first: swe mcp rename {gate_name} <new>")
             return 1
-        # The servers a gateway entry can stand for: shared now, shared
-        # before the assumed change, or served by the gateway after it.
-        gate_set = sorted((set(shared_names) | shared_before | set(gate_services))
-                          & set(source_servers))
+        # Every hub server a /mcp/<name> entry can stand for (one run by a
+        # command): a server unshared since a sync still has its URL to
+        # take back, and a preview must choose exactly what the run after
+        # the change chooses, whatever it assumes. ``reached``: the ones
+        # the warp-gate entry can stand for, shared before or after.
+        gate_set = sorted(n for n, cfg in source_servers.items()
+                          if cfg.get("command") and not cfg.get("url"))
+        reached = set(shared_names) | shared_before | set(gate_services)
         source_servers = {n: source_servers[n] for n in gate_set}
         if report is not None:
             report["gateway_only"] = True
@@ -2146,7 +2154,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         held = held_servers[target].get(name)
         if isinstance(held, dict):
             return gateway_defaults.is_gateway_entry(name, get_mcp_handler(target).parse(held))
-        return entry_before[target] and not gate_plans[target]["in_place"]
+        return name in reached and entry_before[target] and not gate_plans[target]["in_place"]
 
     interactive = (not no_interactive) and sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -2477,7 +2485,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if gateway_only:
             (target_servers, added, updated, skipped, gateway_removed, via_gateway,
              unsupported) = _gateway_only_result(
-                target, original, target_servers, source_servers, source, entry_before[target])
+                target, original, target_servers, source_servers, source, entry_before[target],
+                reached)
         connected = gate["in_place"] and gate["wanted"]
         # With the token on, what the gateway entries this harness holds
         # after the run send: "written" (every one sends the token),

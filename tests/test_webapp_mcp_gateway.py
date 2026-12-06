@@ -1291,12 +1291,15 @@ class TestGateScript(unittest.TestCase):
           gateModeRow({ entry: null, local_only: false, added: ["a"], updated: [], removed: [], skipped: [] }),
           gateModeRow({ entry: "kept", local_only: false, added: [], updated: [], removed: [], skipped: ["x", "y", "z"] }),
           gateModeLead({ services: [] }, true).replace(/<[^>]+>/g, ""),
-          gateModeLead(null, false).replace(/<[^>]+>/g, "")]));"""), [
+          gateModeLead(null, false).replace(/<[^>]+>/g, ""),
+          gateModeRow({ entry: "conflict", local_only: false, added: [], updated: ["a", "b"], removed: [], skipped: [] })]));"""), [
             {"text": "Adds 1 per-server entry", "skipped": False, "changes": True},
             {"text": "Already has warp-gate, keeps its own x, y and z", "skipped": False, "changes": False},
             "Each gets one entry, warp-gate, which reaches the shared services. Nothing else in their configs changes.",
             "Each loses its warp-gate entry and gets its own entry back for each shared service. "
-            "Nothing else in their configs changes."])
+            "Nothing else in their configs changes.",
+            {"text": "Keeps its own server named warp-gate, rewrites 2 per-server entries",
+             "skipped": False, "changes": True}])
         self.assertEqual(got[14:20], [
             "Turn on Warp-Gate for 2 harnesses", "Turn off Warp-Gate", "Turn on Warp-Gate",
             "Turn off Warp-Gate for 1 harness",
