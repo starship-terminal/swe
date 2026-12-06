@@ -48,7 +48,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-from swe.paths import data_dir_for
+from swe.paths import data_dir_for, remote_dir_for
+# The redaction the adapters apply to text before it is logged: a diff
+# leaves the machine in the keeper's log and the hub's stream.
+from swe.reports.transcripts import _redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +77,9 @@ DIFF_MAX_LINES = 300
 EVENT_DIFF_CHARS = 48_000
 LIST_MAX = 1000
 EXACT_LINES = 5000
+# A file larger than this gets no line counts in a change set (reading
+# and splitting it is not worth holding the keeper's loop for).
+COUNT_MAX_BYTES = 4 << 20
 # Ids remembered as skipped or pruned, for a clearer refusal.
 GONE_KEPT = 500
 # Paths named in a refusal.
@@ -264,6 +270,17 @@ def _hash_fd(fd: int, limit: int) -> tuple[str, bytes]:
 
 class _TooBig(Exception):
     pass
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Every byte of ``data``: ``os.write`` may write fewer (a full disk
+    answers with a short count before it answers with an error)."""
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        view = view[n:]
 
 
 class _Folders:
@@ -518,11 +535,18 @@ class Store:
         tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
+            try:
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def index(self) -> dict:
         if self._index is None:
@@ -712,6 +736,29 @@ class Store:
         return removed
 
 
+def _keeper_alive(home: Path | None, slug: str) -> bool:
+    """Whether a keeper holds the session with this slug: its lock in
+    ``data/remote/keepers/<slug>`` is taken (the same slug names both
+    folders)."""
+    folder = remote_dir_for(home) / "keepers" / slug
+    if not folder.is_dir():
+        return False
+    try:
+        fd = os.open(folder / "keeper.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return True  # cannot tell: keep it
+    try:
+        import fcntl
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def diff_paths(a: dict[str, Entry], b: dict[str, Entry]) -> list[str]:
     """Paths whose entry differs between two states."""
     out = [p for p, e in b.items() if not e.same(a.get(p))]
@@ -750,7 +797,9 @@ def sweep(home: Path | None, keep: str, now: float, *,
     sized.sort(key=lambda t: t[0])
     total_all = sum(t[1] for t in sized)
     for used, size, d in sized:
-        if d.name == keep_slug:
+        if d.name == keep_slug or _keeper_alive(home, d.name):
+            # A running keeper holds this store in memory: never pulled
+            # from under it.
             continue
         if now - used > max_age or total_all > max_total:
             if os.path.exists(os.path.join(d.path, "restore.json")):
@@ -1131,8 +1180,13 @@ class Checkpoints:
                 item["to"] = b.token()
             if (a is not None and a.k == "b") or (b is not None and b.k == "b"):
                 item["big"] = True
-            elif (a is None or a.k == "f") and (b is None or b.k == "f"):
-                want = i < DIFF_FILES and self.clock() < budget_end
+            elif (a is None or a.k == "f") and (b is None or b.k == "f") \
+                    and self.clock() < budget_end \
+                    and max(a.size if a else 0, b.size if b else 0) \
+                    <= COUNT_MAX_BYTES:
+                # Past the budget nothing more is read: the rest of the
+                # files are listed without counts or diffs.
+                want = i < DIFF_FILES
                 try:
                     stats = file_diff(
                         path,
@@ -1142,6 +1196,12 @@ class Checkpoints:
                 except (OSError, zlib.error):
                     stats = {}
                 text = stats.pop("diff", None)
+                if text is not None:
+                    clean = _redact_secrets(text)
+                    # A redaction that took whole lines away would leave
+                    # hunk counts that lie: no diff then, only counts.
+                    text = clean if clean.count("\n") == text.count("\n") \
+                        else None
                 item.update(stats)
                 if text is not None and diff_chars + len(text) \
                         <= EVENT_DIFF_CHARS:
@@ -1179,7 +1239,11 @@ class Checkpoints:
         against the disk. Raises :class:`Refused`; writes nothing to
         the folder."""
         if self.store.journal_file.exists():
-            self.recover()
+            note = self.recover()
+            if self.store.journal_file.exists():
+                raise Refused("Nothing was restored: " + (
+                    note or "an earlier restore could not be undone yet."),
+                    "stuck")
         rows = self.store.rows()
         at = next((i for i, r in enumerate(rows)
                    if r.get("id") == checkpoint_id
@@ -1297,8 +1361,12 @@ class Checkpoints:
                 if isinstance(now, str) or not same(now, op.frm):
                     raise Refused(f"Nothing was restored: {op.path} changed "
                                   "while the restore ran.", "changed")
-                self._put(op)
+                # Counted as done before it is tried: a rename that
+                # went through and an fsync after it that failed must
+                # still be rolled back (the rollback looks at the disk,
+                # so a path that never changed is left alone).
                 done.append(op)
+                self._put(op)
             # Check, then record the result.
             entries = dict(prep.pre.entries)
             for op in prep.ops:
@@ -1311,12 +1379,23 @@ class Checkpoints:
                     entries.pop(op.path, None)
                 else:
                     entries[op.path] = now
+            # The result is recorded inside the guarded part: a store
+            # that cannot save it rolls the files back too.
+            snap = Snapshot(entries, time.time_ns())
+            row = self.store.save_state(snap, RESTORED, checkpoint_id="",
+                                        ts=self.wall(),
+                                        prev_entries=prep.pre.entries)
         except BaseException as exc:
-            left = self._rollback(prep.ops, done, made)
-            try:
-                os.unlink(self.store.journal_file)
-            except OSError:
-                pass
+            self.store._index = None  # reread: a failed save may be half in
+            self._last = None
+            left, stuck = self._rollback(prep.ops, done, made)
+            if not stuck:
+                try:
+                    os.unlink(self.store.journal_file)
+                except OSError:
+                    pass
+            # A path the rollback could not write keeps the journal: the
+            # next restore, or the next keeper, tries it again.
             if isinstance(exc, Refused):
                 if left:
                     exc.message += f" Left as they were: {_named(left)}."
@@ -1334,19 +1413,22 @@ class Checkpoints:
                     msg += f" Left as they were: {_named(left)}."
                 raise Refused(msg, "failed") from exc
             raise
-        snap = Snapshot(entries, time.time_ns())
-        row = self.store.save_state(snap, RESTORED, checkpoint_id="",
-                                    ts=self.wall(),
-                                    prev_entries=prep.pre.entries)
         self._last = (row["n"], entries)
         try:
             os.unlink(self.store.journal_file)
         except OSError:
             pass
         self._prune()
-        changes = self._changes(sorted(op.path for op in prep.ops),
-                                prep.pre.entries, entries, cause=RESTORE,
-                                checkpoint_id=prep.target["id"])
+        paths = sorted(op.path for op in prep.ops)
+        try:
+            changes = self._changes(paths, prep.pre.entries, entries,
+                                    cause=RESTORE,
+                                    checkpoint_id=prep.target["id"])
+        except Exception:  # the files are restored: say so, plainly
+            logger.exception("describing a restore's changes")
+            changes = {"files": [{"path": p, "kind": "modify"}
+                                 for p in paths[:LIST_MAX]],
+                       "cause": RESTORE, "checkpoint_id": prep.target["id"]}
         return Restored(pre_id, len(prep.ops), changes, prep.ops)
 
     def _stage(self, op: Op, made: list[str]) -> None:
@@ -1360,10 +1442,7 @@ class Checkpoints:
             data = self.store.get_object(to.d)
             fd = os.open(op.tmp, _NEW_FLAGS, 0o600, dir_fd=pfd)
             try:
-                view = memoryview(data)
-                while view:
-                    n = os.write(fd, view)
-                    view = view[n:]
+                _write_all(fd, data)
                 os.fchmod(fd, to.mode)
                 os.fsync(fd)
             finally:
@@ -1399,10 +1478,13 @@ class Checkpoints:
         self._put(op)
 
     def _rollback(self, ops: list[Op], done: list[Op],
-                  made: list[str]) -> list[str]:
+                  made: list[str]) -> tuple[list[str], list[str]]:
         """Undo ``done`` (each path back to its ``frm``), remove staged
-        files and made folders. The paths that could not be put back."""
-        left = []
+        files and made folders. Returns the paths left as they are
+        (changed by someone else since, or could not be written), and of
+        those the ones that could not be written."""
+        left: list[str] = []
+        stuck: list[str] = []
         for op in reversed(done):
             try:
                 now = probe(self.root, op.path)
@@ -1417,8 +1499,9 @@ class Checkpoints:
             except (OSError, Unsafe):
                 logger.exception("rolling back %s", op.path)
                 left.append(op.path)
+                stuck.append(op.path)
         self._clear(ops, made)
-        return left
+        return left, stuck
 
     def _clear(self, ops: Iterable[Op], made: list[str]) -> None:
         for op in ops:
@@ -1472,7 +1555,8 @@ class Checkpoints:
                               str(raw.get("tmp") or "")))
             except (KeyError, TypeError, ValueError):
                 continue
-        left = []
+        left: list[str] = []
+        stuck: list[str] = []
         for op in reversed(ops):
             if not path_ok(op.path):
                 continue
@@ -1487,10 +1571,16 @@ class Checkpoints:
                 try:
                     self._write_entry(op.path, op.frm)
                 except (OSError, Unsafe):
-                    left.append(op.path)
+                    stuck.append(op.path)
                 continue
             left.append(op.path)
         self._clear(ops, [str(d) for d in journal.get("dirs") or []])
+        if stuck:
+            # Kept: the next restore or keeper start tries these again.
+            return ("A restore was interrupted when the session's keeper "
+                    f"stopped, and {_count(len(stuck), 'file')} could not "
+                    f"be put back yet: {_named(stuck)}. It is tried again "
+                    "before the next restore and when the keeper starts.")
         try:
             os.unlink(self.store.journal_file)
         except OSError:

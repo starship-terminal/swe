@@ -121,6 +121,35 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
     else setState({ kind: "failed", message: result.note ?? "The restore did not run." });
   }, [state, commands]);
 
+  // A reconnect that caught up through a snapshot skips results: each catch-up while waiting asks the hub for this
+  // command's stored answer instead.
+  const waitingFor = state.kind === "waiting" ? state.commandId : null;
+  const waitingFiles = state.kind === "waiting" ? state.plan.files.length : 0;
+  const wasCaughtUp = useRef(caughtUp);
+  useEffect(() => {
+    const came = caughtUp && !wasCaughtUp.current;
+    wasCaughtUp.current = caughtUp;
+    if (!came || waitingFor === null) return;
+    let gone = false;
+    void store
+      .getState()
+      .lookupCommand(waitingFor)
+      .then((found) => {
+        if (gone || found === null) return;
+        setState((now) => {
+          if (now.kind !== "waiting" || now.commandId !== waitingFor) return now;
+          if (found.result !== undefined) {
+            return found.result.ok ? { kind: "done", files: waitingFiles } : { kind: "failed", message: found.result.note ?? "The restore did not run." };
+          }
+          if (found.receipt === "rejected") return { kind: "failed", message: found.reason ?? "The hub refused the restore." };
+          return now;
+        });
+      });
+    return () => {
+      gone = true;
+    };
+  }, [caughtUp, waitingFor, waitingFiles, store]);
+
   // Focus goes to the confirm when it opens, so a keyboard or screen reader lands on the list it must read.
   useEffect(() => {
     if (state.kind === "settling") confirmRef.current?.focus();

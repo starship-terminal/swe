@@ -1165,6 +1165,10 @@ class Keeper:
         adapter = self._adapter
         assert adapter is not None
         cid = item["command_id"]
+        # A turn that ended a moment ago, its end note still in the
+        # inbox: its after-snapshot first, or the new turn's would
+        # replace its before and its changes would be lost.
+        self._turn_done()
         point = self._checkpoint_before()
         try:
             turn_id = adapter.send_turn(_turn(item))

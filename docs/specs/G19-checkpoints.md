@@ -98,8 +98,13 @@ with no checkpoint is refused, because that change counts as made outside a turn
 
 The diffs at the end of a turn are budgeted too: 1 s, the first 200 changed files (path order), `DIFF_MAX_CHARS`
 8,000 and 300 lines per file, 48,000 characters for the whole event, and at most 1,000 files listed (`more`
-counts the rest). A file whose diff was not made still has its `+N −M`: an exact count when both sides are
-under 5,000 lines, else a count of lines that appear more often on one side than the other.
+counts the rest). A file whose diff was not made still has its `+N −M` while the 1 s lasts: an exact count when
+both sides are under 5,000 lines, else a count of lines that appear more often on one side than the other. Once
+the second is spent, or for a file over 4 MiB, nothing more is read: the file is listed without counts.
+
+A diff leaves the machine (the keeper's log, the hub's stream), so it goes through the same secret redaction as
+message text (`_redact_secrets`). A redaction that would take lines away drops the diff and keeps the counts. The
+stored file contents are never redacted: they are what a restore writes back.
 
 ## How it is stored and pruned
 
@@ -117,7 +122,8 @@ Pruning runs after each new state, never during a turn's start:
 - a session keeps its newest `MAX_STATES` (100) states, and none older than `MAX_AGE_S` (30 days);
 - objects no state and no cache names are removed every tenth state, and whenever states were dropped;
 - a session folder whose newest state is older than 30 days is removed, and while all sessions together hold
-  more than `MAX_TOTAL_BYTES` (4 GiB) the folders used least recently go first, never the running session's.
+  more than `MAX_TOTAL_BYTES` (4 GiB) the folders used least recently go first. A folder whose session has a
+  running keeper (its lock in `data/remote/keepers/<slug>/` is held) is never removed, nor one with a journal.
 
 A restore to a pruned checkpoint is refused: "That checkpoint was removed to save space."
 
@@ -157,14 +163,18 @@ start while it runs.
 9. **Commit**: snapshot the result as the `restored` state, check every planned path now has C's entry, log the
    events, delete the journal.
 
-**Failure half way.** Any error in steps 7 to 9 (a full disk, a permission, a file that changed in the moment
+**Failure half way.** Any error in steps 7 to 9 (saving the `restored` state included) (a full disk, a permission, a file that changed in the moment
 between its check and its rename) rolls back at once: every path the restore already changed, and that still holds
 what the restore wrote, is put back to its entry in P, temporary files and folders it made are removed, the journal is deleted, and the command's result
-says "Nothing was restored: <why>". A path that changed under the restore itself is left as it is and named.
+says "Nothing was restored: <why>". A path that changed under the restore itself is left as it is and named. A
+path the rollback cannot write (a full disk) keeps the journal: the next restore refuses until the rollback has
+been tried again and succeeded, and the next keeper start tries it too. Every small file the store writes is
+written in full (a short write is continued, never taken for the whole) and renamed into place.
 
 **Crash half way.** A keeper that dies with a journal on disk leaves the rollback to the next keeper of the
 session, before it starts the agent: for each path, one that has C's entry gets P's back, one that has P's is
-left, one that has neither is left and named. Then the journal goes and an `error` event (`restore_interrupted`,
+left, one that has neither is left and named. A path it cannot write keeps the journal for the next try. Then the
+journal goes and an `error` event (`restore_interrupted`,
 not fatal) says "A restore was interrupted when the session's keeper stopped. The files were put back as they
 were before it." The command had a receipt and no result; the hub's reconcile (G31) answers it "lost when the
 session's keeper stopped".
@@ -233,7 +243,9 @@ open; the connection is live and caught up; the row is not read-only.
 back", "Remove", "Bring back"), says that the conversation stays, and keeps its Restore button off for
 `SETTLE_MS` (500 ms), shown as a state; only a press of its own counts (`press.ts`). The second press posts once
 (a ref and an in-flight check), with `at` and `files`; the button then says "Restoring…" until the result or the
-refusal, which the confirm shows in place. A new change set while the confirm is open closes it ("The files
+refusal, which the confirm shows in place. A reconnect while it waits for the result catches up through a snapshot, which carries no command results: each
+catch-up then asks the hub for the command (`GET .../commands/{id}`, G31) and shows its stored result. A new
+change set while the confirm is open closes it ("The files
 changed while you were looking"), so a press never confirms a list the person did not read.
 
 **Untrusted text.** Paths and diff lines are text, never markup. The tree shows at most 1,000 files; a path is

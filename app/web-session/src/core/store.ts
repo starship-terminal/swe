@@ -131,6 +131,11 @@ export interface SessionStoreState {
   /** Whether the hub lists `checkpoint_restore` (null while not known): Restore is offered only then. */
   restoreSupported: boolean | null;
   /**
+   * What the hub stored for a command (`GET .../commands/{id}`, G31): its receipt, its reason and its result. Null
+   * when the hub does not know it or could not be asked. For a view waiting on a result a reconnect may have skipped.
+   */
+  lookupCommand(commandId: string): Promise<{ receipt?: string; reason?: string; result?: { ok: boolean; note?: string } } | null>;
+  /**
    * Change `model`, `effort` or `plan_mode` while the session runs (G34): `set_option` through
    * `POST .../command` with a fresh command id. The shown value changes only when the hub says so; until then the
    * change is `pending` in `sessionOptions`, and a refusal or failure is its `error`, in the hub's words. Asked
@@ -807,6 +812,25 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         return sendOption(name, value);
       },
 
+      lookupCommand: async (commandId) => {
+        let response: JsonResponse;
+        try {
+          response = await transport.json(sessionPath(key, `commands/${encodeURIComponent(commandId)}`));
+        } catch {
+          return null;
+        }
+        if (response.status !== 200) return null;
+        const body = (response.body ?? {}) as { command_id?: unknown; receipt?: unknown; reason?: unknown; result?: unknown };
+        if (body.command_id !== commandId) return null;
+        const raw = body.result as { ok?: unknown; note?: unknown } | null | undefined;
+        return {
+          ...(typeof body.receipt === "string" ? { receipt: body.receipt } : {}),
+          ...(typeof body.reason === "string" && body.reason !== "" ? { reason: body.reason } : {}),
+          ...(raw !== null && typeof raw === "object"
+            ? { result: { ok: raw.ok === true, ...(typeof raw.note === "string" && raw.note !== "" ? { note: raw.note } : {}) } }
+            : {}),
+        };
+      },
       restore: (checkpointId, at, files) =>
         gated((commandId) =>
           post("restore", {

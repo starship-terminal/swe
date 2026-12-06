@@ -117,10 +117,12 @@ function ChangesPanel({
       const first = inside[0];
       const last = inside[inside.length - 1];
       if (first === undefined || last === undefined) return;
-      if (event.shiftKey && document.activeElement === first) {
+      // Focus on something that is not in the list (the heading the sheet opens on) counts as before the first.
+      const at = inside.indexOf(document.activeElement as HTMLElement);
+      if (event.shiftKey && at <= 0) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && at === inside.length - 1) {
         event.preventDefault();
         first.focus();
       }

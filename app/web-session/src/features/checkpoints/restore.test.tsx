@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Frame } from "../../core";
+import { loadFixture } from "../../core/test-support";
 import { all, button, click, frame, play, q, settle, setup, text } from "../../session/test-harness";
 
 type T = ReturnType<typeof setup>;
@@ -129,6 +130,30 @@ describe("Restore", () => {
     expect(works.at(-1)).not.toContain("Worked");
   });
 
+  it("asks the hub for the result after a reconnect that skipped it", async () => {
+    const t = await scenario();
+    t.transport.on("/restore", () => ({ status: 200, body: { ok: true, receipt: "accepted", command_id: "x" } }), "POST");
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    await click(restoreButton(t));
+    const commandId = t.transport.posts("/restore")[0]?.["command_id"] as string;
+    expect(q(panel(t) as HTMLElement, "[data-restore=waiting]")).not.toBeNull();
+    t.transport.on(`/commands/${commandId}`, () => ({
+      status: 200,
+      body: { ok: true, command_id: commandId, op: "restore", receipt: "accepted", result: { ok: true, note: "Restored 3 files" } },
+    }));
+    // The stream drops; the next one catches up through a snapshot, which carries no command results.
+    const fixture = loadFixture("default");
+    await settle(() => void t.transport.last.end({ kind: "closed" }));
+    await settle(() => t.timers.advance(60_000));
+    const recorded = fixture.connections[0]?.frames[0] as unknown as { data: Record<string, unknown> & { messages: Frame[] } };
+    const messages = [...recorded.data.messages, ...turn(9, FILES).filter((f) => f.type !== "session.state")];
+    const snapshot = { ...recorded, data: { ...recorded.data, head: 99, state: "idle", open_turn: null, messages } } as unknown as Frame;
+    const state = frame("session.state", 0, { state: "idle", live: [], pending: [], head: 99, epoch: 0 });
+    await settle(() => void t.transport.last.send(snapshot, state));
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=done]"))).toBe("Restored 3 files.");
+  });
+
   it("shows the keeper's refusal in its own words and changes nothing else", async () => {
     const t = await scenario();
     const why = "Nothing was restored: 1 file changed outside the agent's turns: notes.md.";
@@ -226,8 +251,13 @@ describe("the panel", () => {
     expect(panel(t)?.dataset["changes"]).toBe("sheet");
     expect(panel(t)?.getAttribute("role")).toBe("dialog");
     expect(panel(t)?.getAttribute("aria-modal")).toBe("true");
-    // Tab goes round inside the sheet.
+    // Shift+Tab from the heading the sheet opens on stays inside it.
+    const heading = q(panel(t) as HTMLElement, "h2") as HTMLElement;
+    expect(document.activeElement).toBe(heading);
     const inside = all(panel(t) as HTMLElement, "button:not([disabled]), select");
+    await settle(() => heading.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true })));
+    expect(document.activeElement).toBe(inside.at(-1));
+    // Tab goes round inside the sheet.
     (inside.at(-1) as HTMLElement).focus();
     await settle(() => inside.at(-1)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })));
     expect(document.activeElement).toBe(inside[0]);

@@ -341,6 +341,39 @@ class TestKeeperRestore(CpKeeperCase):
         self.assertEqual((reply["status"], reply["reason"]),
                          ("rejected", "This session takes no checkpoints."))
 
+    def test_a_send_that_beats_the_turn_end_note_keeps_the_turn_s_changes(self):
+        # The end of turn 1 is logged, but its note to the loop is held
+        # back (as when a send is already in the inbox): the send that
+        # starts turn 2 must first close turn 1's checkpoint, or turn 1's
+        # change set is lost.
+        keeper = self.cp_keeper({"turns": [
+            [edit(write("notes.md", "turn one\n")), fake.say("one")],
+            [edit(write("new/made.txt", "turn two\n")), fake.say("two")]]})
+        held = []
+        real = keeper._note
+
+        def note(sink, what):
+            if what in ("turn_ended", "idle") and not held:
+                held.append(what)
+                return
+            if held and held[0] == "turn_ended" and what == "idle" \
+                    and len(held) == 1:
+                held.append(what)
+                return
+            real(sink, what)
+
+        keeper._note = note
+        feed = self.connect(keeper)
+        feed.live()
+        self.send(feed, "one")
+        feed.event("turn.ended")
+        self.send(feed, "two")
+        feed.event("message.completed", text="two")
+        feed.event("turn.ended")
+        sets = {e["turn_id"]: [f["path"] for f in e["data"]["files"]]
+                for e in feed.events("changes.updated")}
+        self.assertEqual(sets.get("t1"), ["notes.md"])
+
     def test_a_turn_the_agent_dies_in_still_logs_its_changes(self):
         keeper = self.cp_keeper({"turns": [
             [edit(write("notes.md", "half done\n")), fake.exit_agent()]]})

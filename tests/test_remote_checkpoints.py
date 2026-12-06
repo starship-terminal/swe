@@ -1060,5 +1060,158 @@ class TestScanReads(CpCase):
         self.assertNotIn("sub/a", snap.entries)
 
 
+class TestReviewFixes(AllOrNothing):
+    """One test per finding of the first review of G19's PR."""
+
+    def test_a_diff_leaves_the_machine_with_its_secrets_redacted(self):
+        self.put("settings.env", "NAME=app\n")
+        cp = self.points()
+        _cid, changes = self.turn(cp, "t1", lambda: self.put(
+            "settings.env",
+            "NAME=app\nOPENAI_API_KEY=sk-test-aaaaaaaaaaaaaaaaaaaaaaaa\n"))
+        diff = changes["files"][0]["diff"]
+        self.assertNotIn("sk-test-aaaa", diff)
+        self.assertIn("[REDACTED]", diff)
+        self.assertEqual(changes["files"][0]["added"], 1)
+
+    def test_a_short_write_is_finished_not_left_truncated(self):
+        real = os.write
+        calls = []
+
+        def short(fd, data):
+            calls.append(len(data))
+            return real(fd, bytes(data[:max(1, len(data) // 3)]))
+
+        target = Path(temp_dir(self)) / "record.json"
+        body = b"x" * 10_000
+        with mock.patch.object(cp_mod.os, "write", short):
+            cp_mod.Store._write(target, body)
+        self.assertEqual(target.read_bytes(), body)
+        self.assertGreater(len(calls), 1)
+
+    def test_a_rename_whose_fsync_fails_is_still_rolled_back(self):
+        cp, cid, pre = self.scene()
+        prep = cp.prepare(cid)
+        count = [0]
+
+        def put(op):
+            # The rename goes through; the fsync after it fails.
+            pfd, name = cp_mod._open_parent(cp.root, op.path)
+            try:
+                if op.to is None:
+                    os.unlink(name, dir_fd=pfd)
+                else:
+                    os.replace(op.tmp, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+            finally:
+                os.close(pfd)
+            count[0] += 1
+            if count[0] == 3:
+                raise OSError(errno.EIO, "Input/output error")
+
+        cp._put = put
+        with self.assertRaises(Refused) as ctx:
+            cp.apply(prep)
+        self.assertIn("Input/output error", ctx.exception.message)
+        self.assertEqual(walk(self.root), pre)
+        self.assertEqual(leftovers(self.root), [])
+
+    def test_a_result_the_store_cannot_save_rolls_the_files_back(self):
+        cp, cid, pre = self.scene()
+        prep = cp.prepare(cid)
+        real = cp.store.save_state
+
+        def save(snap, kind, **kw):
+            if kind == cp_mod.RESTORED:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(snap, kind, **kw)
+
+        cp.store.save_state = save
+        with self.assertRaises(Refused) as ctx:
+            cp.apply(prep)
+        self.assertEqual(ctx.exception.message,
+                         "Nothing was restored: No space left on device.")
+        self.assertEqual(walk(self.root), pre)
+        self.assertFalse(cp.store.journal_file.exists())
+
+    def test_a_rollback_that_cannot_write_keeps_its_journal(self):
+        cp, cid, pre = self.scene()
+        prep = cp.prepare(cid)
+        seen = []
+
+        def hook(path):
+            seen.append(path)
+            if len(seen) == 4:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        cp._before_apply = hook
+        real_write = cp._write_entry
+        cp._write_entry = mock.Mock(side_effect=OSError(errno.EACCES,
+                                                        "Permission denied"))
+        with self.assertRaises(Refused):
+            cp.apply(prep)
+        # The record stays, so the rollback can be tried again.
+        self.assertTrue(cp.store.journal_file.exists())
+        err = self.refused_keeping_journal(cp, cid)
+        self.assertEqual(err.code, "stuck")
+        # Once the disk lets it, the next try puts everything back.
+        cp._write_entry = real_write
+        cp._before_apply = None
+        note = cp.recover()
+        self.assertIn("put back as they were", note)
+        self.assertFalse(cp.store.journal_file.exists())
+        self.assertEqual(walk(self.root), pre)
+
+    def refused_keeping_journal(self, cp, cid):
+        with self.assertRaises(Refused) as ctx:
+            cp.prepare(cid)
+        return ctx.exception
+
+    def test_the_sweep_never_removes_a_live_keepers_store(self):
+        from swe.remote.keeper import discovery
+        cp = self.points()
+        self.turn(cp, "t1", lambda: self.put("a.txt", "x\n"))
+        other = "claude:another-live-session"
+        other_cp = Checkpoints(other, str(self.root), home=self.home)
+        self.turn(other_cp, "t1", lambda: self.put("a.txt", "y\n"))
+        keeper_dir = discovery.keeper_dir_for(other, self.home)
+        os.makedirs(keeper_dir, exist_ok=True)
+        fd = discovery.take_lock(keeper_dir)
+        try:
+            removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
+        finally:
+            os.close(fd)
+        self.assertNotIn(cp_mod._slug(other), removed)
+        self.assertTrue(other_cp.store.dir.exists())
+        # With its keeper gone, the same sweep may remove it.
+        removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
+        self.assertIn(cp_mod._slug(other), removed)
+
+    def test_the_diff_budget_stops_reading_once_spent(self):
+        class Clock:
+            t = 0.0
+
+            def __call__(self):
+                return self.t
+
+        clock = Clock()
+        for i in range(6):
+            self.put(f"f{i}.txt", f"{i}\n")
+        cp = self.points(clock=clock)
+        reads = []
+        real = cp.store.get_object
+
+        def get(digest):
+            reads.append(digest)
+            clock.t += 10.0  # every read spends the whole budget
+            return real(digest)
+
+        cp.store.get_object = get
+        _cid, changes = self.turn(cp, "t1", lambda: [
+            self.put(f"f{i}.txt", f"{i} changed\n") for i in range(6)])
+        self.assertEqual(len(changes["files"]), 6)
+        self.assertLessEqual(len(reads), 2)
+        self.assertNotIn("added", changes["files"][-1])
+
+
 if __name__ == "__main__":
     unittest.main()
