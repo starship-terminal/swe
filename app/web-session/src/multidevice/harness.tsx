@@ -7,7 +7,9 @@ import { createSessionStore, type Frame, type SessionStore } from "../core";
 import { MemoryStorage } from "../core/outbox-storage";
 import { drain, FakeEnvironment, FakeTimers, FakeTransport, loadFixture } from "../core/test-support";
 import { SessionView } from "../session/SessionView";
-import { DeviceDirectory, DeviceDirectoryProvider } from "./directory";
+import { DeviceDirectory, DeviceDirectoryProvider, type DeviceDirectoryOptions } from "./directory";
+
+type DeviceDirectoryOptionsTimers = NonNullable<DeviceDirectoryOptions["timers"]>;
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
@@ -31,7 +33,7 @@ afterEach(() => {
 export type Read = () => Promise<{ status: number; body: unknown }>;
 
 /** A session view under a directory that reads `read`. `provider: false` mounts it with no directory at all. */
-export function mountView(read: Read | null, over: { now?: () => number; provider?: boolean } = {}) {
+export function mountView(read: Read | null, over: { now?: () => number; provider?: boolean; timers?: DeviceDirectoryOptionsTimers } = {}) {
   const timers = new FakeTimers();
   const transport = new FakeTransport();
   const environment = new FakeEnvironment();
@@ -45,6 +47,7 @@ export function mountView(read: Read | null, over: { now?: () => number; provide
       return (read ?? (async () => ({ status: 404, body: undefined })))();
     },
     ...(over.now === undefined ? {} : { now: over.now }),
+    ...(over.timers === undefined ? {} : { timers: over.timers }),
   });
   const host = document.createElement("div");
   document.body.append(host);

@@ -88,6 +88,7 @@ export type ContinueResult =
   | { ok: true; commandId: string; queued: boolean; note: string }
   | Refusal
   | { ok: false; reason: "refused"; message: string; status: number; code: string }
+  /** No answer, or a server error (408, 5xx): the hub may have continued the session. `message` is the hub's own words when it had any. */
   | { ok: false; reason: "network"; message: string };
 
 /** Why `setOption` did not send a change, without touching the network. */
@@ -834,10 +835,13 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         }
         const text = body?.error?.message;
         const code = body?.error?.code;
+        const message = typeof text === "string" && text !== "" ? text : `The hub answered ${response.status}`;
+        // A gateway or server error does not say the attach failed: it may have run before the answer went wrong.
+        if (response.status >= 500 || response.status === 408) return { ok: false, reason: "network", message };
         return {
           ok: false,
           reason: "refused",
-          message: typeof text === "string" && text !== "" ? text : `The hub answered ${response.status}`,
+          message,
           status: response.status,
           code: typeof code === "string" ? code : "",
         };

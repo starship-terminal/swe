@@ -62,6 +62,13 @@ describe("parseDevices", () => {
     expect(parseDevices({ devices })?.size).toBe(500);
   });
 
+  it("prefers the name a device was given to the one it was paired with, and falls back when that is empty", () => {
+    const list = parseDevices({ devices: [{ id: "a", name: "iPhone", display_name: "Kai's iPhone" }, { id: "b", name: "iPad", display_name: "​" }, { id: "c", name: "Mac", display_name: 7 }] });
+    expect(list?.get("a")?.name).toBe("Kai's iPhone");
+    expect(list?.get("b")?.name).toBe("iPad");
+    expect(list?.get("c")?.name).toBe("Mac");
+  });
+
   it("cleans each name", () => {
     expect(parseDevices({ devices: [{ id: "d", name: "‮evil" }] })?.get("d")?.name).toBe("evil");
   });

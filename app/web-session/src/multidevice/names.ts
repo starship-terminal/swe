@@ -42,14 +42,16 @@ export function parseDevices(body: unknown): DeviceList | null {
   const answer = body as { devices?: unknown; signins?: unknown };
   if (!Array.isArray(answer.devices) && !Array.isArray(answer.signins)) return null;
   const list = new Map<string, Device>();
-  for (const [rows, nameField] of [
-    [rowsOf(answer.signins), "node_name"],
-    [rowsOf(answer.devices), "name"],
+  // A device renamed from its own settings keeps its paired `name` and gains a `display_name`: that is the one it was given.
+  for (const [rows, nameFields] of [
+    [rowsOf(answer.signins), ["node_name"]],
+    [rowsOf(answer.devices), ["display_name", "name"]],
   ] as const) {
     for (const row of rows) {
       const id = row["id"];
       if (typeof id !== "string" || id === "") continue;
-      list.set(id, { name: cleanName(row[nameField]), thisDevice: row["this_device"] === true });
+      const name = nameFields.map((field) => cleanName(row[field])).find((cleaned) => cleaned !== "") ?? "";
+      list.set(id, { name, thisDevice: row["this_device"] === true });
     }
   }
   return list;

@@ -119,6 +119,33 @@ describe("a message waiting in the queue", () => {
   });
 });
 
+describe("a device paired after the list was read", () => {
+  it("is named once the minute is up, on the caption that was already there", async () => {
+    let at = 1_000_000;
+    const due: (() => void)[] = [];
+    let known = [MAC];
+    const m = mountView(async () => ({ status: 200, body: { devices: known } }), { now: () => at, timers: { set: (callback) => void due.push(callback) as unknown as number, clear: () => {} } });
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("device-2")));
+    await settle();
+    await settle(() => void m.transport.last.send(...messageFrom("device-1").slice(-2)));
+    await settle();
+    expect(sentFrom(m)).toEqual(["Sent from another device"]);
+    known = [MAC, PHONE];
+    at += 61_000;
+    await settle(() => void due.splice(0).forEach((run) => run()));
+    expect(sentFrom(m)).toEqual(["Sent from Kai's iPhone"]);
+  });
+});
+
+describe("a device that was renamed", () => {
+  it("shows the name it was given, not the one it was paired with", async () => {
+    const m = mountView(devices({ id: "device-1", name: "iPhone", display_name: "Kai's iPhone", this_device: false }, MAC));
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("device-1")));
+    await settle();
+    expect(text(requestRow(m))).toContain("Allowed on Kai's iPhone");
+  });
+});
+
 describe("what the view does not know", () => {
   it("says nothing before the list has come, and does not guess", async () => {
     let release: (value: { status: number; body: unknown }) => void = () => {};

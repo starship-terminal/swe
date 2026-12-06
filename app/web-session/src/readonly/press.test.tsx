@@ -207,6 +207,17 @@ describe("what the bar says after a press", () => {
     expect(continueButton(m)?.textContent).toBe("Try again");
   });
 
+  it("does not call a server error a refusal: it says the session may or may not have been continued", async () => {
+    const m = mounted();
+    m.transport.on("/control", () => ({ status: 502, body: undefined }), "POST");
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    await click(continueButton(m));
+    expect(text(q(m.el, '[role="alert"]'))).toContain("may or may not have been continued");
+    expect(text(q(m.el, '[role="alert"]'))).toContain("The hub answered 502.");
+    expect(continueButton(m)?.textContent).toBe("Try again");
+  });
+
   it("says this device is not signed in on a 401, and posts the press once", async () => {
     const m = mounted();
     m.transport.on("/control", () => ({ status: 401, body: {} }), "POST");

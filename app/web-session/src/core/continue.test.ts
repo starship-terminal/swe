@@ -46,10 +46,23 @@ describe("continueInSwe", () => {
     expect(await store.getState().continueInSwe()).toEqual({ ok: false, reason: "refused", status: 409, code: "not_idle", message: "session is mid-turn; try again when it is idle" });
   });
 
-  it("says what the status was when the hub gave no words", async () => {
+  it("says what the status was when the hub gave no words, on a refusal", async () => {
     const { store, transport } = await setup();
-    transport.on("/control", () => ({ status: 502, body: undefined }), "POST");
-    expect(await store.getState().continueInSwe()).toEqual({ ok: false, reason: "refused", status: 502, code: "", message: "The hub answered 502" });
+    transport.on("/control", () => ({ status: 418, body: undefined }), "POST");
+    expect(await store.getState().continueInSwe()).toEqual({ ok: false, reason: "refused", status: 418, code: "", message: "The hub answered 418" });
+  });
+
+  it("does not call a server error a refusal: the session may have been continued, and the hub's words are kept", async () => {
+    for (const [status, body, message] of [
+      [502, undefined, "The hub answered 502"],
+      [503, { error: { code: "keeper_failed", message: "the keeper did not answer" } }, "the keeper did not answer"],
+      [408, undefined, "The hub answered 408"],
+      [500, {}, "The hub answered 500"],
+    ] as const) {
+      const { store, transport } = await setup();
+      transport.on("/control", () => ({ status, body }), "POST");
+      expect(await store.getState().continueInSwe()).toEqual({ ok: false, reason: "network", message });
+    }
   });
 
   it("says this device is not signed in on 401 and 403", async () => {

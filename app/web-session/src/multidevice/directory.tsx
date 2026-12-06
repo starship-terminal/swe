@@ -7,24 +7,46 @@ import { parseDevices, whoIs, type DeviceList, type Who } from "./names";
 
 /** A name the list lacks is looked up again at most this often: a device paired a moment ago has one. */
 export const REFRESH_MS = 60_000;
+/** How many times a missing device is looked for again, a minute apart, before the view stops asking for it. */
+export const RETRIES = 3;
+/** The most devices looked for at once. */
+const WANTED_MAX = 50;
 
 export interface DeviceDirectoryOptions {
   /** Reads the hub's `GET /v1/devices` answer; rejects when no answer came. */
   read(): Promise<{ status: number; body: unknown }>;
   now?: () => number;
+  /** Timers for the look-ups put off by the rate limit; the page's own by default. */
+  timers?: { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void };
 }
 
-/** The list, and the one request that fills it. Safe to call `load` and `missed` as often as a view likes. */
+/**
+ * The list, and the one request that fills it. A device an event names that the list lacks is looked for again:
+ * at once when the last read is old enough, else when it will be (a minute after it), and a few times more if
+ * it is still missing (a read that failed, or a device paired a moment ago).
+ */
 export class DeviceDirectory {
   private list: DeviceList | null = null;
   private listeners = new Set<() => void>();
   private busy = false;
   private at = Number.NEGATIVE_INFINITY;
+  private wanted = new Set<string>();
+  private gaveUp = new Set<string>();
+  private retries = 0;
+  private later: unknown = null;
 
   constructor(private readonly options: DeviceDirectoryOptions) {}
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  private after(ms: number): void {
+    const set = this.options.timers?.set ?? ((callback: () => void, delay: number) => globalThis.setTimeout(callback, delay));
+    this.later = set(() => {
+      this.later = null;
+      void this.load();
+    }, ms);
   }
 
   /** The current list: the same object until a load changes it. */
@@ -52,12 +74,32 @@ export class DeviceDirectory {
       // No answer: captions stay as they were.
     } finally {
       this.busy = false;
+      this.settleWanted();
     }
   }
 
-  /** An event named `by`: read the list if it has not been read, or lacks that id (it may be a device paired since). Rate limited. */
+  /** After a read: forget the devices it found, and look again in a minute for the rest, a few times. */
+  private settleWanted(): void {
+    for (const id of this.wanted) if (this.list?.has(id) === true) this.wanted.delete(id);
+    if (this.wanted.size === 0 || this.later !== null) return;
+    if (this.retries >= RETRIES) {
+      for (const id of this.wanted) this.gaveUp.add(id);
+      this.wanted.clear();
+      return;
+    }
+    this.retries++;
+    this.after(REFRESH_MS);
+  }
+
+  /** An event named `by`: read the list if it has not been read, or lacks that id (it may be a device paired since). */
   want(by: string): void {
-    if (this.list === null || !this.list.has(by)) void this.load();
+    if (this.list?.has(by) === true || this.wanted.has(by) || this.gaveUp.has(by)) return;
+    if (this.wanted.size < WANTED_MAX) this.wanted.add(by);
+    this.retries = 0;
+    if (this.busy || this.later !== null) return;
+    const wait = this.at + REFRESH_MS - this.now();
+    if (wait <= 0) void this.load();
+    else this.after(wait);
   }
 }
 

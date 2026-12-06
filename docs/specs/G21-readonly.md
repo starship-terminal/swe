@@ -39,7 +39,7 @@ One press is one post with one command id: `{op: "attach", mode: "auto", command
 | `pending` | "Continuing in SWE..." with a spinner; the sentence stays | off, aria-disabled, focus stays on it. Pressed again: nothing is sent |
 | `waiting` (202 from a satellite) | "Asked {machine} to continue this session. Waiting for it to answer." | off for `WAIT_MS` (30 s), then back as `idle` with "{machine} has not answered. Nothing has changed here yet." |
 | `refused` | the hub's message exactly as sent (`error.message`), and its code as small text | "Try again" (a new command id) |
-| `failed` (no answer, 5xx) | "The hub did not answer. The session may or may not have been continued: check before trying again." and the message if any | "Try again" |
+| `failed` (no answer, 408, 5xx: a gateway error does not say the attach failed) | "The hub did not answer. The session may or may not have been continued: check before trying again." and the message if any | "Try again" |
 | `unsent` (not live: connecting, reconnecting, offline, hub down, catching up) | the connection's own sentence from the store's refusal | off |
 | `live` | nothing: the row says `attached`, the composer is drawn, the timeline is unchanged | |
 
@@ -67,7 +67,7 @@ Pinned beyond the grid:
 
 ## Device captions
 
-`DeviceDirectory` loads `GET /v1/devices` once when the view mounts and again when a name is missing (at most once a minute). It reads `devices[].id/name/this_device` and `signins[].id/node_name/this_device`, and keeps nothing else.
+`DeviceDirectory` loads `GET /v1/devices` when an event first names a device, and again when a name is missing (at most once a minute): a look-up the minute put off runs when the minute is up, and a device still missing is looked for up to 3 more times a minute apart, then given up. It reads `devices[].id/display_name/name/this_device` (the name the device was given by `/v1/devices/rename` wins over the one it paired with) and `signins[].id/node_name/this_device`, and keeps nothing else.
 
 | Event | Caption | When shown |
 |---|---|---|
