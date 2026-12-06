@@ -1,4 +1,5 @@
 import type { CompactedItem, ErrorItem, LiveText, RequestItem } from "../core";
+import { useDeviceWords } from "../multidevice";
 import { cx, Icon, InlineText, Prose, Spinner, StateArrow } from "../ui";
 import { clip, plural } from "./format";
 import type { TurnFooter } from "./model";
@@ -84,6 +85,8 @@ const KIND_WORD: Record<string, string> = { command: "Command", plan: "Plan", qu
  */
 export function RequestRow({ item }: { item: RequestItem }) {
   const { text, arrow } = answerText(item);
+  // An answer another device gave says which (G21): "Allowed on iPhone".
+  const device = useDeviceWords(item.resolution?.source === "user" ? item.resolution.by : undefined);
   const data = item.event.data;
   const kind = item.event.type === "approval.requested" ? KIND_WORD[item.event.data.kind] : "Question";
   const open = item.resolution === undefined;
@@ -98,7 +101,7 @@ export function RequestRow({ item }: { item: RequestItem }) {
       {shown.hidden > 0 ? <p className="text-xs text-muted">{`${shown.hidden.toLocaleString("en-US")} more characters not shown.`}</p> : null}
       <p className="mt-1.5 flex items-center gap-1.5 text-xs text-secondary">
         <StateArrow colour={arrow} />
-        {text}
+        {device === null ? text : `${text} ${device.on}`}
       </p>
     </div>
   );

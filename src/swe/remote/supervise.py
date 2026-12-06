@@ -1327,6 +1327,319 @@ def _local_writer_pids(session: Session) -> list[int]:
     return pids
 
 
+class WriterCheckFailed(Exception):
+    """The processes on this machine could not be listed, so whether a
+    harness is still open in a folder is unknown."""
+
+
+def _proc_table(root: str = "/proc") -> list[tuple[int, int, int, list[str]]]:
+    """The process table read from ``/proc`` (Linux), with no ``ps``: a
+    service's PATH, or a minimal image, may not have one. The command
+    line is the real argv, split at the NUL bytes."""
+    table = []
+    try:
+        names = os.listdir(root)
+    except OSError as exc:
+        raise WriterCheckFailed("/proc could not be listed") from exc
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"{root}/{name}/cmdline", "rb") as fh:
+                raw = fh.read()
+            with open(f"{root}/{name}/status", encoding="utf-8",
+                      errors="replace") as fh:
+                status = fh.read()
+        except OSError:
+            continue  # exited since the listing
+        fields = {}
+        for line in status.splitlines():
+            key, _sep, value = line.partition(":")
+            if key in ("PPid", "Uid"):
+                fields[key] = value.split()
+        try:
+            ppid, uid = int(fields["PPid"][0]), int(fields["Uid"][0])
+        except (KeyError, IndexError, ValueError):
+            continue
+        argv = [tok.decode("utf-8", "replace") for tok in raw.split(b"\0")
+                if tok]
+        if argv:
+            table.append((int(name), ppid, uid, argv))
+    return table
+
+
+def _argv_of(command: str) -> list[str]:
+    """``ps``'s text for one process as an argv. ``ps`` prints the
+    arguments, it does not quote them: the text is split at white space
+    (never by shell rules, which an unmatched quote defeats), except that
+    a word that starts a path (``/...``) and is not a file is put back
+    together with the words after it, up to the first prefix that is one:
+    the program's path or a script's, with a space in its folder's name
+    (``node /Users/Kai Smith/bin/claude``)."""
+    tokens = command.split()
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token.startswith("/") and not os.path.exists(token):
+            for end in range(i + 2, len(tokens) + 1):
+                joined = " ".join(tokens[i:end])
+                if os.path.isfile(joined):
+                    token, i = joined, end - 1
+                    break
+        out.append(token)
+        i += 1
+    return out
+
+
+def _process_table() -> list[tuple[int, int, int, list[str]]]:
+    """``(pid, ppid, uid, argv)`` of every process: ``/proc`` on Linux,
+    ``ps`` elsewhere. Raises :class:`WriterCheckFailed` when neither
+    answers."""
+    if os.path.isdir("/proc/self"):
+        return _proc_table()
+    try:
+        done = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,uid=,command="],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WriterCheckFailed("ps did not answer") from exc
+    if done.returncode != 0:
+        raise WriterCheckFailed("ps failed")
+    table = []
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            table.append((int(parts[0]), int(parts[1]), int(parts[2]),
+                          _argv_of(parts[3])))
+        except ValueError:
+            continue
+    return table
+
+
+# Programs that run a script: the harness shows up as the script they were
+# given (`node /opt/homebrew/bin/claude`), not as the program.
+_INTERPRETERS = re.compile(
+    r"^(node|nodejs|bun|deno|tsx|ts-node|ruby|perl|php|sh|bash|zsh|dash|fish"
+    r"|python[0-9.]*|pypy[0-9.]*|env)$")
+
+
+def _program_names(argv: list[str]) -> list[str]:
+    """The names a process answers to: its program's basename and, for an
+    interpreter, the basename of the script it was given (the first
+    argument that is not a flag, an assignment, or a flag's value for
+    ``env``). Never a piece of the rest of the command line."""
+    if not argv:
+        return []
+    names = [os.path.basename(argv[0])]
+    if names[0] == "env":
+        # `env FOO=1 node script`: the program is the first word that is
+        # not a flag or an assignment.
+        rest = [t for t in argv[1:]]
+        while rest and (rest[0].startswith("-") or ("=" in rest[0] and "/" not in rest[0].split("=", 1)[0])):
+            rest.pop(0)
+        return names + _program_names(rest)
+    if _INTERPRETERS.match(names[0]):
+        for tok in argv[1:]:
+            if tok.startswith("-") or ("=" in tok and "/" not in tok.split("=", 1)[0]):
+                continue
+            names.append(os.path.basename(tok))
+            break
+    return names
+
+
+def harness_process_names(tool_name: str, registry: dict | None = None) -> frozenset[str]:
+    """The program names a running session of ``tool_name`` may show.
+
+    Read from what is declared: harness.json's entry (``command``,
+    ``aliases``, an optional ``process_names`` list, the session and ACP
+    ``argv``), then the session and ACP fallback tables the adapters use
+    (so a harness whose binary is not its tool name, ``cursor-agent`` for
+    ``cursor`` or ``qwen`` for ``qwen-code``, is known without an entry),
+    then the tool name itself. A harness launched under a name none of
+    these declare is not found (the spec lists it).
+    """
+    names: set[str] = set()
+    keys = {tool_name, launch_tool_name(tool_name) or tool_name}
+    if registry is None:
+        try:
+            from swe.harness import registry as harness_registry
+
+            registry = harness_registry.load_registry_readonly()
+        except (OSError, ValueError, ImportError):
+            registry = {}
+
+    def add(value) -> None:
+        if isinstance(value, str) and value.strip():
+            names.add(os.path.basename(value.split()[0]))
+
+    for key in keys:
+        add(key)
+        entry = registry.get(key) if isinstance(registry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        add(entry.get("command"))
+        for field in ("aliases", "process_names"):
+            listed = entry.get(field)
+            if isinstance(listed, list):
+                for item in listed:
+                    add(item)
+        caps = entry.get("capabilities")
+        for section in ("session", "acp"):
+            argv = (caps.get(section) or {}).get("argv") \
+                if isinstance(caps, dict) and isinstance(caps.get(section), dict) else None
+            if isinstance(argv, list) and argv:
+                # `env FOO=1 prog`: the program is the first word that is not a variable.
+                words = [w for w in argv if isinstance(w, str)]
+                if words:
+                    # The name a running process shows: the program, or for
+                    # an interpreter the script it runs, never the interpreter.
+                    # Taken whole: an argv word may hold a space.
+                    shown = _program_names(words)
+                    if _INTERPRETERS.match(shown[0]):
+                        if len(shown) > 1 and shown[-1]:
+                            names.add(shown[-1])
+                    elif shown[0]:
+                        names.add(shown[0])
+    try:
+        from swe.remote import acp
+        from swe.remote.adapters.fallback import SESSION_FALLBACK
+
+        for key in keys:
+            for argv in acp.ACP_FALLBACK.get(key, ()):
+                add(argv[0])
+            row = SESSION_FALLBACK.get(key)
+            argv = row.get("argv") if row else None
+            if argv:
+                add(argv[0])
+    except ImportError:
+        pass
+    return frozenset(names)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _process_cwds(pids: list[int]) -> dict[int, str]:
+    """The current directory of each of ``pids``.
+
+    Linux reads ``/proc/<pid>/cwd``; macOS asks ``lsof -d cwd`` for the
+    whole batch. A process that has exited since it was listed is left
+    out. A process that is still running and whose directory could not
+    be read raises :class:`WriterCheckFailed`: an unknown is not a clear.
+    """
+    if not pids:
+        return {}
+    if os.path.isdir("/proc/self"):
+        found = {}
+        for pid in pids:
+            try:
+                found[pid] = os.readlink(f"/proc/{pid}/cwd")
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                if _alive(pid):
+                    raise WriterCheckFailed(
+                        f"the folder of process {pid} cannot be read") from exc
+        return found
+    try:
+        done = subprocess.run(
+            ["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)),
+             "-Fpn"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WriterCheckFailed("lsof did not answer") from exc
+    found, current = {}, None
+    for line in done.stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            current = int(line[1:])
+        elif line.startswith("n") and current is not None:
+            found[current] = line[1:]
+    if done.returncode not in (0, 1):
+        raise WriterCheckFailed(f"lsof failed ({done.returncode})")
+    # lsof exits 1 when a listed process is gone; one that is still
+    # running and absent from its answer was not read.
+    unread = [pid for pid in pids if pid not in found and _alive(pid)]
+    if unread:
+        raise WriterCheckFailed(
+            f"lsof did not report the folder of process {unread[0]}")
+    return found
+
+
+def local_folder_writer_pids(session: Session, home: Path | None = None,
+                             registry: dict | None = None) -> list[int]:
+    """Processes of the session's harness running with the session's
+    folder as their current directory, whatever their arguments.
+
+    ``_local_writer_pids`` finds a process only when the session id is
+    in its arguments, which a plain ``claude`` typed in a terminal never
+    has. This is the wider check Continue in SWE makes: it accepts a
+    false positive (another session of the same harness open in the
+    same folder, which costs the person a clear refusal) rather than a
+    false negative (two processes writing one transcript).
+
+    A process counts when its program, or the script an interpreter
+    (``node``, ``python``, a shell) was given, is named by
+    :func:`harness_process_names`. The hub's own process never counts,
+    nor does anything under a keeper (a keeper's agent runs in the
+    folder it was given): a keeper is a process SWE started, found by
+    its command line (``-m swe.remote.keeper``) or the discovery files.
+    Only this user's processes are looked at: another user's directory
+    cannot be read. Raises :class:`WriterCheckFailed` when the processes
+    cannot be listed or a running one's folder cannot be read: the
+    caller refuses, since an unknown is not a clear.
+    """
+    names = harness_process_names(session.tool_name, registry)
+    folder = session.path or ""
+    if not names or not folder:
+        return []
+    table = _process_table()
+    if not table:
+        raise WriterCheckFailed("no processes were listed")
+    parent = {pid: ppid for pid, ppid, _uid, _argv in table}
+    keepers = {pid for pid, _ppid, _uid, argv in table
+               if argv[1:3] == ["-m", "swe.remote.keeper"]}
+    try:
+        from swe.remote.keeper import discovery
+
+        keepers |= {i.pid for i in discovery.discover(home, alive_only=True)
+                    if i.pid}
+    except Exception:
+        pass
+
+    def ours(pid: int) -> bool:
+        seen = set()
+        while pid > 1 and pid not in seen:
+            if pid in keepers:
+                return True
+            seen.add(pid)
+            pid = parent.get(pid, 0)
+        return False
+
+    me = os.getuid()
+    candidates = [
+        pid for pid, _ppid, uid, argv in table
+        if uid == me and pid != os.getpid()
+        and names.intersection(_program_names(argv)) and not ours(pid)
+    ]
+    want = os.path.realpath(folder)
+    return sorted(
+        pid for pid, cwd in _process_cwds(candidates).items()
+        if os.path.realpath(cwd) == want
+    )
+
+
 def detach(home: Path | None, session_key: str) -> bool:
     """attached → observed: kill the tmux session, drop the registry row.
 

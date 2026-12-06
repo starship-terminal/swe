@@ -265,7 +265,7 @@
 
 - id: G21
   title: Read-only view, Continue in SWE, device captions
-  status: todo
+  status: done
   depends_on: [G13]
   owns: ["app/web-session/src/readonly/**", "app/web-session/src/multidevice/**"]
   questions: []

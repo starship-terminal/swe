@@ -1,4 +1,5 @@
 import { MAYBE_SENT, type MessageItem, type SendView } from "../core";
+import { SentFrom } from "../multidevice";
 import { Button, cx, Icon, Prose, Spinner, StateArrow, type ArrowColour } from "../ui";
 import { asArrived, baseName } from "./format";
 
@@ -35,7 +36,12 @@ export function UserBubble({ text, attachments, muted, tone }: { text: string; a
 }
 
 export function UserMessage({ item }: { item: MessageItem }) {
-  return <UserBubble attachments={item.attachments} text={item.text} />;
+  return (
+    <div className="flex flex-col gap-1">
+      <UserBubble attachments={item.attachments} text={item.text} />
+      <SentFrom by={item.by} className="self-end text-xs text-muted" />
+    </div>
+  );
 }
 
 export function AssistantMessage({ item }: { item: MessageItem }) {
