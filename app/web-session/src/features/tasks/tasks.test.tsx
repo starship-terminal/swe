@@ -108,6 +108,14 @@ describe("a task in the state (reducer and rows)", () => {
     expect(rowsOf(s).find((row) => row.kind === "footer")).toMatchObject({ files: 1, added: 2, removed: 1 });
   });
 
+  it("a snapshot of a session whose agent is down shows its running task ended, with no Stop", () => {
+    const body = bodyOf("default");
+    const s = state(snapshotFrame({ ...body, messages: [started(1), task(2, "running")] as never, plan: null, tasks: [], state: "agent_down", open_turn: null }));
+    const row = taskRow(s);
+    expect(row).toMatchObject({ sessionEnded: true, canStop: false });
+    expect(row?.kind === "task" && shownStatus(row)).toBe("ended");
+  });
+
   it("a task only a snapshot's list knows is lost with its keeper too", () => {
     const body = bodyOf("default");
     const head = body.head;
