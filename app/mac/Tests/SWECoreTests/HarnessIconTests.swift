@@ -24,12 +24,12 @@ import Testing
             #expect(coverage(bitmap) > 0.08, "\(id) draws almost nothing")
             // A leftover background plate paints all four corners; a mark
             // may reach one or two (goose's wings do). npm, uv, arcade,
-            // browserbase, cartesia, neon and zapier are exempt: each mark
+            // browserbase, cartesia, neon, zapier and hackernews are exempt: each mark
             // is the square itself, the glyph drawn on or cut out of the
             // tile.
             let corners = [(2, 2), (61, 2), (2, 61), (61, 61)]
                 .filter { (bitmap.colorAt(x: $0.0, y: $0.1)?.alphaComponent ?? 0) > 0.5 }
-            #expect(corners.count < 4 || ["npm", "uv", "arcade", "browserbase", "cartesia", "neon", "zapier"].contains(id),
+            #expect(corners.count < 4 || ["npm", "uv", "arcade", "browserbase", "cartesia", "neon", "zapier", "hackernews"].contains(id),
                     "\(id) sits on a background plate")
         }
         #expect(Set(fromTokenTracker).isSubset(of: Set(HarnessIcons.available)))

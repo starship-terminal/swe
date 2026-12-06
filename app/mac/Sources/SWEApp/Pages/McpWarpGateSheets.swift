@@ -240,7 +240,7 @@ struct WarpGateServiceBody: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Back to Services")
             HStack(alignment: .center, spacing: 12) {
-                WarpGateIcon(id: service.id, title: service.title, size: Self.iconSize)
+                WarpGateIcon(id: service.id, title: service.title, size: Self.iconSize, icon: service.icon)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(service.title)
                         .font(Theme.sectionTitle).tracking(-0.5)

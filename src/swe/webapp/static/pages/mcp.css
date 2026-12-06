@@ -49,6 +49,9 @@
 
 .mcp .mcp-name-cell { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .mcp .mcp-name-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mcp .mcp-name-cell > .mcp-row-logo { width: 28px; height: 28px; border-radius: 7px; margin-top: 1px; }
+.mcp .mcp-row-logo .logo { width: 16px; height: 16px; }
+.mcp .mcp-row-logo.glyph { font-size: 12px; }
 .mcp .mcp-open {
   display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 0; border: 0;
   background: transparent; text-align: left; cursor: pointer;
