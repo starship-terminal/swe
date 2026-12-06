@@ -870,6 +870,9 @@ class Op:
     frm: Entry | None   # what is there now (the pre state)
     to: Entry | None    # what the restore puts there
     tmp: str = ""
+    # For a removal: names the checkpoint held that share this path's
+    # case-folded NFC form, looked at on the disk right before the unlink.
+    aliases: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1318,6 +1321,32 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
+def _alias_why(root: str, rel: str, names: Iterable[str]) -> str | None:
+    """Disk evidence, at this moment, on whether ``rel`` is one file with
+    a name the checkpoint held (``names``: same case-folded NFC form): a
+    reason to keep it, or None when every such name is missing or is
+    another file. Never the volume probes; never follows a link."""
+    names = [q for q in names if q != rel]
+    if not names:
+        return None
+    try:
+        mine = os.lstat(os.path.join(root, rel))
+    except FileNotFoundError:
+        return None  # nothing there to remove
+    except OSError:
+        return "alias?:" + names[0]
+    for q in names:
+        try:
+            theirs = os.lstat(os.path.join(root, q))
+        except FileNotFoundError:
+            continue  # missing: they are not one file
+        except OSError:
+            return "alias?:" + q  # cannot tell: keep it
+        if (theirs.st_dev, theirs.st_ino) == (mine.st_dev, mine.st_ino):
+            return "alias:" + q
+    return None
+
+
 def _kept_note(kept: list[tuple[str, str]]) -> str:
     """" Kept .env: the checkpoint did not look there, so the restore
     cannot be sure the agent made it." for each reason."""
@@ -1328,6 +1357,19 @@ def _kept_note(kept: list[tuple[str, str]]) -> str:
         by.setdefault(why, []).append(path)
     out = []
     for why, paths in sorted(by.items()):
+        if why.startswith(("alias:", "alias?:")):
+            q = why.split(":", 1)[1]
+            for path in sorted(paths):
+                held = (f"under the same name with its accents written "
+                        f"differently" if unicodedata.normalize("NFC", q)
+                        == unicodedata.normalize("NFC", path) else f"as {q}")
+                out.append(
+                    f" Kept {path}: the checkpoint holds it {held}, and this "
+                    "disk holds both names as one file." if
+                    why.startswith("alias:") else
+                    f" Kept {path}: could not tell whether this disk holds it "
+                    f"and {q} as one file.")
+            continue
         one = len(paths) == 1
         text = _KEPT_WHY.get(why, (why, why))[0 if one else 1]
         out.append(f" Kept {_named(paths)}: {text}, so the restore cannot "
@@ -1761,6 +1803,14 @@ class Checkpoints:
         made after it, else it is marked ``unsure`` (a restore keeps it).
         """
         files = []
+        index: dict[str, list[str]] = {}
+
+        def held() -> dict[str, list[str]]:
+            """The before state's names by case-folded NFC form, once."""
+            if not index and since is not None:
+                for q in since.entries:
+                    index.setdefault(ident(q, True), []).append(q)
+            return index
         budget_end = self.clock() + DIFF_BUDGET_S
         diff_chars = 0
         for i, path in enumerate(changed[:LIST_MAX]):
@@ -1772,7 +1822,9 @@ class Checkpoints:
             if b is not None:
                 item["to"] = b.token()
             if a is None and since is not None and (
-                    _under_link(since.entries, path) or why_kept(
+                    _alias_why(self.root, path,
+                               held().get(ident(path, True), ())) is not None
+                    or _under_link(since.entries, path) or why_kept(
                         self.root, path, since.t, since.hidden, self.birth,
                         self.fold)):
                 item["unsure"] = True
@@ -1920,11 +1972,17 @@ class Checkpoints:
             since, hidden = self.store.load_seen(target["n"])
         except (OSError, ValueError, zlib.error):
             since, hidden = 0, None
+        # Names the checkpoint held, by case-folded NFC form: a removal
+        # is gated on what the disk shows about them, never the probes.
+        held: dict[str, list[str]] = {}
+        for q in old:
+            held.setdefault(ident(q, True), []).append(q)
         kept = []
         for p in plan:
             if old.get(p) is None:
-                why = why_kept(self.root, p, since, hidden, self.birth,
-                               self.fold)
+                why = _alias_why(self.root, p,
+                                 held.get(ident(p, True), ())) or why_kept(
+                    self.root, p, since, hidden, self.birth, self.fold)
                 if why:
                     kept.append((p, why))
         if kept:
@@ -1955,7 +2013,10 @@ class Checkpoints:
             raise Refused(
                 f"Nothing was restored: {_count(len(big), 'file')} too "
                 f"large to keep a copy of: {_named(big)}.", "too_large")
-        ops = [Op(p, got.entries.get(p), old.get(p)) for p in plan]
+        ops = [Op(p, got.entries.get(p), old.get(p),
+                  aliases=[q for q in held.get(ident(p, True), ())
+                           if q != p] if old.get(p) is None else [])
+               for p in plan]
         # Each path is looked at once more; what is wrong is said as it
         # is, without claiming who changed it.
         for op in ops:
@@ -2052,6 +2113,14 @@ class Checkpoints:
                 if isinstance(now, str) or not same(now, op.frm):
                     raise Refused(f"Nothing was restored: {op.path} changed "
                                   "while the restore ran.", "changed")
+                if op.to is None and op.aliases:
+                    # Looked at on the disk at the moment of the unlink.
+                    why = _alias_why(self.root, op.path, op.aliases)
+                    if why is not None:
+                        raise Refused(
+                            f"Nothing was restored: {op.path} and "
+                            f"{why.split(':', 1)[1]} may be one file on this "
+                            "disk, so it was not removed.", "renamed")
                 # Counted as done before it is tried: a rename that
                 # went through and an fsync after it that failed must
                 # still be rolled back (the rollback looks at the disk,

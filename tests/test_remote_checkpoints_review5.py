@@ -14,9 +14,9 @@ import unittest
 from unittest import mock
 
 from swe.remote import checkpoints as cp_mod
-from swe.remote.checkpoints import NameRules
+from swe.remote.checkpoints import Checkpoints, NameRules
 
-from tests.test_remote_checkpoints import CpCase, git
+from tests.test_remote_checkpoints import KEY, CpCase, git
 
 NFC = lambda s: unicodedata.normalize("NFC", s)  # noqa: E731
 NFD = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
@@ -113,6 +113,100 @@ class TestProbesNeverDecideARemoval(CpCase):
     def test_under_folds_by_default(self):
         self.assertTrue(cp_mod.under([NFD("Café")], NFC("café") + "/x"))
         self.assertTrue(cp_mod.under(["Logs"], "logs/app.log"))
+
+
+class TestWrongProbes(CpCase):
+    """Sixth review: both probes forced to "sensitive" on a case- and
+    accent-blind volume. A rename the disk holds as one file must never
+    lose the person's file."""
+
+    def run_case(self, old, new):
+        if not cp_mod._case_blind(str(self.root)):
+            self.skipTest("needs a case-blind volume")
+        self.put(old, "the person's text\n")
+        cp = self.points()
+        cp.fold = NameRules(False, False)
+
+        def edit():
+            os.rename(self.root / old, self.root / new)
+            rewrite(self.root / new, "the person's text\n")  # new inode
+        cid, changes = self.turn(cp, "t1", edit)
+        # The panel calls it "Appeared": the disk holds it as the old name.
+        self.assertIn((new, "add", True),
+                      [(f["path"], f["kind"], f.get("unsure"))
+                       for f in changes["files"]])
+        try:
+            done = self.restore(cp, cid)
+            msg = cp_mod._kept_note(done.kept)
+        except cp_mod.Refused as exc:
+            msg = exc.message
+        left = os.listdir(self.root)
+        self.assertEqual(len(left), 1, msg)
+        self.assertEqual((self.root / left[0]).read_text(),
+                         "the person's text\n")
+        self.assertIn("this disk holds both names as one file", msg)
+
+    def test_case_rename(self):
+        self.run_case("Readme.md", "README.md")
+
+    def test_accent_rename(self):
+        self.run_case(NFC("café.md"), NFD("café.md"))
+
+
+class TestAliasEvidence(CpCase):
+    def test_a_name_it_cannot_look_at_keeps_the_file(self):
+        self.put("new.txt", "n\n")
+        real = os.lstat
+
+        def lstat(path, *a, **k):
+            if str(path).endswith("NEW.txt"):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *a, **k)
+        with mock.patch.object(cp_mod.os, "lstat", side_effect=lstat):
+            why = cp_mod._alias_why(str(self.root), "new.txt", ["NEW.txt"])
+        self.assertEqual(why, "alias?:NEW.txt")
+        self.assertIn("could not tell whether this disk holds it and "
+                      "NEW.txt as one file",
+                      cp_mod._kept_note([("new.txt", why)]))
+
+    def test_a_missing_or_other_name_lets_it_go(self):
+        self.put("new.txt", "n\n")
+        self.put("other.txt", "o\n")
+        self.assertIsNone(cp_mod._alias_why(str(self.root), "new.txt",
+                                            ["gone.txt"]))
+        self.assertIsNone(cp_mod._alias_why(str(self.root), "new.txt",
+                                            ["other.txt"]))
+
+    def test_the_unlink_is_gated_when_it_happens(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("new.txt", "n\n"))
+        prep = cp.prepare(cid)
+        op, = [o for o in prep.ops if o.path == "new.txt"]
+        self.assertIsNone(op.to)
+        # Between the plan and the unlink, a name the checkpoint held
+        # comes to reach the same file.
+        op.aliases = ["held.txt"]
+        os.link(self.root / "new.txt", self.root / "held.txt")
+        with self.assertRaises(cp_mod.Refused) as ctx:
+            cp.apply(prep)
+        self.assertIn("may be one file on this disk", ctx.exception.message)
+        self.assertTrue((self.root / "new.txt").exists())
+
+
+class TestFoldedChecks(CpCase):
+    def test_a_nested_git_folder_matches_without_case(self):
+        self.put("sub/.GIT/HEAD", "ref\n")
+        self.put("sub/x.txt", "x\n")
+        listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
+                                     lambda: 0.0, fold=NameRules(),
+                                     skip_names=(), files=False)
+        self.assertIn("sub", listing.hidden)
+
+    def test_swe_s_own_data_matches_without_case(self):
+        cp = Checkpoints(KEY, str(self.root), home=self.root)
+        cp.fold = NameRules()
+        self.assertTrue(cp._mine(cp._own.upper() + "/x"))
 
 
 class TestProbes(CpCase):

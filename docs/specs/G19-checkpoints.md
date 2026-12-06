@@ -70,11 +70,15 @@ the state records that it cannot say what it left out. Paths compare by the volu
 case, and whether it ignores Unicode normalisation (NFC and NFD as one name; APFS does whether or not it ignores
 case, so a case-sensitive APFS volume still holds `café` one way). The probes compare directory entries without
 following a link (a dangling link decides nothing it should not), skip a name they cannot look at, and with no
-name to judge by take macOS volumes as ignoring both. The probes decide refusals and wording only ("which name
-does the last state hold", two planned names that are one file); they never decide a removal. Every check that can
-let a path be removed (is it under an unseen folder, is it a skipped or ignored folder, is it SWE's own data)
-compares paths with case folded and NFC on every volume, whatever the probes say: an extra match can only keep a
-file. A folder on another device (a volume mounted inside the folder, with name rules
+name to judge by take macOS volumes as ignoring both. The probes decide refusals, wording and which name
+the last state carries forward; a removal never rests on them. Every check that can let a path be removed (is it
+under an unseen folder, is it a skipped or ignored folder, is it SWE's own data) compares paths with case folded
+and NFC on every volume, whatever the probes say: an extra match can only keep a file. And a path the checkpoint
+lacks is removed only on what the disk shows: every name the checkpoint held that shares its case-folded NFC form
+is looked at with `lstat` (never through a link), when the plan is made and again right before the unlink. One
+file (same device and inode) keeps it ("Kept README.md: the checkpoint holds it as Readme.md, and this disk holds
+both names as one file."), a name it cannot look at keeps it ("could not tell whether this disk holds it and
+Readme.md as one file"), and only a missing name or another file lets it go. A folder on another device (a volume mounted inside the folder, with name rules
 of its own) is never entered: it is unseen, and its files are in no checkpoint. A path under one that was a link
 in the state is unseen too: a state never reads through a link. Two planned names that are one file
 on such a volume (a rename that changed only case or accents) refuse the restore: "Nothing was restored: the
