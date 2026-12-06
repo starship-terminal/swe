@@ -69,7 +69,7 @@ export function TaskRow({ row, store, toggles, clock = seconds }: { row: Row; st
         <button
           aria-controls={panel}
           aria-expanded={open}
-          className="group flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-control px-1.5 py-1.5 text-left text-sm motion-safe:transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive"
+          className="group flex min-h-9 min-w-0 flex-1 basis-48 items-center gap-2 rounded-control px-1.5 py-1.5 text-left text-sm motion-safe:transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive"
           onClick={() => toggles.set(id, !open)}
           type="button"
         >
@@ -90,11 +90,7 @@ export function TaskRow({ row, store, toggles, clock = seconds }: { row: Row; st
             {STATUS_WORD[status]}
           </span>
         </button>
-        {row.canStop ? (
-          <div className="ml-auto pr-1">
-            <StopTask name={name} store={store} taskId={task.task_id} />
-          </div>
-        ) : null}
+        {row.canStop ? <StopTask name={name} store={store} taskId={task.task_id} /> : null}
       </div>
       <div className="sv-collapse" data-open={open} id={panel} inert={!open}>
         <div className="sv-collapse-inner">

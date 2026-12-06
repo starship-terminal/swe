@@ -54,6 +54,10 @@ describe("a task in the state (reducer and rows)", () => {
     const once = state(caps(true), started(1), task(2, "running"), task(5, "stopped"));
     const again = reduceAll(once, [task(2, "running"), task(5, "stopped")]).state;
     expect(again.tasks).toEqual(once.tasks);
+    // An older update arriving after a newer one (frames out of order) does not bring the task back to life.
+    const late = reduceAll(state(caps(true), started(1), task(5, "stopped")), [task(2, "running")]).state;
+    expect(late.tasks[0]).toMatchObject({ status: "stopped", firstSeq: 2, startedAt: T0 + 2 });
+    expect(taskRow(late)).toMatchObject({ canStop: false });
   });
 
   it("snapshot: from the messages; a task only the snapshot's list knows has no start and sits at the top", () => {
@@ -187,12 +191,32 @@ describe("Stop", () => {
     await press(stopBtn(t));
     expect(t.transport.posts("/command")).toEqual([{ op: "stop_task", task_id: "a1", command_id: "id1" }]);
     expect(text(stopBtn(t))).toBe("Stopping");
+    expect(stopBtn(t)?.getAttribute("aria-disabled")).toBe("true");
     await press(stopBtn(t));
     expect(t.transport.posts("/command")).toHaveLength(1);
     // The task ends: its Stop goes.
     await settle(() => void t.transport.last.send(task(t.head + 5, "stopped")));
     expect(stopBtn(t)).toBeNull();
     expect(text(q(rowEl(t), "button[aria-expanded]"))).toContain("Stopped");
+  });
+
+  it("a bare click (a screen reader's) inside the wait does not count; one after it does", async () => {
+    const t = await withTask();
+    t.transport.on("/command", ok, "POST");
+    await settle(() => stopBtn(t)?.click());
+    expect(stopBtn(t)?.getAttribute("data-armed")).toBe("true");
+    await settle(() => stopBtn(t)?.click());
+    expect(t.transport.posts("/command")).toEqual([]);
+    await settle(() => wait(STOP_SETTLE_MS + 80));
+    await settle(() => stopBtn(t)?.click());
+    expect(t.transport.posts("/command")).toHaveLength(1);
+  });
+
+  it("a click whose pointer went down somewhere else is no press", async () => {
+    const t = await withTask();
+    await settle(() => stopBtn(t)?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(stopBtn(t)?.getAttribute("data-armed")).toBeNull();
+    expect(text(stopBtn(t))).toBe("Stop");
   });
 
   it("Cancel disarms it", async () => {

@@ -45,44 +45,48 @@ export function StopTask({ store, taskId, name, settleMs = STOP_SETTLE_MS }: { s
   const label = phase === "armed" ? "Press again to stop" : phase === "sending" || phase === "sent" ? "Stopping" : "Stop";
 
   return (
-    <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1" data-stop={phase}>
-      <button
-        aria-disabled={blocked || armedWaiting ? true : undefined}
-        aria-label={phase === "idle" ? `Stop ${name}` : phase === "armed" ? `Press again to stop ${name}` : `Stopping ${name}`}
-        className={cx(
-          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-interactive",
-          phase === "armed" ? "border-danger text-danger-text" : "border-border text-primary",
-          blocked || armedWaiting ? "cursor-not-allowed opacity-60" : "hover:bg-hover",
-        )}
-        data-armed={phase === "armed" ? true : undefined}
-        onClick={(click) => {
-          if (!presses.counts(click, "stop") || blocked) return;
-          if (phase === "idle") {
-            setError(null);
-            setPhase("armed");
-            return;
-          }
-          if (phase === "armed" && ready) void press();
-        }}
-        onKeyDown={(key) => presses.key(key, "stop", !blocked && !armedWaiting)}
-        onKeyUp={() => presses.keyUp()}
-        onPointerDown={() => presses.down("stop", !blocked && !armedWaiting)}
-        title={refusal ?? undefined}
-        type="button"
-      >
-        {phase === "sending" || phase === "sent" ? <Spinner /> : <Icon className="size-3" name="stop" />}
-        {label}
-      </button>
-      {phase === "armed" ? (
+    // Two children of the row it sits in: the buttons beside the header (they wrap under it when the row is narrow)
+    // and the note on a line of its own, so arming never squeezes the header.
+    <>
+      <div className="ml-auto flex shrink-0 items-center gap-2 pr-1" data-stop={phase}>
         <button
-          className="text-xs text-secondary underline focus-visible:outline-2 focus-visible:outline-interactive"
-          onClick={() => setPhase("idle")}
+          aria-disabled={blocked || armedWaiting ? true : undefined}
+          aria-label={phase === "idle" ? `Stop ${name}` : phase === "armed" ? `Press again to stop ${name}` : `Stopping ${name}`}
+          className={cx(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-interactive",
+            phase === "armed" ? "border-danger text-danger-text" : "border-border text-primary",
+            blocked || armedWaiting ? "cursor-not-allowed opacity-60" : "hover:bg-hover",
+          )}
+          data-armed={phase === "armed" ? true : undefined}
+          onClick={(click) => {
+            if (!presses.counts(click, "stop") || blocked) return;
+            if (phase === "idle") {
+              setError(null);
+              setPhase("armed");
+              return;
+            }
+            if (phase === "armed" && ready) void press();
+          }}
+          onKeyDown={(key) => presses.key(key, "stop", !blocked && !armedWaiting)}
+          onKeyUp={() => presses.keyUp()}
+          onPointerDown={() => presses.down("stop", !blocked && !armedWaiting)}
+          title={refusal ?? undefined}
           type="button"
         >
-          Cancel
+          {phase === "sending" || phase === "sent" ? <Spinner /> : <Icon className="size-3" name="stop" />}
+          {label}
         </button>
-      ) : null}
-      <p aria-live="polite" className={cx("w-full text-right text-xs", error !== null ? "text-danger-text" : "text-secondary", error === null && phase !== "armed" && "sr-only")} role="status">
+        {phase === "armed" ? (
+          <button
+            className="text-xs text-secondary underline focus-visible:outline-2 focus-visible:outline-interactive"
+            onClick={() => setPhase("idle")}
+            type="button"
+          >
+            Cancel
+          </button>
+        ) : null}
+      </div>
+      <p aria-live="polite" className={cx("basis-full px-2 pb-1 text-right text-xs", error !== null ? "text-danger-text" : "text-secondary", error === null && phase !== "armed" && "sr-only")} role="status">
         {error !== null
           ? `Not stopped: ${error}`
           : phase === "armed"
@@ -93,6 +97,6 @@ export function StopTask({ store, taskId, name, settleMs = STOP_SETTLE_MS }: { s
                 ? refusal
                 : ""}
       </p>
-    </div>
+    </>
   );
 }

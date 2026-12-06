@@ -22,12 +22,14 @@ The session view now shows:
 | File | What it holds |
 |---|---|
 | [`app/web-session/src/features/plan/`](../../app/web-session/src/features/plan/) | `PlanCard`, `PlanRequestRow`, the dock's plan words and body (`dock.tsx`), the screens' scenes |
+| [`app/web-session/src/composer/RequestDock.tsx`](../../app/web-session/src/composer/RequestDock.tsx) | nine lines: for kind `plan`, the words from `dock.tsx` and the plan as Markdown in a taller area; every dock rule unchanged |
 | [`app/web-session/src/features/tasks/`](../../app/web-session/src/features/tasks/) | `TaskRow`, `StopTask` (the two-press stop), `taskView` (status and elapsed time), the scenes |
 | [`app/web-session/src/core/reducer.ts`](../../app/web-session/src/core/reducer.ts), [`state.ts`](../../app/web-session/src/core/state.ts) | `planAt` (where the card sits), a task's `firstSeq`, `startedAt` and `endedAt` |
 | [`app/web-session/src/core/store.ts`](../../app/web-session/src/core/store.ts) | `stopTask(taskId)` |
-| [`app/web-session/src/session/model.ts`](../../app/web-session/src/session/model.ts) | the `plan` and `task` rows, a subagent's steps taken out of the work groups |
+| [`app/web-session/src/session/model.ts`](../../app/web-session/src/session/model.ts), [`Timeline.tsx`](../../app/web-session/src/session/Timeline.tsx) | the `plan` and `task` rows, a subagent's steps taken out of the work groups; the rows drawn, each in its `RowBoundary` |
 | [`src/swe/remote/adapters/fallback.py`](../../src/swe/remote/adapters/fallback.py) | the `SESSION_SEED` rows for codex, opencode and qwen-code |
-| [`tests/test_remote_plans_tasks.py`](../../tests/test_remote_plans_tasks.py) | the seed rows, the per-adapter replays, the hub round trip |
+| [`tests/test_remote_plans_tasks.py`](../../tests/test_remote_plans_tasks.py) | the seed rows, the per-adapter replays, the Claude adapter over the fake |
+| [`tests/fakes/fake_claude.py`](../../tests/fakes/fake_claude.py) | `script` mode: a message that says "plan" asks `ExitPlanMode`, one that says "subagent" starts a task |
 
 ## harness.json entries
 
@@ -75,6 +77,13 @@ means the adapter has no wire form for it and the view offers nothing.
 | Stop | `stop_task`, the task ends `stopped`: `stop_task` | none (`stop_task` off) | none | none |
 
 ## Where things go
+
+**Rows with no item.** The core keeps no timeline item for
+`plan.updated` or `task.updated`, so the plan card and the task rows are
+placed by `seq` among the items. One that falls among a work group's
+steps goes right after that group: it never splits a group in two, and
+it never says whether work goes on (the last group of an open turn is
+still the one marked running).
 
 **The plan card.** One per session: every protocol sends the whole plan
 each time, so the newest `plan.updated` is the plan. The card sits in
@@ -181,16 +190,23 @@ with a line saying how many more.
    tool call that launched it.
 5. A task known only from a snapshot's `tasks` has no start time, so no
    elapsed time and no place in its turn (it sits at the top).
+6. The dock still offers "Details: ExitPlanMode" under a Claude plan:
+   the tool call's input is the plan again, with the path of its plan
+   file. Left as G13 draws it, to keep the change to the dock small.
 
 ## Verification
 
 - `HOME="$(mktemp -d)" PYTHONPATH=src python3 -m unittest tests.test_remote_plans_tasks`
 - `pnpm typecheck`, `pnpm lint:tokens`, `pnpm test`, `pnpm build` in
   `app/web-session`, then `git diff --exit-code src/swe/webapp/static/session`.
+- Every guard: removing it fails a test (the run in the PR body).
 - End to end: a real hub (`swe remote serve`, throwaway HOME) whose
-  Claude session runs `tests/fakes/fake_claude.py` in `script` mode: a
-  plan approved, a plan kept, a subagent running and stopped, through
-  the built view in headless Chrome.
+  Claude session runs the real `claude_stream` adapter over
+  `tests/fakes/fake_claude.py` in `script` mode, through the built view
+  in headless Chrome with real mouse presses: a plan approved (one
+  `allow` in the journal, plan mode off), a plan kept (one `deny`), a
+  subagent running and stopped (Stop armed, a press inside the wait
+  sends nothing, one `stop_task`).
 - Screens at 1280x800 and 390x844, light and dark: `plan-card`,
   `plan-approval`, `plan-approved`, `tasks-running`, `tasks-finished`,
   `task-stop-confirm`.
