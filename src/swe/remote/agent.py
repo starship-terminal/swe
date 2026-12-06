@@ -479,11 +479,14 @@ class LocalApi:
         server, self.server = self.server, None
         if server is None:
             return
+        # The address goes first: once the socket closes, another process
+        # may bind the port, and a reader must already have stopped sending
+        # the token there.
+        self._forget_address()
         server.shutdown()
         server.server_close()
         if self.thread is not None:
             self.thread.join(timeout=3)
-        self._forget_address()
 
     def _forget_address(self) -> None:
         """Take ``url``, ``port`` and ``pid`` out of local.json once the

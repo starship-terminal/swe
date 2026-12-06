@@ -80,7 +80,6 @@ import Testing
         defer { try? FileManager.default.removeItem(at: home) }
         let file = LocalAPI.file(home: home)
         let reader = LocalAPIFile(home: home)
-        reader.scanTTL = .zero
         let me = getpid()
         #expect(reader.read() == .missing)
         #expect(LocalAPI.read(file) == .missing)
@@ -135,13 +134,32 @@ import Testing
         #expect(LocalAPIProcess.check(pid: getpid(), port: 9, scanSockets: true) == .notListening)
     }
 
-    @MainActor @Test func theSocketScanRunsOncePerProcess() async throws {
-        let hub = TinyHub { _ in .json("{}") }
-        try await hub.start()
-        defer { hub.stop() }
+    /// `python3 -m http.server` on `port`, in its own process.
+    func pythonListener(port: Int) async throws -> Process {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["python3", "-m", "http.server", "--bind", "127.0.0.1", String(port)]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        for _ in 0..<100 {
+            if LocalAPIProcess.listens(pid: p.processIdentifier, port: port) { return p }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("python never listened")
+        return p
+    }
+
+    @MainActor @Test func theSocketIsCheckedOnEveryRead() async throws {
+        // No verdict is kept between reads: the moment the recorded process
+        // stops listening, and another process takes the port, the next
+        // read says stopped (found in review: a 2 s cache let the token out).
+        let mine = TinyHub { _ in .json("{}") }
+        try await mine.start()
+        let port = Int(mine.port)
         let home = tempHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        try write(#"{"token": "\#(Self.token)", "url": "\#(hub.origin.absoluteString)", "pid": \#(getpid())}"#,
+        try write(#"{"token": "\#(Self.token)", "url": "http://127.0.0.1:\#(port)", "pid": \#(getpid())}"#,
                   to: LocalAPI.file(home: home))
         let reader = LocalAPIFile(home: home)
         var scans = 0
@@ -149,13 +167,12 @@ import Testing
             scans += 1
             return LocalAPIProcess.check(pid: pid, port: port, scanSockets: true)
         }
-        for _ in 0..<20 { if case .ready = reader.read() {} else { Issue.record("not ready") } }
-        #expect(scans == 1)
-        // Past its TTL the scan runs again, and finds the listener gone.
-        reader.scanTTL = .zero
-        hub.stop()
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(reader.read() == .stopped)
-        #expect(scans == 2)
+        for _ in 0..<5 { if case .ready = reader.read() {} else { Issue.record("not ready") } }
+        #expect(scans == 5)
+        mine.stop()
+        let other = try await pythonListener(port: port)
+        defer { other.terminate() }
+        #expect(reader.read() == .stopped, "the port is another process's now")
+        #expect(LocalAPIProcess.check(pid: other.processIdentifier, port: port, scanSockets: true) == .serving)
     }
 }

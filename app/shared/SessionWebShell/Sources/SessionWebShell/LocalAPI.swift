@@ -125,8 +125,8 @@ public final class LocalAPIFile {
 
     /// The file as it is, with a recorded address that is no longer swe's
     /// reported as `.stopped`. The file is parsed again only when it
-    /// changed; the process behind it is checked on every read, since it
-    /// can stop while the file stays.
+    /// changed; the process behind it, and that it still listens on the
+    /// port, are checked on every read.
     public func read() -> LocalAPI.Reading {
         var info = stat()
         guard stat(url.path, &info) == 0 else {
@@ -144,27 +144,15 @@ public final class LocalAPIFile {
         return last
     }
 
-    /// The last process found serving the port, by pid, port and start time
-    /// (a reused pid has another start time), and when: the socket scan runs
-    /// again after `scanTTL`, since a live swe can close its API.
-    private var served: (pid: Int32, port: Int, started: Int, at: ContinuousClock.Instant)?
-    /// How long a socket scan holds. The liveness and owner check runs on
-    /// every read regardless.
-    public var scanTTL: Duration = .seconds(2)
     /// Swapped in tests.
     var check: (Int32, Int) -> LocalAPIProcess.Verdict = { LocalAPIProcess.check(pid: $0, port: $1, scanSockets: true) }
 
+    /// Checked in full on every read, the socket scan included: a cached
+    /// verdict would let a process that took the port since swe let go of it
+    /// receive the token. The scan is one `proc_pidinfo` for the descriptor
+    /// list and one per socket.
     private func serving(pid: Int32, port: Int) -> Bool {
-        let quick = LocalAPIProcess.check(pid: pid, port: port, scanSockets: false)
-        guard case .ours(let started) = quick else { return false }
-        if let served, served.pid == pid, served.port == port, served.started == started,
-           ContinuousClock.now - served.at < scanTTL { return true }
-        guard case .serving = check(pid, port) else {
-            served = nil
-            return false
-        }
-        served = (pid, port, started, .now)
-        return true
+        check(pid, port) == .serving
     }
 }
 
@@ -173,8 +161,8 @@ public final class LocalAPIFile {
 /// on the recorded port.
 public enum LocalAPIProcess {
     public enum Verdict: Equatable, Sendable {
-        /// Alive, this user's; `started` is its start time (seconds).
-        case ours(started: Int)
+        /// Alive and this user's (the socket scan was not asked for).
+        case ours
         /// Alive, this user's, and listening on the port.
         case serving
         case gone
@@ -190,8 +178,7 @@ public enum LocalAPIProcess {
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0 else { return .gone }
         guard info.kp_eproc.e_ucred.cr_uid == getuid() else { return .notOurs }
-        let started = Int(info.kp_proc.p_un.__p_starttime.tv_sec)
-        guard scanSockets else { return .ours(started: started) }
+        guard scanSockets else { return .ours }
         #if os(macOS)
         return listens(pid: pid, port: port) ? .serving : .notListening
         #else

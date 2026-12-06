@@ -5050,6 +5050,19 @@ class TestLocalApi(SatelliteCase):
         self.assertEqual((conf["token"], conf["port"], conf["pid"]),
                          (self.token, port, os.getpid()))
 
+    def test_the_address_is_gone_before_the_socket_closes(self):
+        seen = []
+        server = self.agent.api.server
+        real = server.server_close
+
+        def close_socket():
+            seen.append(agent_mod.load_local(self.sat_home))
+            real()
+
+        server.server_close = close_socket
+        self.agent.api.close()
+        self.assertEqual(seen, [{"token": self.token}])
+
     def test_closing_leaves_another_processs_record_alone(self):
         path = agent_mod.local_file_for(self.sat_home)
         other = {"token": self.token, "url": "http://127.0.0.1:1",

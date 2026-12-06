@@ -185,7 +185,7 @@ enum SessionWebWords {
                           detail: "~/.swe/data/remote/local.json names no address: swe remote stopped, or couldn't open its port. Start `swe remote serve` or `swe remote agent`; if it's running, pick a free port with `swe config set remote.local_port <port>` and restart it. This view opens by itself once it's serving.")
         case .unavailable(.stopped):
             return Screen(title: "swe remote isn't running",
-                          detail: "~/.swe/data/remote/local.json still names an address, but the swe that wrote it is gone, so SWE sends nothing there. Start `swe remote serve` or `swe remote agent`; this view opens by itself once it's serving.")
+                          detail: "~/.swe/data/remote/local.json names an address, but SWE can't reach the swe that wrote it there, so it sends nothing to that port. Start `swe remote serve` or `swe remote agent`; this view opens by itself once it's serving.")
         case .unavailable(.unreadable):
             return Screen(title: "SWE can't read where the session service is",
                           detail: "~/.swe/data/remote/local.json is unreadable or not what swe writes. Restarting swe remote writes it again.")
