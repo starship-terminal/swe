@@ -23,19 +23,23 @@ export function observed(over: Record<string, unknown> = {}): Record<string, unk
   const row = base();
   delete row["mode"];
   delete row["control"];
-  return { ...row, ownership: "observed", attachable: true, ...over };
+  return { ...row, ownership: "observed", attachable: true, continue_via: "keeper", ...over };
 }
 
 /** The row after a continue: attached to a keeper, fully controlled. */
 export const attachedRow = (): Record<string, unknown> => ({ ...base(), ownership: "attached", mode: "keeper", control: "full", attachable: true });
 
-export type Cause = "hub" | "terminal" | "terminal-no-resume" | "tmux" | "machine";
+export type Cause = "hub" | "terminal" | "terminal-no-resume" | "terminal-no-keeper" | "tmux" | "machine";
+
+/** What the hub says when it has no keeper for the harness: the adapter's own reason. */
+export const NO_KEEPER = "gemini has no structured session protocol SWE can drive; its sessions are read-only";
 
 /** One row per cause, as the hub sends it today. */
 export const ROWS: Record<Cause, () => Record<string, unknown>> = {
   hub: () => observed({ control: "read_only", control_reason: "resumed in a terminal while it was parked; it is read-only here until that run ends" }),
   terminal: () => observed(),
-  "terminal-no-resume": () => observed({ attachable: false }),
+  "terminal-no-resume": () => observed({ attachable: false, continue_via: null }),
+  "terminal-no-keeper": () => observed({ continue_via: "attach", continue_reason: NO_KEEPER }),
   tmux: () => observed({ kept: true, tmux: "swe-ab12cd" }),
   machine: () => observed({ remote: true, machine_id: "studio" }),
 };
@@ -45,6 +49,7 @@ export const SENTENCE: Record<Cause, string> = {
   hub: "resumed in a terminal while it was parked; it is read-only here until that run ends.",
   terminal: "Started in a terminal.",
   "terminal-no-resume": "Started in a terminal. SWE cannot continue this kind of session.",
+  "terminal-no-keeper": "Started in a terminal.",
   tmux: "Running in tmux, read-only here.",
   machine: "Started in a terminal on studio.",
 };

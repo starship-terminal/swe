@@ -142,7 +142,8 @@ export interface SessionStoreState {
    */
   setOption<N extends OptionName>(name: N, value: OptionValue<N>): Promise<SetOptionResult>;
   /**
-   * Continue a read-only session in SWE (G21): `control {op: "attach"}` with a fresh command id. Needs a live
+   * Continue a read-only session in SWE (G21): `control {op: "attach", keeper_only: true}` with a fresh command id
+   * (`keeper_only`: the hub resumes it under a keeper or refuses by name, never by the old tmux attach). Needs a live
    * connection that has caught up, and is allowed on a read-only session (it is what ends that). The row says
    * when it worked: it becomes attached.
    */
@@ -822,7 +823,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         const commandId = newId();
         let response: JsonResponse;
         try {
-          response = await post("control", { op: "attach", mode: "auto", command_id: commandId });
+          response = await post("control", { op: "attach", mode: "auto", keeper_only: true, command_id: commandId });
         } catch (error) {
           return { ok: false, reason: "network", message: error instanceof Error ? error.message : "The hub could not be reached" };
         }

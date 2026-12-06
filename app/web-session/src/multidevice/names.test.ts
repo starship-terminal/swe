@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ANOTHER_DEVICE, cleanName, NAME_MAX, parseDevices, whoIs } from "./names";
+import { ANOTHER_DEVICE, cleanName, NAME_MAX, NOTIFICATION_ID, parseDevices, whoIs } from "./names";
 
 describe("cleanName", () => {
   it("keeps an ordinary name as it is", () => {
@@ -44,9 +44,9 @@ describe("parseDevices", () => {
       signins: [{ id: "tailnet:n1", node_name: "studio", this_device: false }],
       requests: [{ id: "ignored" }],
     });
-    expect(list?.get("d1")).toEqual({ name: "iPhone", thisDevice: false });
-    expect(list?.get("d2")).toEqual({ name: "Laptop", thisDevice: true });
-    expect(list?.get("tailnet:n1")).toEqual({ name: "studio", thisDevice: false });
+    expect(list?.get("d1")).toEqual({ name: "iPhone", thisDevice: false, revoked: false });
+    expect(list?.get("d2")).toEqual({ name: "Laptop", thisDevice: true, revoked: false });
+    expect(list?.get("tailnet:n1")).toEqual({ name: "studio", thisDevice: false, revoked: false });
     expect(list?.has("ignored")).toBe(false);
   });
 
@@ -94,6 +94,14 @@ describe("whoIs", () => {
   it("knows this device and another one", () => {
     expect(whoIs(list, "me")).toEqual({ kind: "this" });
     expect(whoIs(list, "p")).toEqual({ kind: "other", name: "iPhone" });
+  });
+
+  it("says another device for one that was signed out, and a notification for the id the hub gives a notification's button", () => {
+    const withRevoked = parseDevices({ devices: [{ id: "old", name: "Old phone", revoked: true }, { id: "gone", name: "Gone", revoked_at: 1760000000 }] });
+    expect(whoIs(withRevoked, "old")).toEqual({ kind: "other", name: ANOTHER_DEVICE });
+    expect(whoIs(withRevoked, "gone")).toEqual({ kind: "other", name: ANOTHER_DEVICE });
+    expect(whoIs(null, NOTIFICATION_ID)).toEqual({ kind: "notification" });
+    expect(whoIs(list, NOTIFICATION_ID)).toEqual({ kind: "notification" });
   });
 
   it("says another device for an id the list lacks, or a name that came to nothing, never the id", () => {

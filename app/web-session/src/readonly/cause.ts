@@ -25,8 +25,16 @@ export interface Cause {
   hidden: number;
   /** The machine the session is on, drawn as text, when it is not the hub's. */
   machine: string | null;
-  /** The hub lists the session as one it can resume (`attachable`), so Continue in SWE is offered. */
+  /**
+   * The hub says Continue in SWE would resume the session under a keeper (`continue_via: "keeper"`, from the
+   * `can_drive` the hub itself uses): only then is the button offered. The old attach path (a tmux pane that stops
+   * the terminal's own process) is not this view's to offer.
+   */
   canContinue: boolean;
+  /** Why the hub cannot continue it through a keeper (`continue_reason`), as it sent it, cut like any hub text. Empty when it said nothing. */
+  detail: string;
+  /** Characters of `detail` that were cut. */
+  detailHidden: number;
   /** Changes when the bar says something different: a settle starts again. */
   key: string;
 }
@@ -55,12 +63,15 @@ function closed(sentence: string): string {
  */
 export function readOnlyCause(row: SessionState["row"]): Cause | null {
   if (row === null) return null;
-  const canContinue = row["attachable"] === true;
+  const canContinue = row["attachable"] === true && row["continue_via"] === "keeper";
+  const why = canContinue ? "" : text(row["continue_reason"]);
+  const cut = clip(why, REASON_CHARS, REASON_LINES);
+  const detail = cut.text.trim();
   const control = row["control"];
   if (typeof control === "string" && control !== "full") {
     const reason = text(row["control_reason"]);
     const shown = clip(reason === "" ? NO_REASON : reason, REASON_CHARS, REASON_LINES);
-    return { kind: "hub", sentence: closed(shown.text.trim()), hidden: shown.hidden, machine: null, canContinue, key: `hub|${reason}|${canContinue}` };
+    return { kind: "hub", sentence: closed(shown.text.trim()), hidden: shown.hidden, machine: null, canContinue, detail: "", detailHidden: 0, key: `hub|${reason}|${canContinue}` };
   }
   if (row["ownership"] !== "observed") return null;
   const machine = row["remote"] === true ? cleanName(row["machine_id"]) || ANOTHER_MACHINE : null;
@@ -74,5 +85,5 @@ export function readOnlyCause(row: SessionState["row"]): Cause | null {
     sentence = "Running in tmux, read-only here.";
   }
   if (row["attachable"] === false) sentence += " SWE cannot continue this kind of session.";
-  return { kind, sentence, hidden: 0, machine, canContinue, key: `${kind}|${machine ?? ""}|${canContinue}|${sentence}` };
+  return { kind, sentence, hidden: 0, machine, canContinue, detail, detailHidden: cut.hidden, key: `${kind}|${machine ?? ""}|${canContinue}|${sentence}|${detail}` };
 }

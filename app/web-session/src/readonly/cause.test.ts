@@ -11,7 +11,7 @@ describe("readOnlyCause", () => {
   });
 
   it("puts the hub's own read-only state before where the session is", () => {
-    const cause = readOnlyCause({ key: "k", ownership: "observed", remote: true, kept: true, control: "read_only", control_reason: "no protocol", attachable: true });
+    const cause = readOnlyCause({ key: "k", ownership: "observed", remote: true, kept: true, control: "read_only", control_reason: "no protocol", attachable: true, continue_via: "keeper" });
     expect(cause).toMatchObject({ kind: "hub", sentence: "no protocol.", canContinue: true });
   });
 
@@ -34,11 +34,21 @@ describe("readOnlyCause", () => {
     expect(readOnlyCause({ key: "k", ownership: "observed" })).toMatchObject({ kind: "terminal", sentence: "Started in a terminal." });
   });
 
-  it("offers Continue only when the hub says the session can be resumed", () => {
-    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true })?.canContinue).toBe(true);
+  it("offers Continue only when the hub says a keeper would resume the session", () => {
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true, continue_via: "keeper" })?.canContinue).toBe(true);
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true, continue_via: "attach" })?.canContinue).toBe(false);
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true, continue_via: null })?.canContinue).toBe(false);
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true })?.canContinue).toBe(false);
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: false, continue_via: "keeper" })?.canContinue).toBe(false);
     expect(readOnlyCause({ key: "k", ownership: "observed", attachable: false })?.canContinue).toBe(false);
     expect(readOnlyCause({ key: "k", ownership: "observed" })?.canContinue).toBe(false);
-    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: "true" })?.canContinue).toBe(false);
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: "true", continue_via: "keeper" })?.canContinue).toBe(false);
+  });
+
+  it("carries the hub's reason for having no keeper, not on a path that has one", () => {
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true, continue_via: "attach", continue_reason: "no protocol" })?.detail).toBe("no protocol");
+    expect(readOnlyCause({ key: "k", ownership: "observed", attachable: true, continue_via: "keeper", continue_reason: "stale" })?.detail).toBe("");
+    expect(readOnlyCause({ key: "k", control: "read_only", control_reason: "r", continue_via: "attach", continue_reason: "no protocol" })?.detail).toBe("");
   });
 
   it("says a session cannot be continued when the hub says so", () => {

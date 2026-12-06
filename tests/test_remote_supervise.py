@@ -2094,5 +2094,96 @@ class TestResolveMode(unittest.TestCase):
         self.assertIsNone(supervise.meta_for(home, "claude:abc"))
 
 
+class TestFolderWriters(unittest.TestCase):
+    """``local_folder_writer_pids``: a harness process in the session's
+    folder counts as a writer whatever its arguments (a plain ``claude``
+    typed in a terminal carries no session id)."""
+
+    def setUp(self):
+        self.tmp = temp_dir(self)
+        self.work = self.tmp / "work"
+        self.other = self.tmp / "other"
+        self.bin = self.tmp / "bin"
+        for d in (self.work, self.other, self.bin):
+            d.mkdir()
+        # A program whose command line looks like `.../claude 30`.
+        os.symlink(shutil.which("sleep"), self.bin / "claude")
+        self.procs = []
+        self.session = _session(path=str(self.work))
+
+    def _run(self, cwd):
+        proc = subprocess.Popen([str(self.bin / "claude"), "30"], cwd=cwd)
+        self.procs.append(proc)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc.pid
+
+    def test_a_bare_harness_process_in_the_folder_is_found(self):
+        pid = self._run(self.work)
+        self.assertIn(pid, supervise.local_folder_writer_pids(self.session))
+
+    def test_a_process_in_another_folder_is_not(self):
+        pid = self._run(self.other)
+        self.assertNotIn(pid, supervise.local_folder_writer_pids(self.session))
+
+    def test_a_process_of_another_program_in_the_folder_is_not(self):
+        proc = subprocess.Popen(["sleep", "30"], cwd=self.work)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertNotIn(proc.pid,
+                         supervise.local_folder_writer_pids(self.session))
+
+    def test_a_folder_reached_through_a_link_is_the_same_folder(self):
+        link = self.tmp / "link"
+        os.symlink(self.work, link)
+        pid = self._run(self.work)
+        self.assertIn(pid, supervise.local_folder_writer_pids(
+            _session(path=str(link))))
+
+    def test_nothing_is_found_without_a_folder_or_a_binary(self):
+        self._run(self.work)
+        self.assertEqual(supervise.local_folder_writer_pids(
+            _session(path="")), [])
+
+    def test_this_process_and_a_keepers_agent_never_count(self):
+        table = [(os.getpid(), 1, ["claude"]), (500, 400, ["claude"]),
+                 (600, 1, ["claude"])]
+        keeper = MagicMock(pid=400)
+        with patch.object(supervise, "_process_table", return_value=table), \
+                patch("swe.remote.keeper.discovery.discover",
+                      return_value=[keeper]), \
+                patch.object(supervise, "_process_cwds",
+                             side_effect=lambda pids: {p: str(self.work)
+                                                       for p in pids}):
+            # 500 is a keeper's child, the hub's own pid is skipped: only
+            # the terminal's 600 is a writer.
+            self.assertEqual(
+                supervise.local_folder_writer_pids(self.session), [600])
+
+    def test_a_check_that_cannot_run_is_not_a_clear(self):
+        with patch.object(supervise, "_process_table",
+                          side_effect=supervise.WriterCheckFailed("ps")):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise.local_folder_writer_pids(self.session)
+        with patch.object(supervise, "_process_table", return_value=[]):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise.local_folder_writer_pids(self.session)
+        table = [(600, 1, ["claude"])]
+        with patch.object(supervise, "_process_table", return_value=table), \
+                patch.object(supervise, "_process_cwds",
+                             side_effect=supervise.WriterCheckFailed("lsof")):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise.local_folder_writer_pids(self.session)
+
+    def test_ps_and_lsof_failures_raise(self):
+        with patch("swe.remote.supervise.subprocess.run",
+                   side_effect=OSError("no ps")):
+            with self.assertRaises(supervise.WriterCheckFailed):
+                supervise._process_table()
+            with patch("os.path.isdir", return_value=False), \
+                    self.assertRaises(supervise.WriterCheckFailed):
+                supervise._process_cwds([1])
+
+
 if __name__ == "__main__":
     unittest.main()

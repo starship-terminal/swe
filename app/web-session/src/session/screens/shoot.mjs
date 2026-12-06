@@ -63,6 +63,7 @@ const SCENES = {
   "readonly-machine": "scene=readonly-machine",
   "readonly-hub-reason": "scene=readonly-hub-reason",
   "readonly-no-resume": "scene=readonly-no-resume",
+  "readonly-no-keeper": "scene=readonly-no-keeper",
   "readonly-offline": "scene=readonly-offline",
   "readonly-pending": "scene=readonly-pending",
   "readonly-refused": "scene=readonly-refused",

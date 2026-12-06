@@ -579,6 +579,18 @@ class TestAgentState(unittest.TestCase):
         self.assertEqual(att.call_args[1]["model"], "opus")
         self.assertEqual(att.call_args[1]["effort"], "high")
 
+    def test_execute_keeper_only_attach_never_takes_the_old_path(self):
+        a = self._agent()
+        a.catalog.session_for = MagicMock(return_value=_session())
+        with patch.object(a.local.runtime, "can_drive", return_value=False), \
+                patch.object(supervise, "attach") as att:
+            ok, note, _deg = a._execute(
+                "claude:s1", "attach",
+                {"mode": "auto", "keeper_only": True, "status": "idle"})
+        self.assertFalse(ok)
+        self.assertTrue(note)
+        att.assert_not_called()
+
     def test_execute_unknown_session(self):
         a = self._agent()
         a.catalog.session_for = MagicMock(return_value=None)
@@ -771,6 +783,36 @@ class TestAgentRoutes(unittest.TestCase):
         self.assertEqual(json.loads(data)["error"]["code"], "bad_command")
         replay, _ = self.srv.state.journal.read_since("_sat_sat-m1", 0)
         self.assertEqual(len(replay), 1)
+
+    def test_a_keeper_only_attach_to_another_machine_needs_its_keeper(self):
+        # The session view asks for a keeper and nothing else: a row that
+        # does not say the machine has one is refused by name on the hub,
+        # and one that does is queued with the flag for the agent.
+        self._push_catalog([
+            {"key": "claude:r1", "status": "idle", "ownership": "observed",
+             "attachable": True, "continue_via": "attach",
+             "continue_reason": "claude has no session protocol here"},
+            {"key": "claude:r2", "status": "idle", "ownership": "observed",
+             "attachable": True, "continue_via": "keeper"},
+        ])
+        self.srv.state.catalog.refresh()
+        status, data = self.srv.request(
+            "POST", "/v1/sessions/claude%3Ar1%40sat-m1/control",
+            {"op": "attach", "mode": "auto", "keeper_only": True},
+            headers=self.srv.auth)
+        self.assertEqual(status, 422, data)
+        error = json.loads(data)["error"]
+        self.assertEqual(error["code"], "keeper_only")
+        self.assertEqual(error["message"], "claude has no session protocol here")
+        replay, _ = self.srv.state.journal.read_since("_sat_sat-m1", 0)
+        self.assertEqual(replay, [])
+        status, data = self.srv.request(
+            "POST", "/v1/sessions/claude%3Ar2%40sat-m1/control",
+            {"op": "attach", "mode": "auto", "keeper_only": True},
+            headers=self.srv.auth)
+        self.assertEqual(status, 202, data)
+        replay, _ = self.srv.state.journal.read_since("_sat_sat-m1", 0)
+        self.assertIs(replay[0]["data"]["keeper_only"], True)
 
     def test_attach_to_an_old_satellite_refuses_the_pick(self):
         # Same gate as a satellite launch: without the field the agent

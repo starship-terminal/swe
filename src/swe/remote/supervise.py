@@ -1327,6 +1327,126 @@ def _local_writer_pids(session: Session) -> list[int]:
     return pids
 
 
+class WriterCheckFailed(Exception):
+    """The processes on this machine could not be listed, so whether a
+    harness is still open in a folder is unknown."""
+
+
+def _process_table() -> list[tuple[int, int, list[str]]]:
+    """``(pid, ppid, argv)`` of every process, from ``ps``. Raises
+    :class:`WriterCheckFailed` when ``ps`` does not answer."""
+    try:
+        done = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,command="],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WriterCheckFailed("ps did not answer") from exc
+    if done.returncode != 0:
+        raise WriterCheckFailed("ps failed")
+    out = done.stdout
+    table = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+            argv = shlex.split(parts[2])
+        except ValueError:
+            continue
+        if argv:
+            table.append((pid, ppid, argv))
+    return table
+
+
+def _process_cwds(pids: list[int]) -> dict[int, str]:
+    """The current directory of each of ``pids`` that can be read.
+
+    Linux reads ``/proc/<pid>/cwd``; macOS asks ``lsof -d cwd`` for the
+    whole batch; ``lsof`` failing outright raises
+    :class:`WriterCheckFailed`. A process whose directory cannot be read
+    is left out of the answer: the caller treats that as "not in this
+    folder", which is the one blind spot (another user's process).
+    """
+    if not pids:
+        return {}
+    if os.path.isdir("/proc/self"):
+        found = {}
+        for pid in pids:
+            try:
+                found[pid] = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                continue
+        return found
+    try:
+        out = subprocess.run(
+            ["lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)),
+             "-Fpn"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WriterCheckFailed("lsof did not answer") from exc
+    found, current = {}, None
+    for line in out.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            current = int(line[1:])
+        elif line.startswith("n") and current is not None:
+            found[current] = line[1:]
+    return found
+
+
+def local_folder_writer_pids(session: Session, home: Path | None = None) -> list[int]:
+    """Processes of the session's harness running with the session's
+    folder as their current directory, whatever their arguments.
+
+    ``_local_writer_pids`` finds a process only when the session id is
+    in its arguments, which a plain ``claude`` typed in a terminal never
+    has. This is the wider check Continue in SWE makes: it accepts a
+    false positive (another session of the same harness open in the
+    same folder, which costs the person a clear refusal) rather than a
+    false negative (two processes writing one transcript). The hub's
+    own process never counts, nor does anything a keeper started (a
+    keeper's agent runs in the folder it was given).
+    """
+    binary = os.path.basename(launch_tool_name(session.tool_name) or "")
+    folder = session.path or ""
+    if not binary or not folder:
+        return []
+    table = _process_table()
+    if not table:
+        raise WriterCheckFailed("no processes were listed")
+    parent = {pid: ppid for pid, ppid, _argv in table}
+    keepers = set()
+    try:
+        from swe.remote.keeper import discovery
+
+        keepers = {i.pid for i in discovery.discover(home, alive_only=True)
+                   if i.pid}
+    except Exception:
+        keepers = set()
+
+    def ours(pid: int) -> bool:
+        seen = set()
+        while pid > 1 and pid not in seen:
+            if pid in keepers:
+                return True
+            seen.add(pid)
+            pid = parent.get(pid, 0)
+        return False
+
+    candidates = [
+        pid for pid, _ppid, argv in table
+        if os.path.basename(argv[0]) == binary and pid != os.getpid()
+        and not ours(pid)
+    ]
+    want = os.path.realpath(folder)
+    return sorted(
+        pid for pid, cwd in _process_cwds(candidates).items()
+        if os.path.realpath(cwd) == want
+    )
+
+
 def detach(home: Path | None, session_key: str) -> bool:
     """attached → observed: kill the tmux session, drop the registry row.
 

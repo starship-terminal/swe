@@ -25,6 +25,8 @@ export interface Device {
   name: string;
   /** The hub says this is the device asking. */
   thisDevice: boolean;
+  /** The hub still lists the row, but its credential is gone: its name no longer says who answered. */
+  revoked: boolean;
 }
 
 /** The devices by id: paired devices and the owner's tailnet sign-ins. */
@@ -51,24 +53,30 @@ export function parseDevices(body: unknown): DeviceList | null {
       const id = row["id"];
       if (typeof id !== "string" || id === "") continue;
       const name = nameFields.map((field) => cleanName(row[field])).find((cleaned) => cleaned !== "") ?? "";
-      list.set(id, { name, thisDevice: row["this_device"] === true });
+      const revoked = row["revoked"] === true || (typeof row["revoked_at"] === "number" && row["revoked_at"] > 0);
+      list.set(id, { name, thisDevice: row["this_device"] === true, revoked });
     }
   }
   return list;
 }
 
 /** Who an event's `by` names, as far as the list says. */
-export type Who = { kind: "unknown" } | { kind: "none" } | { kind: "this" } | { kind: "other"; name: string };
+export type Who = { kind: "unknown" } | { kind: "none" } | { kind: "this" } | { kind: "notification" } | { kind: "other"; name: string };
+
+/** The id the hub gives an approval answered from a notification's button (no device did it). */
+export const NOTIFICATION_ID = "ntfy-action";
 
 /**
  * `unknown`: no list yet (or it could not be read): the view does not guess whether `by` is this device.
  * `none`: the event names no device (the terminal, the harness, autonomy). `this`: the device asking. `other`:
- * another one, with its cleaned name, or "another device" when the list has none for that id.
+ * another one, with its cleaned name, or "another device" when the list has none for that id or the device has
+ * been signed out since. `notification`: answered with a button on a notification, not from any device.
  */
 export function whoIs(list: DeviceList | null, by: string | undefined): Who {
   if (by === undefined || by === "") return { kind: "none" };
+  if (by === NOTIFICATION_ID) return { kind: "notification" };
   if (list === null) return { kind: "unknown" };
   const device = list.get(by);
   if (device?.thisDevice === true) return { kind: "this" };
-  return { kind: "other", name: device === undefined || device.name === "" ? ANOTHER_DEVICE : device.name };
+  return { kind: "other", name: device === undefined || device.revoked || device.name === "" ? ANOTHER_DEVICE : device.name };
 }

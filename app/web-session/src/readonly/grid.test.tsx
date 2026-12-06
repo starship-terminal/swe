@@ -2,9 +2,9 @@
 // connection, the first load, and a second device continuing the session first. One test per cell.
 import { describe, expect, it } from "vitest";
 
-import { afterSettle, attachedRow, bar, barText, CAUSES, click, continueButton, flip, hasBox, isOff, mount, posts, q, ROWS, SENTENCE, settle, showRow, text, type Cause } from "./harness";
+import { NO_KEEPER, observed, afterSettle, attachedRow, bar, barText, CAUSES, click, continueButton, flip, hasBox, isOff, mount, posts, q, ROWS, SENTENCE, settle, showRow, text, type Cause } from "./harness";
 
-const OFFERED: Record<Cause, boolean> = { hub: true, terminal: true, "terminal-no-resume": false, tmux: true, machine: true };
+const OFFERED: Record<Cause, boolean> = { hub: true, terminal: true, "terminal-no-resume": false, "terminal-no-keeper": false, tmux: true, machine: true };
 
 function accept(m: ReturnType<typeof mount>, cause: Cause): void {
   // A session on another machine is passed on (202); a local one is taken (200).
@@ -32,7 +32,7 @@ describe.each(CAUSES)("read-only: %s", (cause) => {
       }
       expect(isOff(continueButton(m))).toBe(false);
       await click(continueButton(m));
-      expect(posts(m, "control")).toEqual([{ op: "attach", mode: "auto", command_id: "id1" }]);
+      expect(posts(m, "control")).toEqual([{ op: "attach", mode: "auto", keeper_only: true, command_id: "id1" }]);
     });
 
     if (OFFERED[cause]) {
@@ -67,6 +67,8 @@ describe.each(CAUSES)("read-only: %s", (cause) => {
       expect(text(bar(m))).toContain("not_idle");
       expect(continueButton(m)?.textContent).toBe("Try again");
       expect(hasBox(m)).toBe(false);
+      // The button became Try again: it settles again before it can be pressed.
+      await afterSettle();
       await click(continueButton(m));
       expect(posts(m, "control").map((p) => p["command_id"])).toEqual(["id1", "id2"]);
     });
@@ -131,6 +133,32 @@ describe.each(CAUSES)("read-only: %s", (cause) => {
       expect(hasBox(m)).toBe(true);
       expect(text(m.el)).not.toContain("mid-turn");
     });
+  });
+});
+
+describe("read-only: a harness the hub has no keeper for", () => {
+  it("shows the hub's reason as it sent it, under the sentence, and no button", async () => {
+    const m = mount();
+    await showRow(m, ROWS["terminal-no-keeper"]());
+    await afterSettle();
+    expect(continueButton(m)).toBeNull();
+    expect(text(q(m.el, '[data-untrusted="continue-reason"]'))).toBe(`${NO_KEEPER}.`);
+  });
+
+  it("offers nothing when the hub does not say which path a continue takes", async () => {
+    const m = mount();
+    await showRow(m, observed({ continue_via: undefined }));
+    await afterSettle();
+    expect(continueButton(m)).toBeNull();
+    expect(q(m.el, '[data-untrusted="continue-reason"]')).toBeNull();
+  });
+
+  it("shows the hub's reason as text, cut when it is far too long", async () => {
+    const m = mount();
+    await showRow(m, observed({ continue_via: "attach", continue_reason: `<img src=x onerror="alert(1)">${"x".repeat(3000)}` }));
+    expect(q(m.el, "img")).toBeNull();
+    expect(text(q(m.el, '[data-untrusted="continue-reason"]')).length).toBeLessThanOrEqual(1001);
+    expect(text(bar(m))).toContain("more characters not shown.");
   });
 });
 

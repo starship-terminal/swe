@@ -211,4 +211,74 @@ describe("DeviceDirectory", () => {
     await directory.load();
     expect(calls()).toBe(1);
   });
+
+  it("puts off one look-up for any number of devices asked for, and none while a read is out", async () => {
+    const { directory, calls, waiting } = make([() => list("a"), () => list("a")]);
+    await directory.load();
+    directory.want("b");
+    directory.want("c");
+    expect(waiting()).toBe(1);
+    // While a read is out nothing more is scheduled for it.
+    let finish: (value: { status: number; body: unknown }) => void = () => {};
+    const time = clock();
+    const slow = new DeviceDirectory({ now: time.now, timers: time.timers, read: () => new Promise((resolve) => (finish = resolve)) });
+    slow.want("x");
+    slow.want("y");
+    expect(time.waiting()).toBe(0);
+    finish(list("x", "y"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(slow.snapshot()?.size).toBe(2);
+    expect(time.waiting()).toBe(0);
+    expect(calls()).toBe(1);
+  });
+
+  it("looks for at most a bounded number of missing devices", async () => {
+    const time = clock();
+    const known = Array.from({ length: 50 }, (_, i) => `d${i}`);
+    const directory = new DeviceDirectory({ now: time.now, timers: time.timers, read: async () => list(...known) });
+    for (let i = 0; i < 60; i++) directory.want(`d${i}`);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    // The first 50 were found; the other 10 were never kept, so nothing is put off for them.
+    expect(directory.snapshot()?.size).toBe(50);
+    expect(time.waiting()).toBe(0);
+  });
+
+  it("does not take a list from an answer that was not a success", async () => {
+    const { directory } = make([() => ({ status: 500, body: { devices: [{ id: "a", name: "A" }] } })]);
+    await directory.load();
+    expect(directory.snapshot()).toBeNull();
+    const redirected = make([() => ({ status: 302, body: { devices: [{ id: "a", name: "A" }] } })]);
+    await redirected.directory.load();
+    expect(redirected.directory.snapshot()).toBeNull();
+  });
+
+  it("looks again for a device wanted before a close, once opened again: a strict-mode remount closes and opens at once", async () => {
+    const { directory, calls, advance } = make([() => list("a"), () => list("a", "b")]);
+    await directory.load();
+    directory.want("b");
+    directory.close();
+    directory.want("b");
+    directory.open();
+    advance(REFRESH_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls()).toBe(2);
+    expect(directory.snapshot()?.has("b")).toBe(true);
+  });
+
+  it("keeps a device asked for while closed, for when it opens", async () => {
+    const { directory, calls, advance } = make([() => list("a")]);
+    directory.close();
+    directory.want("a");
+    advance(1);
+    await Promise.resolve();
+    expect(calls()).toBe(0);
+    directory.open();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls()).toBe(1);
+  });
 });

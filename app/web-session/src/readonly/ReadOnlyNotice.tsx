@@ -50,18 +50,25 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
     };
   }, []);
 
-  // A new cause is a new bar: it settles again, and what a press of the old one did is forgotten.
+  const label = phase.name === "refused" || phase.name === "failed" ? "Try again" : "Continue in SWE";
+
+  // A new bar settles, and forgets what a press of the old one did (a post still out keeps its place: its answer is
+  // still true). A button that changes what it does ("Try again" after a refusal) settles again too: the second
+  // click of a double click must not post a second attach.
+  const lastCause = useRef(cause.key);
   useEffect(() => {
+    if (lastCause.current !== cause.key) {
+      lastCause.current = cause.key;
+      if (!sending.current) {
+        if (timer.current !== null) clearTimeout(timer.current);
+        setPhase({ name: "idle" });
+      }
+    }
     setSettled(false);
     presses.clear();
-    // What a press of the old bar did is not about this one. (A post still out keeps its place: its answer is still true.)
-    if (!sending.current) {
-      if (timer.current !== null) clearTimeout(timer.current);
-      setPhase({ name: "idle" });
-    }
     const wait = setTimeout(() => setSettled(true), settleMs);
     return () => clearTimeout(wait);
-  }, [cause.key, settleMs, presses]);
+  }, [cause.key, label, settleMs, presses]);
 
   const press = useCallback(async () => {
     // One press, one request: a second click gets in before the phase is drawn.
@@ -88,8 +95,6 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
   const ready = canPress(phase, settled, live);
   const busy = phase.name === "pending" || phase.name === "asked";
   const where = cause.machine ?? "that machine";
-  const label = phase.name === "refused" || phase.name === "failed" ? "Try again" : "Continue in SWE";
-
   return (
     <div className="flex flex-col gap-1.5" data-readonly={cause.kind}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -121,6 +126,12 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
           </button>
         ) : null}
       </div>
+      {cause.detail !== "" ? (
+        <p className="min-w-0 pl-5 text-xs break-words whitespace-pre-wrap text-secondary" data-untrusted="continue-reason">
+          {asArrived(cause.detail)}
+        </p>
+      ) : null}
+      {cause.detailHidden > 0 ? <Line>{`${cause.detailHidden.toLocaleString("en-US")} more characters not shown.`}</Line> : null}
       {cause.hidden > 0 ? <Line>{`${cause.hidden.toLocaleString("en-US")} more characters not shown.`}</Line> : null}
       {phase.name === "pending" ? <Line>Continuing in SWE.</Line> : null}
       {phase.name === "asked" ? <Line>{`Asked ${where} to continue this session. Waiting for it to answer.`}</Line> : null}

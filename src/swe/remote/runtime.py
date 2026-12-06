@@ -221,6 +221,7 @@ class SessionRuntime:
         self._at_refs: dict[str, bool] = {}
         # Keys closed read-only (resumed in a terminal): key -> reason.
         self._read_only: dict[str, str] = {}
+        self._continue_locks: dict[str, threading.Lock] = {}
         self._titles: dict[str, str] = {}
 
     # -- opening ------------------------------------------------------
@@ -390,6 +391,25 @@ class SessionRuntime:
         keeper: the setting is on and the harness has an adapter."""
         return self.enabled and self.active and bool(
             self.resolve(harness).ok)
+
+    def continue_path(self, harness: str) -> tuple[str | None, str]:
+        """How Continue in SWE would take a terminal session of
+        ``harness`` over, and why not when it cannot be a keeper.
+
+        ``("keeper", "")``: resumed under a keeper, the way the session
+        view drives it. ``("attach", reason)``: only the old attach path
+        (a tmux or ACP pane that stops the terminal's own process)
+        could, and ``reason`` says why the keeper cannot (the adapter's
+        own words, or that session control is off here).
+        """
+        if self.can_drive(harness):
+            return "keeper", ""
+        if not (self.enabled and self.active):
+            return "attach", ("SWE is not driving sessions on this machine, "
+                              "so they stay read-only here")
+        resolved = self.resolve(harness)
+        return "attach", str(getattr(resolved, "reason", "") or
+                             f"{harness} sessions cannot be driven by SWE here")
 
     def at_refs(self, harness: str) -> bool:
         if harness not in self._at_refs:
@@ -1498,6 +1518,24 @@ class SessionRuntime:
         resolved = self.resolve(harness)
         if not resolved.ok:
             raise Refused(422, "not_attachable", resolved.reason)
+        # One continue per session at a time: two presses from two
+        # devices in the same instant must not both pass ``owns`` before
+        # either adopts, and start two keepers.
+        with self._continue_lock(key):
+            return self._continue_locked(key, session, resolved, model, effort, env)
+
+    def _continue_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            lock = self._continue_locks.get(key)
+            if lock is None:
+                lock = self._continue_locks[key] = threading.Lock()
+            return lock
+
+    def _continue_locked(self, key: str, session, resolved, model: str,
+                         effort: str, env: dict | None) -> str:
+        store = self.store
+        assert store is not None
+        harness = session.tool_name
         if self.owns(key):
             return "already continued in SWE"
         options = {k: v for k, v in (("model", model), ("effort", effort))

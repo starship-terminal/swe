@@ -45,6 +45,7 @@ describe("one command per press", () => {
     await showRow(m, ROWS.terminal());
     await afterSettle();
     await click(continueButton(m));
+    await afterSettle();
     await click(continueButton(m));
     expect(posts(m, "control").map((p) => p["command_id"])).toEqual(["id1", "id2"]);
   });
@@ -172,7 +173,79 @@ describe("the press and settle rules", () => {
   });
 });
 
+describe("a button that changes what it does", () => {
+  it("settles again when it becomes Try again, so the second click of a double click posts nothing", async () => {
+    const m = mounted();
+    m.transport.on("/control", () => ({ status: 409, body: { error: { code: "not_idle", message: "session is mid-turn; try again when it is idle" } } }), "POST");
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    const b = continueButton(m) as HTMLButtonElement;
+    await settle(() => b.click());
+    expect(continueButton(m)?.textContent).toBe("Try again");
+    expect(isOff(continueButton(m))).toBe(true);
+    await click(continueButton(m));
+    expect(posts(m, "control")).toHaveLength(1);
+    await afterSettle();
+    expect(isOff(continueButton(m))).toBe(false);
+    await click(continueButton(m));
+    expect(posts(m, "control")).toHaveLength(2);
+  });
+
+  it("settles again after a lost answer too", async () => {
+    const m = mounted();
+    ok(m);
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    m.transport.down = true;
+    await click(continueButton(m));
+    expect(continueButton(m)?.textContent).toBe("Try again");
+    expect(isOff(continueButton(m))).toBe(true);
+  });
+});
+
+describe("a post that is still out when the bar changes", () => {
+  it("keeps showing it: the press is not forgotten, and its answer is still shown", async () => {
+    const m = mounted();
+    let answer: (value: { status: number; body: unknown }) => void = () => {};
+    m.transport.on("/control", () => new Promise((resolve) => (answer = resolve)), "POST");
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    await click(continueButton(m));
+    expect(barText(m)).toContain("Continuing in SWE.");
+    await flip(m, observed({ kept: true, tmux: "swe-ab12cd" }));
+    expect(barText(m)).toContain("Continuing in SWE.");
+    await settle(() => answer({ status: 409, body: { error: { code: "not_idle", message: "session is mid-turn; try again when it is idle" } } }));
+    expect(text(q(m.el, '[role="alert"]'))).toBe("session is mid-turn; try again when it is idle.");
+  });
+
+  it("clears its wait for the row when the bar goes away", async () => {
+    const m = mounted(83);
+    m.transport.on("/control", () => ({ status: 202, body: { ok: true, queued: true } }), "POST");
+    await showRow(m, ROWS.machine());
+    await afterSettle();
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    await click(continueButton(m));
+    const wait = set.mock.results[set.mock.calls.findIndex((call) => call[1] === 83)]?.value;
+    expect(wait).toBeDefined();
+    await flip(m, attachedRow());
+    expect(clear.mock.calls.map((call) => call[0])).toContain(wait);
+    set.mockRestore();
+    clear.mockRestore();
+  });
+});
+
 describe("what the bar says after a press", () => {
+  it("shows the hub's refusal by name when the session has no keeper", async () => {
+    const m = mounted();
+    m.transport.on("/control", () => ({ status: 422, body: { error: { code: "keeper_only", message: "gemini has no structured session protocol SWE can drive" } } }), "POST");
+    await showRow(m, ROWS.terminal());
+    await afterSettle();
+    await click(continueButton(m));
+    expect(text(q(m.el, '[role="alert"]'))).toBe("gemini has no structured session protocol SWE can drive.");
+    expect(barText(m)).toContain("keeper_only");
+  });
+
   it("shows the hub's refusal as sent, its code, and a Try again", async () => {
     const m = mounted();
     m.transport.on("/control", () => ({ status: 409, body: { error: { code: "session_in_use", message: "claude still has this session open in a terminal (pid 4242); quit it there, then continue here" } } }), "POST");
@@ -182,6 +255,7 @@ describe("what the bar says after a press", () => {
     expect(text(q(m.el, '[role="alert"]'))).toBe("claude still has this session open in a terminal (pid 4242); quit it there, then continue here.");
     expect(barText(m)).toContain("session_in_use");
     expect(continueButton(m)?.textContent).toBe("Try again");
+    await afterSettle();
     expect(isOff(continueButton(m))).toBe(false);
   });
 

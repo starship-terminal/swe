@@ -101,3 +101,35 @@ describe("the session shell", () => {
     expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("two");
   });
 });
+
+describe("the session shell's device captions", () => {
+  it("names the device that answered, from the hub's own list: the shell wraps the view in a device directory", async () => {
+    const { loadFixture } = await import("./core/test-support");
+    const frames = (loadFixture("approval").connections[0]?.frames ?? []).slice(0, 5);
+    const sse = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("");
+    fetches = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        fetches.push({ url, init });
+        if (url.includes("/events")) {
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(sse));
+            },
+          });
+          return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }));
+        }
+        if (url === "/v1/devices") {
+          return Promise.resolve(new Response(JSON.stringify({ devices: [{ id: "device-1", name: "Kai's iPhone", this_device: false }, { id: "d-me", name: "Mac", this_device: true }] }), { status: 200 }));
+        }
+        return new Promise(() => {});
+      }),
+    );
+    window.localStorage.setItem("swe.remote", JSON.stringify({ credential: "sk-test" }));
+    const el = await render("claude:session-1");
+    for (let i = 0; i < 50 && !(el.textContent ?? "").includes("Allowed on Kai's iPhone"); i++) await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    expect(el.textContent).toContain("Allowed on Kai's iPhone");
+    expect(fetches.filter((f) => f.url === "/v1/devices")).toHaveLength(1);
+  });
+});

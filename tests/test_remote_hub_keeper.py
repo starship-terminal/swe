@@ -1543,6 +1543,8 @@ class TestContinueInSwe(KeeperHubCase):
         self.session = _session(sid=self.SID, path=str(self.work), ts=100)
         self.enterContext(mock.patch.object(
             hub_mod.supervise, "_local_writer_pids", return_value=[]))
+        self.enterContext(mock.patch.object(
+            hub_mod.supervise, "local_folder_writer_pids", return_value=[]))
         self.srv = self.hub(sessions=[self.session],
                             statuses=lambda ss: ["done"] * len(ss))
 
@@ -1622,6 +1624,108 @@ class TestContinueInSwe(KeeperHubCase):
         self.assertIn("4242", out["error"]["message"])
         self.assertEqual(self.keepers, [])
         self.assertFalse(self.srv.state.runtime.owns(self.key))
+
+    def test_refused_while_a_plain_harness_process_runs_in_the_folder(self):
+        # A bare `claude` typed in a terminal has no session id in its
+        # arguments: the folder is the only thing that names it.
+        with mock.patch.object(hub_mod.supervise, "local_folder_writer_pids",
+                               return_value=[4343]):
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["error"]["code"]),
+                         (409, "session_in_use"))
+        self.assertIn(str(self.work), out["error"]["message"])
+        self.assertIn("4343", out["error"]["message"])
+        self.assertIn("Close it, then continue.", out["error"]["message"])
+        self.assertEqual(self.keepers, [])
+        self.assertFalse(self.srv.state.runtime.owns(self.key))
+
+    def test_refused_when_the_folder_cannot_be_checked(self):
+        with mock.patch.object(
+                hub_mod.supervise, "local_folder_writer_pids",
+                side_effect=hub_mod.supervise.WriterCheckFailed("ps")):
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["error"]["code"]),
+                         (409, "session_in_use"))
+        self.assertIn("could not check", out["error"]["message"])
+        self.assertEqual(self.keepers, [])
+
+    def test_two_presses_in_the_same_instant_start_one_keeper(self):
+        import time
+
+        rt = self.srv.state.runtime
+        adopt = rt._adopt
+
+        def slow_adopt(owned):
+            # The window between "nobody owns it" and "this one does".
+            time.sleep(0.3)
+            return adopt(owned)
+
+        rt._adopt = slow_adopt
+        self.plans.append({"turns": []})
+        answers = []
+        threads = [threading.Thread(target=lambda: answers.append(
+            self.post(self.key, "control", {"op": "attach"})))
+            for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(WAIT)
+        self.assertEqual(sorted(a[0] for a in answers), [200, 200])
+        self.assertEqual(len(self.specs), 1)
+        self.assertEqual(len(self.keepers), 1)
+        self.assertEqual(sorted(a[1]["note"] for a in answers),
+                         ["already continued in SWE", "continued in SWE"])
+
+    def test_the_row_says_which_path_a_continue_takes(self):
+        status, out = self.call("GET", f"/v1/sessions?key={self.key}")
+        row = out["sessions"][0]
+        self.assertEqual(row["continue_via"], "keeper")
+        self.assertNotIn("continue_reason", row)
+        rt = self.srv.state.runtime
+        with mock.patch.object(rt, "can_drive", return_value=False):
+            self.srv.state.catalog.refresh()
+            status, out = self.call("GET", f"/v1/sessions?key={self.key}")
+        row = out["sessions"][0]
+        self.assertEqual(row["continue_via"], "attach")
+        self.assertTrue(row["continue_reason"])
+
+    def test_a_keeper_only_press_is_refused_by_name_when_there_is_no_keeper(self):
+        rt = self.srv.state.runtime
+        with mock.patch.object(rt, "can_drive", return_value=False), \
+                mock.patch.object(hub_mod.supervise, "attach") as attach:
+            status, out = self.post(self.key, "control",
+                                    {"op": "attach", "keeper_only": True})
+        self.assertEqual((status, out["error"]["code"]),
+                         (422, "keeper_only"))
+        self.assertTrue(out["error"]["message"])
+        attach.assert_not_called()
+        self.assertEqual(self.keepers, [])
+
+    def test_a_keeper_only_press_is_refused_for_a_kept_pane(self):
+        self.srv.state.catalog.patch(self.key, {"kept": True}, "done")
+        with mock.patch.object(hub_mod.supervise, "attach") as attach:
+            status, out = self.post(self.key, "control",
+                                    {"op": "attach", "keeper_only": True})
+        self.assertEqual((status, out["error"]["code"]),
+                         (422, "keeper_only"))
+        attach.assert_not_called()
+
+    def test_a_keeper_only_press_continues_through_a_keeper(self):
+        self.plans.append({"turns": []})
+        status, out = self.post(self.key, "control",
+                                {"op": "attach", "keeper_only": True})
+        self.assertEqual((status, out["note"]), (200, "continued in SWE"))
+        self.assertEqual(len(self.keepers), 1)
+
+    def test_without_the_flag_the_old_path_is_unchanged(self):
+        rt = self.srv.state.runtime
+        with mock.patch.object(rt, "can_drive", return_value=False), \
+                mock.patch.object(hub_mod.supervise, "attach",
+                                  return_value=(True, "attached (tmux)")) \
+                as attach:
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["note"]), (200, "attached (tmux)"))
+        attach.assert_called_once()
 
     def test_refused_while_the_session_is_busy_or_just_wrote(self):
         self.srv.state.catalog.patch(self.key, {"status": "active"},

@@ -155,6 +155,35 @@ describe("a view that has gone", () => {
   });
 });
 
+describe("a device that was signed out", () => {
+  it("reads another device, not the name it still has in the list", async () => {
+    const m = mountView(devices({ id: "device-1", name: "Kai's iPhone", revoked: true, this_device: false }, MAC));
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("device-1"), ...messageFrom("device-1").slice(-2)));
+    await settle();
+    expect(text(requestRow(m))).toContain("Allowed on another device");
+    expect(sentFrom(m)).toEqual(["Sent from another device"]);
+    expect(text(m.el)).not.toContain("Kai's iPhone");
+  });
+
+  it("is told by a tailnet sign-in that was revoked too", async () => {
+    const m = mountView(async () => ({ status: 200, body: { devices: [MAC], signins: [{ id: "tailnet:n1", node_name: "studio", revoked: true }] } }));
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("tailnet:n1")));
+    await settle();
+    expect(text(requestRow(m))).toContain("Allowed on another device");
+  });
+});
+
+describe("an answer given from a notification", () => {
+  it("says so, from any device, and asks the hub for nothing", async () => {
+    const m = mountView(devices(PHONE, MAC));
+    await settle(() => void m.transport.last.send(...approvalAnsweredBy("ntfy-action")));
+    await settle();
+    expect(text(requestRow(m))).toContain("Allowed from a notification");
+    expect(text(requestRow(m))).not.toContain("another device");
+    expect(m.reads).toHaveLength(0);
+  });
+});
+
 describe("a device that was renamed", () => {
   it("shows the name it was given, not the one it was paired with", async () => {
     const m = mountView(devices({ id: "device-1", name: "iPhone", display_name: "Kai's iPhone", this_device: false }, MAC));

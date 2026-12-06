@@ -92,6 +92,8 @@ export class DeviceDirectory {
 
   open(): void {
     this.closed = false;
+    // A look-up close() put off is still wanted: a strict-mode remount closes and opens at once.
+    if (this.wanted.size > 0 && this.later === null && !this.busy) this.pursue();
   }
 
   /** After a read: forget the devices it found, and look again in a minute for the rest, a few times. */
@@ -109,10 +111,15 @@ export class DeviceDirectory {
 
   /** An event named `by`: read the list if it has not been read, or lacks that id (it may be a device paired since). */
   want(by: string): void {
-    if (this.closed || this.list?.has(by) === true || this.wanted.has(by) || this.gaveUp.has(by)) return;
+    if (this.list?.has(by) === true || this.wanted.has(by) || this.gaveUp.has(by)) return;
     if (this.wanted.size < WANTED_MAX) this.wanted.add(by);
     this.retries = 0;
-    if (this.busy || this.later !== null) return;
+    this.pursue();
+  }
+
+  /** Read the list now if the minute since the last read is up, else when it will be. */
+  private pursue(): void {
+    if (this.closed || this.busy || this.later !== null) return;
     const wait = this.at + REFRESH_MS - this.now();
     if (wait <= 0) void this.load();
     else this.after(wait);
@@ -146,14 +153,27 @@ export function useWho(by: string | undefined): Who {
   const directory = useContext(Context);
   const list = useSyncExternalStore(directory?.subscribe ?? NOBODY, directory?.snapshot ?? NONE, NONE);
   const who = whoIs(directory === null ? null : list, by);
+  const asks = who.kind === "other" || who.kind === "unknown";
   useEffect(() => {
-    if (by !== undefined && by !== "") directory?.want(by);
-  }, [by, directory, list]);
+    if (asks && by !== undefined && by !== "") directory?.want(by);
+  }, [asks, by, directory, list]);
   return who;
 }
 
-/** The name of the other device `by` names, or null when there is nothing to say (this device, none, or not known yet). */
-export function useOtherDevice(by: string | undefined): string | null {
+/** How a caption names who did it. */
+export interface DeviceWords {
+  /** After a verb: "Allowed" + " on iPhone". */
+  on: string;
+  /** After "Sent": "Sent" + " from iPhone". */
+  from: string;
+}
+
+/**
+ * The words naming the other device `by` names (or the notification it came from), or null when there is nothing to
+ * say: this device, no device, or the list has not said yet.
+ */
+export function useDeviceWords(by: string | undefined): DeviceWords | null {
   const who = useWho(by);
-  return who.kind === "other" ? who.name : null;
+  if (who.kind === "notification") return { on: "from a notification", from: "from a notification" };
+  return who.kind === "other" ? { on: `on ${who.name}`, from: `from ${who.name}` } : null;
 }

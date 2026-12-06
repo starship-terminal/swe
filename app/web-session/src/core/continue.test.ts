@@ -30,7 +30,7 @@ describe("continueInSwe", () => {
     transport.on("/control", () => ({ status: 200, body: { ok: true, note: "continued in SWE" } }), "POST");
     const answer = await store.getState().continueInSwe();
     expect(answer).toEqual({ ok: true, commandId: "id1", queued: false, note: "continued in SWE" });
-    expect(transport.posts("/control")).toEqual([{ op: "attach", mode: "auto", command_id: "id1" }]);
+    expect(transport.posts("/control")).toEqual([{ op: "attach", mode: "auto", keeper_only: true, command_id: "id1" }]);
     expect(transport.calls.find((c) => c.path.endsWith("/control"))?.path).toBe("/v1/sessions/claude%3As1/control");
   });
 

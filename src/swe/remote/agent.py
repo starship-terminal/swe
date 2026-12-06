@@ -1889,6 +1889,14 @@ class RemoteAgent:
                         body[name] = str(data[name])
                 return self._local_result(
                     *self._local_post(key, "control", body))
+            if op == "attach" and data.get("keeper_only") is True:
+                # The session view asked for a keeper and this machine
+                # cannot give one: the old attach below would stop the
+                # terminal's own process.
+                return False, self.local.runtime.continue_path(
+                    session.tool_name)[1] or (
+                    "this machine cannot continue this session through "
+                    "SWE's own session control"), False
             if op == "attach":
                 # Same as the hub: attaching again cancels a when_idle
                 # detach (one already running finishes first).

@@ -25,7 +25,7 @@ const row = (c: ReadOnlySceneContext, over: Record<string, unknown>): Record<str
   const base = { ...(c.fixture("default").snapshots[0]?.body.row as Record<string, unknown>) };
   delete base["mode"];
   delete base["control"];
-  return { ...base, key: c.key, ownership: "observed", attachable: true, ...over };
+  return { ...base, key: c.key, ownership: "observed", attachable: true, continue_via: "keeper", ...over };
 };
 
 /** The default recording with this row, as a session the view has just loaded. */
@@ -84,6 +84,9 @@ async function script(scene: string, c: ReadOnlySceneContext): Promise<boolean> 
     case "readonly-hub-reason":
       c.transport.frames(...showing(c, row(c, { control: "read_only", control_reason: PARKED })));
       return true;
+    case "readonly-no-keeper":
+      c.transport.frames(...showing(c, row(c, { continue_via: "attach", continue_reason: "gemini has no structured session protocol SWE can drive; its sessions are read-only" })));
+      return true;
     case "readonly-no-resume":
       c.transport.frames(...showing(c, row(c, { attachable: false })));
       return true;
@@ -101,6 +104,8 @@ async function script(scene: string, c: ReadOnlySceneContext): Promise<boolean> 
       c.answer(async () => ({ status: 409, body: { error: { code: "session_in_use", message: IN_USE } } }));
       c.transport.frames(...showing(c, row(c, {})));
       await pressContinue(c);
+      // "Try again" settles before it can be pressed: the picture is taken once it can.
+      await c.sleep(650);
       return true;
     case "readonly-asked":
       c.answer(async () => ({ status: 202, body: { ok: true, queued: true } }));
