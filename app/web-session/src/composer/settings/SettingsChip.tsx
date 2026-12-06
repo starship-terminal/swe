@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore, type SessionStore } from "../../core";
 import { cx, Icon, Spinner } from "../../ui";
 import { chipName, readChoices, shortName } from "./choices";
+import { replyRunning } from "../busy";
 import { SettingsSheet } from "./SettingsSheet";
 
 /**
@@ -13,6 +14,7 @@ import { SettingsSheet } from "./SettingsSheet";
  */
 export function SettingsChip({ store, settleMs }: { store: SessionStore; settleMs: number }) {
   const view = useSessionStore(store, (s) => s.sessionOptions);
+  const replying = useSessionStore(store, replyRunning);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -27,9 +29,15 @@ export function SettingsChip({ store, settleMs }: { store: SessionStore; settleM
   }, [open]);
 
   const changeable = [view.model, view.effort, view.plan_mode].filter((option) => option !== undefined && option.reason !== "not_allowed");
-  if (!view.known || changeable.length === 0) return null;
+  const visible = view.known && changeable.length > 0;
+  // The chip going away takes the sheet with it: it must not come back open when the chip does.
+  useEffect(() => {
+    if (!visible) setTarget(null);
+  }, [visible]);
+  if (!visible) return null;
   const changing = [view.model, view.effort, view.plan_mode].some((option) => option?.pending != null);
-  const name = view.model === undefined ? "" : chipName(view.model.value, list);
+  // A value that is not text (a hub that sent something else) is no name: the chip stays, and says nothing of the model.
+  const name = view.model === undefined || typeof view.model.value !== "string" ? "" : chipName(view.model.value, list);
   const label = `Session settings${name === "" ? "" : `: ${name}`}${changing ? ". Changing" : ""}`;
 
   return (
@@ -63,7 +71,7 @@ export function SettingsChip({ store, settleMs }: { store: SessionStore; settleM
         {changing ? <Spinner className="size-4.5 p-0.5" /> : <Icon className="size-4.5" name="sliders" />}
         {name !== "" ? <span className="hidden max-w-36 truncate text-sm sm:inline" data-chip-name>{name}</span> : null}
         {/* On a phone the name is short, and only while no reply runs: Stop and Queue need the room then. */}
-        {name !== "" && !view.turnOpen ? <span className="max-w-24 truncate text-sm sm:hidden" data-chip-short>{shortName(name)}</span> : null}
+        {name !== "" && !replying ? <span className="max-w-24 truncate text-sm sm:hidden" data-chip-short>{shortName(name)}</span> : null}
         <Icon className="hidden size-3 rotate-90 sm:block" name="chevron" />
       </button>
       {target !== null ? (

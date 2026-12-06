@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type MutableRefObject } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 
 import type { OptionView, SessionStore } from "../../core";
 import { cx, Icon, Spinner } from "../../ui";
@@ -24,8 +24,10 @@ interface Props {
 }
 
 /** The change that concerns `value`, or any change with `null` (a list with no row to put it under). */
-function NotesFor({ view, value, noun }: { view: OptionView<string>; value: string | null; noun: string }) {
-  const pending = view.pending !== null && (value === null || view.pending.value === value) ? view.pending : null;
+function NotesFor({ view, value, noun, inFlight }: { view: OptionView<string>; value: string | null; noun: string; inFlight: string | null }) {
+  // The selector shows only the last value asked for; the one still out behind it is shown from what this sheet sent.
+  const out = inFlight !== null && inFlight === value ? { value: inFlight, commandId: "out", waiting: null } : null;
+  const pending = out ?? (view.pending !== null && (value === null || view.pending.value === value) ? view.pending : null);
   const error = view.error !== null && (value === null || view.error.value === value) ? view.error : null;
   return <Notes doing={`Changing the ${noun}`} error={error} pending={pending} />;
 }
@@ -39,6 +41,11 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
   // The row a Tab or the arrow keys land on: the one the person last moved to, else the value in force, else the first.
   const [active, setActive] = useState<number | null>(null);
   const matches = useMemo(() => (list === null ? [] : filterChoices(list.list, query)), [list, query]);
+  // The value this sheet sent that is still out while another waits behind it (`pending` is then only the one behind).
+  const sent = useRef<string | null>(null);
+  if (view.pending === null || view.pending.waiting !== null) sent.current = null;
+  else if (view.pending.commandId !== null) sent.current = view.pending.value;
+  const inFlight = view.pending !== null && view.pending.commandId === null && sent.current !== null && sent.current !== view.pending.value && sent.current !== view.value ? sent.current : null;
 
   if (list === null) {
     return (
@@ -46,8 +53,10 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
         <p className="break-words" data-current-value>
           {view.value === "" ? `No ${noun} is named yet.` : shown(view.value, NAME_CHARS)}
         </p>
-        <p className="mt-1 text-xs text-secondary">{`The list of ${noun}s was not available, so the ${noun} cannot be changed from here.`}</p>
-        <NotesFor noun={noun} value={null} view={view} />
+        <p className="mt-1 text-xs text-secondary" data-no-list>
+          {name === "effort" ? "This agent does not list its effort levels, so it is changed where the session runs." : `The list of ${noun}s was not available, so the ${noun} cannot be changed from here.`}
+        </p>
+        <NotesFor inFlight={null} noun={noun} value={null} view={view} />
       </div>
     );
   }
@@ -93,7 +102,7 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
         ) : null}
         {rows.map((row, index) => {
           const current = row.id === view.value;
-          const waiting = view.pending !== null && view.pending.value === row.id;
+          const waiting = (view.pending !== null && view.pending.value === row.id) || inFlight === row.id;
           const id = `${name}:${index}`;
           return (
             <li key={`${index}:${row.id}`} className="border-b border-divider last:border-b-0" role="presentation">
@@ -105,8 +114,9 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
                   view.canChange ? "hover:bg-hover" : "cursor-not-allowed opacity-60",
                   current && "bg-selected",
                 )}
-                data-choice={row.id}
+                data-choice={index}
                 data-current={current}
+                data-id={shown(row.id, 80)}
                 onClick={(click) => {
                   // Counted first: it spends what the press was made of, whether or not the pick goes on.
                   if (!presses.counts(click, id) || closing.current || !ready) return;
@@ -130,7 +140,7 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
                 </span>
                 {waiting ? <Spinner className="mt-1" /> : current ? <Icon className="mt-0.5 size-4 shrink-0" name="check" /> : null}
               </button>
-              <NotesFor noun={noun} value={row.id} view={view} />
+              <NotesFor inFlight={inFlight} noun={noun} value={row.id} view={view} />
             </li>
           );
         })}
@@ -145,10 +155,10 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
         </p>
       ) : null}
       {/* A change whose value is not in a row (the list moved on, or the row is past the cap) is still said, once per value. */}
-      {[...new Set([view.pending?.value, view.error?.value])]
+      {[...new Set([view.pending?.value, view.error?.value, inFlight ?? undefined])]
         .filter((value): value is string => value !== undefined && !rows.some((row) => row.id === value))
         .map((value) => (
-          <NotesFor key={value} noun={noun} value={value} view={view} />
+          <NotesFor key={value} inFlight={inFlight} noun={noun} value={value} view={view} />
         ))}
     </div>
   );

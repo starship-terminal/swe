@@ -6,6 +6,7 @@ import { readOnlyReason, useSessionStore, type SessionStore } from "../core";
 import { asArrived } from "../session/format";
 import { cx, Icon, Spinner, StateArrow, type IconName } from "../ui";
 import { dropDraftsOnSignOut, fileKept, FILES_KEPT, sweepDrafts, type StagedFile } from "./draft";
+import { replyRunning } from "./busy";
 import { ErrorNote } from "./ErrorNote";
 import { Guard } from "./Guard";
 import { enterAction, touchScreen } from "./keys";
@@ -197,7 +198,7 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
   const holdApplies = useRef(false);
   const reasonId = useId();
 
-  const busyTurn = useSessionStore(store, (s) => s.session.openTurn !== null || s.session.phase === "running" || s.session.phase === "waiting");
+  const busyTurn = useSessionStore(store, replyRunning);
   const steerOk = useSessionStore(store, (s) => s.session.caps?.steer === true);
   const steerEffect = useSessionStore(store, (s) => steerEffectOf(s.session.caps));
   const requestOpen = useSessionStore(store, (s) => s.session.pending.length > 0);

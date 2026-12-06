@@ -68,10 +68,14 @@ export interface ChoiceList {
 export function readChoices(choices: readonly OptionChoice[] | null): ChoiceList | null {
   if (choices === null || !Array.isArray(choices)) return null;
   const list: Choice[] = [];
+  // An id the agent lists twice is one entry (the first): two rows with one id could not both be the value in force.
+  const seen = new Set<string>();
   const end = Math.min(choices.length, CHOICES_READ);
   for (let i = 0; i < end; i++) {
     const entry = read(choices[i]);
-    if (entry !== null) list.push(entry);
+    if (entry === null || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    list.push(entry);
   }
   return list.length === 0 ? null : { list, total: choices.length, unread: Math.max(0, choices.length - CHOICES_READ) };
 }
@@ -93,4 +97,16 @@ export function chipName(value: string, list: ChoiceList | null): string {
 export function shortName(name: string): string {
   const words = name.trim().split(/\s+/).slice(0, 2).join(" ");
   return shown(words, 14);
+}
+
+/**
+ * The options as the sheet draws them: a value that is not the kind of thing it should be (a hub that sent a number for
+ * a model, or text for plan mode) is read as nothing named yet, so one bad value costs its own row's text and not the sheet.
+ */
+export function safeOptions<T extends { model?: unknown; effort?: unknown; permission_mode?: unknown; plan_mode?: unknown }>(view: T): T {
+  const text = (option: unknown): unknown =>
+    typeof option === "object" && option !== null && typeof (option as { value?: unknown }).value !== "string" ? { ...option, value: "" } : option;
+  const flag = (option: unknown): unknown =>
+    typeof option === "object" && option !== null && typeof (option as { value?: unknown }).value !== "boolean" ? { ...option, value: false } : option;
+  return { ...view, model: text(view.model), effort: text(view.effort), permission_mode: text(view.permission_mode), plan_mode: flag(view.plan_mode) };
 }

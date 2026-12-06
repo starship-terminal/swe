@@ -17,6 +17,8 @@ interface Offered {
   effort?: { value: string; choices?: unknown[]; mid?: Mid } | null;
   plan?: { value: boolean; mid?: Mid } | null;
   mode?: string | null;
+  /** Whether the caps let the page change plan mode (default: when it is offered). */
+  planCaps?: boolean;
 }
 
 const send = (c: SceneContext, ...frames: Frame[]): void => c.transport.frames(...frames);
@@ -34,7 +36,7 @@ function offer(k: string, offered: Offered, seq = 70, capsOptions?: string[]): F
   if (offered.plan) options["plan_mode"] = { value: offered.plan.value, mid_turn: offered.plan.mid ?? "reply_finishes" };
   const names = capsOptions ?? [...(offered.model ? ["model"] : []), ...(offered.effort ? ["effort"] : []), ...(offered.mode ? ["permission_mode"] : [])];
   return [
-    frame(k, "session.caps", seq, { caps: { steer: true, plan_mode: offered.plan != null, rollback: false, fork: true, stop_task: true, options: names, steer_effect: "stops_reply" } }),
+    frame(k, "session.caps", seq, { caps: { steer: true, plan_mode: offered.planCaps ?? offered.plan != null, rollback: false, fork: true, stop_task: true, options: names, steer_effect: "stops_reply" } }),
     frame(k, "session.options", seq + 1, { options }),
   ];
 }
@@ -62,7 +64,7 @@ async function openSheet(c: SceneContext): Promise<void> {
 
 /** A real press on a row: the pointer goes down, then its click. */
 async function pickRow(c: SceneContext, id: string): Promise<void> {
-  const row = document.querySelector<HTMLElement>(`[data-choice="${CSS.escape(id)}"]`);
+  const row = document.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
   if (row === null) throw new Error(`no row ${id}`);
   row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }));
   row.click();
@@ -182,7 +184,7 @@ export async function settingsScene(scene: string, c: SceneContext): Promise<boo
       break;
     case "settings-disabled":
       // The agent offers an effort and plan mode but this session's caps do not let the page change them.
-      send(c, ...base, ...offer(k, { model: claude, effort: { value: "medium" }, plan: { value: true }, mode: "default" }, 70, ["model", "permission_mode"]));
+      send(c, ...base, ...offer(k, { model: claude, effort: { value: "medium" }, plan: { value: true }, planCaps: false, mode: "default" }, 70, ["model", "permission_mode"]));
       await openSheet(c);
       break;
     case "settings-offline":

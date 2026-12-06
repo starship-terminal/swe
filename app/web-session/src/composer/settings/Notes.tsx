@@ -1,7 +1,11 @@
 import type { FailedChange, PendingChange } from "../../core";
 import { asArrived } from "../../session/format";
 import { Spinner } from "../../ui";
+import { shown } from "./choices";
 import { ErrorNote } from "../ErrorNote";
+
+/** How much of a reason from the hub shows under a row: a refusal is the hub's text, and a hub may say a great deal. */
+export const REASON_CHARS = 600;
 
 /**
  * What sits under a row of the sheet about the change that concerns it: where the change is (sent and waiting for
@@ -22,7 +26,7 @@ export function Notes({ pending, error, doing }: { pending: PendingChange<unknow
       ) : null}
       {error !== null ? (
         <div className="px-2 pb-2">
-          <ErrorNote data-change-error>{`Not changed: ${asArrived(error.message)}`}</ErrorNote>
+          <ErrorNote data-change-error>{`Not changed: ${asArrived(shown(error.message, REASON_CHARS))}`}</ErrorNote>
         </div>
       ) : null}
     </>

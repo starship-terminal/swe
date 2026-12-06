@@ -25,8 +25,10 @@ Edits outside that folder, each the smallest that does the job:
 | File | Edit |
 |---|---|
 | `src/composer/Composer.tsx` | the `chip` prop defaults to `<SettingsChip>` in a `Guard` that tries again when the options change; `chip={null}` leaves the slot empty; the slot no longer wraps what it is given (the chip draws its own `data-slot="model-chip"`, and nothing is drawn when there is no chip) |
-| `src/ui/Icon.tsx` | two icons: `sliders` (the chip), `search` (the search field) |
+| `src/ui/Icon.tsx` | three icons: `sliders` (the chip), `search` (the search field), `clock` (the mid-turn note) |
 | `src/swe/webapp/static/tokens.css`, `src/index.css` | one token, `--scrim` (light `rgba(0,0,0,.32)`, dark `rgba(0,0,0,.56)`), named `bg-scrim` for Tailwind. Not in `Theme.swift` yet |
+| `src/composer/Guard.tsx` | an optional `fallback` node that stands in for a part that failed (the bar has no room for a sentence) |
+| `src/composer/busy.ts` | new: `replyRunning`, the bar's rule for "a reply is being written" (a turn is open, or the phase is running or waiting), which `Composer.tsx` and the chip now both read |
 | `src/composer/scenes.ts` | the screens' `SceneContext.transport` gains `on(match, handler)`, a type only |
 | `src/session/screens/main.tsx`, `shoot.mjs` | the scripted transport answers the routes a scene registers (the hub's `/v1/status` feature list, a held or refused command), and the `settings-*` scenes are listed |
 
@@ -35,7 +37,7 @@ Edits outside that folder, each the smallest that does the job:
 Drawn between the box and the buttons. Its name is the model in force as the agent lists it (`label ?? id`, cut at 24
 characters with an ellipsis), else the value as the agent spelled it, with a chevron. Below 40 rem the icon is joined by a
 short name (the label's first two words, cut at 14 characters with an ellipsis: "Claude Sonnet"), but only while no reply
-runs: with a reply running (`turnOpen`) Stop and Queue need the room and the chip is the icon alone, so the bar's controls
+runs: with a reply running (`replyRunning`, the bar's own rule: a turn open, or the phase running or waiting) Stop and Queue need the room and the chip is the icon alone, so the bar's controls
 (attach, box, Stop, Queue or Send) never move or wrap. The accessible name and tooltip are the full name either way
 ("Session settings: Claude Sonnet 5.5"). A session with plan mode and no model gets the icon and no name.
 
@@ -87,9 +89,9 @@ header button (the reference's are about 44 pt), a 44 px search pill (the refere
 | a name and a line under each model | `label ?? id`, `description` | cut at 120 and 240 characters |
 | a Default badge | the entry whose id is `default` | `data-default-badge`; no other id gets one |
 | a search field | filters on the page by id and label, any case, in the agent's order | "Find a model"; drawn only when there is a list |
-| effort | `effort`, as rows when it is listed, else its value alone | under "Effort" |
+| effort | `effort`, as rows when it is listed, else its value alone with "This agent does not list its effort levels, so it is changed where the session runs." | under "Effort" |
 | plan mode | `plan_mode` as a switch (`role="switch"`, `aria-checked` is the hub's value) | "Plan mode" |
-| a spinner on the row being changed | `pending.value` | the row's right edge; the check stays on the confirmed value |
+| a spinner on the row being changed | `pending.value`; with a second pick behind it, the value this sheet sent that is still out as well (the selector names only the last value asked for) | the row's right edge, "Changing the model. Waiting for the hub to confirm." on the one out, "Next: ..." on the one behind; the check stays on the confirmed value |
 | "next" and the reason it waits | `pending.commandId` null, and `pending.waiting` | "Next: sent once the change before it is done. Waiting: <reason>" |
 | the permission mode | `permission_mode.value`, `message` | read-only text, no control; "Change the permission mode where the session runs." |
 | an error under the row | `error.message` | an `ErrorNote` (own backing, full ink: no danger-coloured text on the glass), "Not changed: <the hub's words>" |
@@ -97,7 +99,7 @@ header button (the reference's are about 44 pt), a 44 px search pill (the refere
 | what a change does mid-turn | `turnOpen`, `midTurn`, `changedThisTurn`, `fromNextMessage` | below |
 | the agent's own spelling | `reported` | "The agent calls it claude-sonnet-5-5." |
 
-*Mid-turn wording* (a note under the section's rows while a turn is open, in the line style of a row's pending note with a small
+*Mid-turn wording* (a note under the section's rows while a turn is open, and only under rows that can be changed: none under a list the agent did not send, or an option the caps do not allow, in the line style of a row's pending note with a small
 clock, so it reads as what happens if the option is changed now; `words.ts`): `fromNextMessage` "From your next
 message."; else `reply_finishes` with `changedThisTurn` "After the current reply."; else by `midTurn`: `next_turn` "Applies to
 the next turn.", `reply_finishes` "The current reply finishes first.", `unverified` "Sent now; its effect on the current reply
@@ -108,7 +110,7 @@ so the field and the filtered list stay above the home indicator and above the o
 variable (scenes `settings-safe-area`, `settings-keyboard`).
 
 **Keys.** Focus moves to the dialog when it opens (not into the search field, whose focus would raise a phone's keyboard).
-Arrow Down from the dialog or the search field goes to the list, onto the value in force; Up, Down, Home and End move through
+Arrow Down from the dialog or the search field goes to the list, onto the value in force (else onto the row the Tab stop is on); Up, Down, Home and End move through
 the rows (a listbox with roving `tabindex`: one Tab stop); Enter and Space choose; Escape closes; Tab goes round inside the
 sheet (`aria-modal`). A name for a screen reader on every control; the lists are `role="listbox"` with `aria-selected`, the
 switch is `role="switch"`.
@@ -150,8 +152,10 @@ no links), every letter that is shown is the letter that arrived, and these caps
 | what the search reads of an entry | the first 400 characters of the id and of the label | |
 | an id in a tooltip | 400 characters | |
 
-An entry with no string id (a number, null, a string, an object with no id) is left out. The id is kept whole and is what
-is sent. The list scrolls inside the sheet, which is held to the height of the view. A list of 5,000 draws about 100 rows
+An entry with no string id (a number, null, a string, an object with no id) is left out, and an id listed twice is one entry (the first). The id is kept whole and is what
+is sent; no DOM attribute holds more than 80 characters of it (`data-id`; `data-choice` is the row's index). A reason from the hub under a row
+(a refusal) shows its first 600 characters, with an ellipsis. A hub value that is not the kind of thing it should be (a number for the
+model) is read as not named yet: the chip stays, with no name. The list scrolls inside the sheet, which is held to the height of the view. A list of 5,000 draws about 100 rows
 (test: `a list from an agent`). The sheet's body is in a `Guard` that tries again when the options change, so a part that
 cannot be drawn costs the body, not the header and its Done control; the chip's `Guard` in the bar (a hidden marker, not a sentence) does the same for the chip.
 

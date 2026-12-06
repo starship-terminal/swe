@@ -8,7 +8,7 @@ import { cx, Icon, Spinner } from "../../ui";
 import { Guard } from "../Guard";
 import { usePresses, type Presses } from "../press";
 import { ChoiceList } from "./ChoiceList";
-import { NAME_CHARS, readChoices, shown } from "./choices";
+import { NAME_CHARS, readChoices, safeOptions, shown } from "./choices";
 import { Notes } from "./Notes";
 import { pickOption } from "./pick";
 import { turnNote } from "./words";
@@ -54,7 +54,8 @@ interface BodyProps {
 
 /** The scrolling part and the search field. Inside its own error boundary: a list that breaks the drawing costs this, not the frame. */
 function Body({ store, presses, ready, closing }: BodyProps) {
-  const view = useSessionStore(store, (s) => s.sessionOptions);
+  const raw = useSessionStore(store, (s) => s.sessionOptions);
+  const view = useMemo(() => safeOptions(raw), [raw]);
   const agent = useSessionStore(store, (s) => {
     const harness = s.session.row?.["harness"];
     return typeof harness === "string" && harness.trim() !== "" ? harness.trim() : null;
@@ -69,7 +70,7 @@ function Body({ store, presses, ready, closing }: BodyProps) {
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-settings-body>
         {view.model !== undefined ? (
-          <Section note={turnNote(view.model, view.turnOpen)} title="Model">
+          <Section note={view.model.canChange && models !== null ? turnNote(view.model, view.turnOpen) : null} title="Model">
             <WhyNot message={view.model.message} />
             <div className="flex items-baseline justify-between px-1 pb-1.5 text-sm">
               <span className="min-w-0 break-words capitalize" data-agent>
@@ -78,19 +79,19 @@ function Body({ store, presses, ready, closing }: BodyProps) {
               {models !== null ? <span className="shrink-0 text-xs text-secondary">{`${models.list.length.toLocaleString("en-US")} ${models.list.length === 1 ? "model" : "models"}`}</span> : null}
             </div>
             <ChoiceList closing={closing} list={models} name="model" noun="model" presses={presses} query={query} ready={ready} store={store} view={view.model} />
-            {view.model.reported !== undefined && view.model.reported !== view.model.value ? (
+            {typeof view.model.reported === "string" && view.model.reported !== view.model.value ? (
               <p className="px-1 pt-2 text-xs text-secondary" data-reported>{`The agent calls it ${shown(view.model.reported, NAME_CHARS)}.`}</p>
             ) : null}
           </Section>
         ) : null}
         {view.effort !== undefined ? (
-          <Section note={turnNote(view.effort, view.turnOpen)} title="Effort">
+          <Section note={view.effort.canChange && efforts !== null ? turnNote(view.effort, view.turnOpen) : null} title="Effort">
             <WhyNot message={view.effort.message} />
             <ChoiceList closing={closing} list={efforts} name="effort" noun="effort" presses={presses} query="" ready={ready} store={store} view={view.effort} />
           </Section>
         ) : null}
         {plan !== undefined ? (
-          <Section note={turnNote(plan, view.turnOpen)} title="Plan mode">
+          <Section note={plan.canChange ? turnNote(plan, view.turnOpen) : null} title="Plan mode">
             <WhyNot message={plan.message} />
             <div className="overflow-hidden rounded-glass border border-border bg-subtle">
               <button
@@ -173,7 +174,7 @@ export interface SheetProps {
 /**
  * The session settings: a bottom sheet on a phone, a panel above the bar on a wider screen. It shows what the hub
  * says is in force and changes the model, the effort and plan mode through `setOption`; closing it never sends or
- * cancels anything. Escape and the close and done controls close it; the arrow keys move through a list.
+ * cancels anything. Done, Escape, a press on the scrim and a swipe down on the header close it; the arrow keys move through a list.
  */
 export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) {
   const dialog = useRef<HTMLDivElement>(null);
@@ -228,8 +229,8 @@ export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) 
       event.preventDefault();
       items[next]?.focus();
     } else if (event.key === "ArrowDown" && (event.target === root || (event.target as HTMLElement).tagName === "INPUT")) {
-      // From the sheet itself or the search field into the first list.
-      const first = root.querySelector<HTMLElement>('[role="option"][tabindex="0"]');
+      // From the sheet itself or the search field into the first list, onto the value in force (else the row the Tab stop is on).
+      const first = root.querySelector<HTMLElement>('button[role="option"][aria-selected="true"]') ?? root.querySelector<HTMLElement>('button[role="option"][tabindex="0"]');
       if (first !== null) {
         event.preventDefault();
         first.focus();
@@ -240,13 +241,13 @@ export function SettingsSheet({ store, target, onClose, settleMs }: SheetProps) 
   const round = "grid size-10 shrink-0 place-items-center rounded-full border border-transparent bg-primary text-card focus-visible:outline-2 focus-visible:outline-interactive motion-safe:transition-colors";
 
   return createPortal(
-    <div className="sv-sheet-root absolute inset-0 z-30 flex flex-col justify-end" data-settings-sheet>
+    // A click that lands on the root (the press began on the scrim and ended on the sheet) ends the press that armed the scrim.
+    <div className="sv-sheet-root absolute inset-0 z-30 flex flex-col justify-end" data-settings-sheet onClick={() => void (armed.current = false)}>
       <div
         aria-hidden="true"
         className="absolute inset-0 bg-scrim sm:bg-transparent"
         onClick={() => {
           if (armed.current) close();
-          armed.current = false;
         }}
         onPointerDown={() => {
           armed.current = ready;
