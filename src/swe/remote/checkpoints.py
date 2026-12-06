@@ -80,6 +80,9 @@ EXACT_LINES = 5000
 # A file larger than this gets no line counts in a change set (reading
 # and splitting it is not worth holding the keeper's loop for).
 COUNT_MAX_BYTES = 4 << 20
+# Paths a state keeps of what it saw and left out (ignored, skipped);
+# past this it keeps none and counts nothing absent as surely new.
+HIDDEN_MAX = 10_000
 # Ids remembered as skipped or pruned, for a clearer refusal.
 GONE_KEPT = 500
 # Paths named in a refusal.
@@ -204,7 +207,8 @@ def path_ok(rel: str) -> bool:
     if not rel or rel.startswith("/") or "\x00" in rel or "\\" in rel:
         return False
     parts = rel.split("/")
-    return all(p and p not in (".", "..") and p not in VCS_PARTS
+    # Case folded: on a case-insensitive volume ``.GIT`` is ``.git``.
+    return all(p and p not in (".", "..") and p.casefold() not in VCS_PARTS
                for p in parts)
 
 
@@ -368,6 +372,116 @@ def probe(root: str, rel: str) -> Entry | None | str:
         os.close(pfd)
 
 
+# -- when a file was made --------------------------------------------
+
+_STATX = None
+
+
+def _statx_birth(dir_fd: int, name: str) -> int | None:
+    """Linux: the birth time (ns) from statx(2), when the file system
+    keeps one. Python has no os.statx before 3.15, so through libc."""
+    global _STATX
+    if _STATX is None:
+        try:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            fn = libc.statx
+            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                           ctypes.c_uint, ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+            _STATX = (ctypes, fn)
+        except (OSError, AttributeError):
+            _STATX = False
+    if not _STATX:
+        return None
+    ctypes, fn = _STATX
+    buf = ctypes.create_string_buffer(256)
+    at_symlink_nofollow, statx_btime = 0x100, 0x800
+    if fn(dir_fd, os.fsencode(name), at_symlink_nofollow, statx_btime,
+          buf) != 0:
+        return None
+    raw = buf.raw
+    mask = int.from_bytes(raw[0:4], "little")
+    if not mask & statx_btime:
+        return None
+    sec = int.from_bytes(raw[80:88], "little", signed=True)
+    nsec = int.from_bytes(raw[88:92], "little")
+    return sec * 1_000_000_000 + nsec
+
+
+def birth_ns(root: str, rel: str) -> int | None:
+    """When the file at ``rel`` was made (ns), or None when the system
+    cannot say. Looked up through its folder, never through a link."""
+    try:
+        pfd, name = _open_parent(root, rel)
+    except (OSError, Unsafe):
+        return None
+    try:
+        st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        ns = getattr(st, "st_birthtime_ns", None)
+        if isinstance(ns, int) and ns > 0:
+            return ns
+        sec = getattr(st, "st_birthtime", None)
+        if isinstance(sec, (int, float)) and sec > 0:
+            return int(sec * 1_000_000_000)
+        return _statx_birth(pfd, name)
+    except OSError:
+        return None
+    finally:
+        os.close(pfd)
+
+
+def under(hidden: Iterable[str], rel: str) -> bool:
+    """Whether ``rel`` is one of ``hidden`` or inside one of them."""
+    return any(rel == h or rel.startswith(h + "/") for h in hidden)
+
+
+# The reasons a restore keeps a file it would otherwise remove.
+KEPT_BEFORE = "it existed before these turns"
+KEPT_UNKNOWN = "could not tell when it was made"
+
+
+def made_after(root: str, rel: str, since_ns: int,
+               hidden: list[str] | None,
+               birth: Callable[[str, str], int | None] = None  # type: ignore[assignment]
+               ) -> str | None:
+    """None when the file at ``rel`` was surely made after ``since_ns``
+    (a restore to a state that lacks it may remove it); else why not.
+    Absent from a listing is no proof of absent from the disk: a path
+    the listing hid (ignored, skipped) may have been there, and a file
+    with no birth time cannot be dated."""
+    if hidden is None:
+        return KEPT_UNKNOWN
+    if under(hidden, rel):
+        return KEPT_BEFORE
+    made = (birth or birth_ns)(root, rel)
+    if made is None:
+        return KEPT_UNKNOWN
+    return None if made > since_ns else KEPT_BEFORE
+
+
+def _case_blind(root: str) -> bool:
+    """Whether the volume of ``root`` ignores case (macOS by default)."""
+    head, name = os.path.split(root.rstrip("/"))
+    other = name.swapcase()
+    if not name or other == name:
+        probe_dir = root
+        try:
+            for entry in os.scandir(probe_dir):
+                if entry.name.swapcase() != entry.name:
+                    head, name, other = root, entry.name, entry.name.swapcase()
+                    break
+            else:
+                return False
+        except OSError:
+            return False
+    try:
+        return os.path.samefile(os.path.join(head, name),
+                                os.path.join(head, other))
+    except OSError:
+        return False
+
+
 def _utf8(raw: bytes) -> str | None:
     try:
         return raw.decode("utf-8")
@@ -375,25 +489,48 @@ def _utf8(raw: bytes) -> str | None:
         return None
 
 
-def list_paths(root: str, deadline: float, max_files: int,
-               clock: Callable[[], float] = time.monotonic
-               ) -> tuple[list[str] | None, str | None]:
-    """The paths a checkpoint holds, or ``(None, reason)``. Git's view in
-    a work tree (tracked, and untracked but not ignored), a walk that
-    never enters a symlink elsewhere."""
-    left = None if deadline == float("inf") \
-        else max(0.05, deadline - clock())
+@dataclass
+class Listing:
+    """What a checkpoint holds, and what it saw but leaves out.
+
+    ``hidden`` names the paths that exist and are not held: folders git
+    ignores or the walk skips (``"node_modules"``), and ignored files.
+    A path under one of them may have been there all along, so a restore
+    never takes a file there for one an agent made. None when the list
+    was too long to keep: then nothing absent counts as surely new."""
+
+    paths: list[str]
+    hidden: list[str] | None
+
+
+def _git(root: str, args: list[str], left: float | None
+         ) -> subprocess.CompletedProcess | None:
     try:
-        proc = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", root, "ls-files",
-             "-z", "--cached", "--others", "--exclude-standard"],
+        return subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-C", root, *args],
             capture_output=True, timeout=left, check=False,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0",
                  "GIT_TERMINAL_PROMPT": "0"})
+    except OSError:
+        return None
+
+
+def list_paths(root: str, deadline: float, max_files: int,
+               clock: Callable[[], float] = time.monotonic,
+               fold: bool = False
+               ) -> tuple[Listing | None, str | None]:
+    """The paths a checkpoint holds, or ``(None, reason)``. Git's view in
+    a work tree (tracked, and untracked but not ignored), a walk that
+    never enters a symlink elsewhere. ``fold``: the volume ignores case,
+    so ``Build`` is the skipped ``build``."""
+    def left() -> float | None:
+        return None if deadline == float("inf") \
+            else max(0.05, deadline - clock())
+    try:
+        proc = _git(root, ["ls-files", "-z", "--cached", "--others",
+                           "--exclude-standard"], left())
     except subprocess.TimeoutExpired:
         return None, "time"
-    except OSError:
-        proc = None
     if proc is not None and proc.returncode == 0:
         out: set[str] = set()
         for raw in proc.stdout.split(b"\x00"):
@@ -405,8 +542,24 @@ def list_paths(root: str, deadline: float, max_files: int,
             out.add(rel)
             if len(out) > max_files:
                 return None, "files"
-        return sorted(out), None
-    return _walk(root, deadline, max_files, clock)
+        try:
+            ignored = _git(root, ["ls-files", "-z", "--others", "--ignored",
+                                  "--exclude-standard", "--directory"],
+                           left())
+        except subprocess.TimeoutExpired:
+            return None, "time"
+        hidden: list[str] | None = None
+        if ignored is not None and ignored.returncode == 0:
+            hidden = []
+            for raw in ignored.stdout.split(b"\x00"):
+                rel = _utf8(raw.rstrip(b"/")) if raw else None
+                if rel:
+                    hidden.append(rel)
+                if len(hidden) > HIDDEN_MAX:
+                    hidden = None
+                    break
+        return Listing(sorted(out), hidden), None
+    return _walk(root, deadline, max_files, clock, fold)
 
 
 def _open_dir(root: str, rel_dir: str) -> int:
@@ -426,8 +579,11 @@ def _open_dir(root: str, rel_dir: str) -> int:
 
 
 def _walk(root: str, deadline: float, max_files: int,
-          clock: Callable[[], float]) -> tuple[list[str] | None, str | None]:
+          clock: Callable[[], float], fold: bool = False
+          ) -> tuple[Listing | None, str | None]:
     out: list[str] = []
+    hidden: list[str] | None = []
+    skip = {d.casefold() for d in SKIP_DIRS} if fold else SKIP_DIRS
     stack = [""]
     while stack:
         if clock() > deadline:
@@ -448,16 +604,29 @@ def _walk(root: str, deadline: float, max_files: int,
             os.close(fd)
         for name, is_dir, is_file in items:
             rel = f"{rel_dir}/{name}" if rel_dir else name
+            try:
+                rel.encode("utf-8")
+            except UnicodeEncodeError:
+                # Not valid UTF-8 (the events are JSON): left out, and
+                # what is under it counts as hidden.
+                continue
             if not path_ok(rel):
+                if hidden is not None:
+                    hidden.append(rel)
                 continue
             if is_dir:
-                if name not in SKIP_DIRS:
+                if (name.casefold() if fold else name) not in skip:
                     stack.append(rel)
+                elif hidden is not None:
+                    hidden.append(rel)
             elif is_file:
                 out.append(rel)
                 if len(out) > max_files:
                     return None, "files"
-    return sorted(out), None
+            if hidden is not None and len(hidden) > HIDDEN_MAX:
+                hidden = None
+    return Listing(sorted(out), sorted(hidden) if hidden is not None
+                   else None), None
 
 
 # ---------------------------------------------------------------------
@@ -479,6 +648,8 @@ class Snapshot:
 
     entries: dict[str, Entry]
     t: int
+    # What the listing saw and left out (``Listing.hidden``).
+    hidden: list[str] | None = None
 
 
 @dataclass
@@ -501,6 +672,8 @@ class Prepared:
     pre: Snapshot
     ops: list[Op]
     by: str = ""
+    # Files the plan would remove that the restore keeps: (path, why).
+    kept: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -509,6 +682,7 @@ class Restored:
     files: int
     changes: dict          # the changes.updated data
     ops: list[Op] = field(default_factory=list)
+    kept: list[tuple[str, str]] = field(default_factory=list)
 
 
 class Store:
@@ -604,6 +778,13 @@ class Store:
         raw = json.loads(zlib.decompress(self._state_path(n).read_bytes()))
         return {p: Entry.unpack(e) for p, e in raw["entries"].items()}
 
+    def load_seen(self, n: int) -> tuple[int, list[str] | None]:
+        """A state's time (ns) and what its listing hid."""
+        raw = json.loads(zlib.decompress(self._state_path(n).read_bytes()))
+        hidden = raw.get("hidden")
+        return int(raw.get("t") or 0), (list(hidden) if isinstance(
+            hidden, list) else None)
+
     def load_changed(self, n: int) -> list[str]:
         raw = json.loads(zlib.decompress(self._state_path(n).read_bytes()))
         return list(raw.get("changed") or [])
@@ -643,7 +824,7 @@ class Store:
             seg = OUTSIDE
         n = idx["next"]
         body = {"entries": {p: e.pack() for p, e in snap.entries.items()},
-                "changed": changed, "t": snap.t}
+                "changed": changed, "t": snap.t, "hidden": snap.hidden}
         self._write(self._state_path(n), zlib.compress(
             json.dumps(body, separators=(",", ":")).encode(
                 "utf-8", "surrogatepass"), 3))
@@ -823,6 +1004,23 @@ def _text(data: bytes) -> str | None:
         return None
 
 
+_SECRET_NAMES = ("credentials", "secrets", ".netrc", ".npmrc", ".pypirc",
+                 ".pgpass", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa",
+                 "id_ed25519")
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
+                    ".kdbx", ".ppk", ".asc", ".gpg")
+
+
+def secret_name(path: str) -> bool:
+    """Whether a file's name says it holds secrets (``.env``, keys,
+    credentials): its diff never leaves the machine."""
+    name = path.rsplit("/", 1)[-1].casefold()
+    return (name == ".env" or name.startswith(".env.")
+            or name.endswith(".env") or name.startswith("id_")
+            or name.startswith(_SECRET_NAMES)
+            or name.endswith(_SECRET_SUFFIXES))
+
+
 def _approx(a: list[str], b: list[str]) -> tuple[int, int]:
     ca, cb = collections.Counter(a), collections.Counter(b)
     added = sum(max(0, n - ca[line]) for line, n in cb.items())
@@ -848,10 +1046,11 @@ def file_diff(path: str, old: bytes | None, new: bytes | None, *,
     added = sum(1 for ln in lines[2:] if ln.startswith("+"))
     removed = sum(1 for ln in lines[2:] if ln.startswith("-"))
     out: dict = {"added": added, "removed": removed}
-    if len(lines) <= DIFF_MAX_LINES:
-        text = "\n".join(lines)
-        if len(text) <= DIFF_MAX_CHARS:
-            out["diff"] = text
+    text = "\n".join(lines) if len(lines) <= DIFF_MAX_LINES else None
+    if text is not None and len(text) <= DIFF_MAX_CHARS:
+        out["diff"] = text
+    else:
+        out["long"] = True
     return out
 
 
@@ -865,6 +1064,17 @@ def _new_id() -> str:
 
 def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
+
+
+def _kept_note(kept: list[tuple[str, str]]) -> str:
+    """" Kept .env: it existed before these turns." for each reason."""
+    if not kept:
+        return ""
+    by: dict[str, list[str]] = {}
+    for path, why in kept:
+        by.setdefault(why, []).append(path)
+    return "".join(f" Kept {_named(paths)}: {why}." for why, paths in
+                   sorted(by.items()))
 
 
 def _named(paths: Iterable[str]) -> str:
@@ -903,11 +1113,19 @@ class Checkpoints:
         self.max_files = max_files
         self.max_new_bytes = max_new_bytes
         self.max_states = max_states
+        # Whether snapshots are taken (``remote.checkpoints``). Off, the
+        # keeper still finishes a restore an earlier keeper left half
+        # done, and refuses new ones.
+        self.active = True
+        self.fold = _case_blind(self.root)
+        # How a file's birth time is read (a test seam).
+        self.birth: Callable[[str, str], int | None] = birth_ns
         self._cache: dict[str, Entry] | None = None
         self._last: tuple[int, dict[str, Entry]] | None = None
         self._pending: tuple[str, Snapshot] | None = None
         # The open turn's before state: (turn id, checkpoint id, entries).
-        self._before: tuple[str, str, dict[str, Entry]] | None = None
+        # The open turn's before state: (turn id, checkpoint id, snapshot).
+        self._before: tuple[str, str, Snapshot] | None = None
         # Test hook: called with each op's path right before it is
         # applied (a crash or a change in the middle of a restore).
         self._before_apply: Callable[[str], None] | None = None
@@ -947,10 +1165,11 @@ class Checkpoints:
                            "is gone.")
         start = self.clock()
         deadline = start + self.budget_s if budget else float("inf")
-        paths, why = list_paths(self.root, deadline, self.max_files,
-                                self.clock)
-        if paths is None:
+        listing, why = list_paths(self.root, deadline, self.max_files,
+                                  self.clock, self.fold)
+        if listing is None:
             return self._skip(why or "time")
+        paths = listing.paths
         self.store.ensure()
         cache = self._cache_map()
         t = time.time_ns()
@@ -978,7 +1197,7 @@ class Checkpoints:
         for gone in [p for p in cache if p not in entries]:
             del cache[gone]
         self.store.save_cache(cache)
-        return Snapshot(entries, t)
+        return Snapshot(entries, t, listing.hidden)
 
     def _skip(self, why: str) -> Skipped:
         notes = {
@@ -1130,7 +1349,7 @@ class Checkpoints:
                                     turn=turn_id, ts=self.wall(),
                                     prev_entries=prev)
         self._last = (row["n"], snap.entries)
-        self._before = (turn_id, cid, snap.entries)
+        self._before = (turn_id, cid, snap)
         self._prune()
         return True
 
@@ -1145,7 +1364,8 @@ class Checkpoints:
         before, self._before = self._before, None
         if before is None or before[0] != turn_id:
             return None
-        _turn, cid, old = before
+        _turn, cid, start = before
+        old = start.entries
         try:
             got = self.scan(budget=False)
         except OSError:
@@ -1162,11 +1382,15 @@ class Checkpoints:
         if not changed:
             return None
         return self._changes(changed, old, got.entries, cause=TURN,
-                             checkpoint_id=cid)
+                             checkpoint_id=cid, since=start)
 
     def _changes(self, changed: list[str], old: dict[str, Entry],
                  new: dict[str, Entry], *, cause: str,
-                 checkpoint_id: str) -> dict:
+                 checkpoint_id: str, since: Snapshot | None = None) -> dict:
+        """A ``changes.updated``'s data. ``since`` is the turn's before
+        state: a file it lacks counts as ``add`` only when it was surely
+        made after it, else it is marked ``unsure`` (a restore keeps it).
+        """
         files = []
         budget_end = self.clock() + DIFF_BUDGET_S
         diff_chars = 0
@@ -1178,41 +1402,64 @@ class Checkpoints:
                 item["from"] = a.token()
             if b is not None:
                 item["to"] = b.token()
+            if a is None and since is not None and made_after(
+                    self.root, path, since.t, since.hidden, self.birth):
+                item["unsure"] = True
             if (a is not None and a.k == "b") or (b is not None and b.k == "b"):
                 item["big"] = True
-            elif (a is None or a.k == "f") and (b is None or b.k == "f") \
-                    and self.clock() < budget_end \
-                    and max(a.size if a else 0, b.size if b else 0) \
-                    <= COUNT_MAX_BYTES:
-                # Past the budget nothing more is read: the rest of the
-                # files are listed without counts or diffs.
-                want = i < DIFF_FILES
-                try:
-                    stats = file_diff(
-                        path,
-                        self.store.get_object(a.d) if a is not None else None,
-                        self.store.get_object(b.d) if b is not None else None,
-                        want_text=want)
-                except (OSError, zlib.error):
-                    stats = {}
-                text = stats.pop("diff", None)
-                if text is not None:
-                    clean = _redact_secrets(text)
-                    # A redaction that took whole lines away would leave
-                    # hunk counts that lie: no diff then, only counts.
-                    text = clean if clean.count("\n") == text.count("\n") \
-                        else None
-                item.update(stats)
-                if text is not None and diff_chars + len(text) \
-                        <= EVENT_DIFF_CHARS:
-                    item["diff"] = text
-                    diff_chars += len(text)
+            elif (a is None or a.k == "f") and (b is None or b.k == "f"):
+                if self.clock() >= budget_end \
+                        or max(a.size if a else 0, b.size if b else 0) \
+                        > COUNT_MAX_BYTES:
+                    # Past the budget nothing more is read: the rest of
+                    # the files are listed without counts or diffs.
+                    item["no_diff"] = "budget"
+                else:
+                    self._count(item, path, a, b, want=i < DIFF_FILES)
+                    text = item.pop("diff", None)
+                    if text is not None:
+                        if diff_chars + len(text) <= EVENT_DIFF_CHARS:
+                            item["diff"] = text
+                            diff_chars += len(text)
+                        else:
+                            item["no_diff"] = "budget"
             files.append(item)
         out: dict = {"files": files, "cause": cause,
                      "checkpoint_id": checkpoint_id}
         if len(changed) > LIST_MAX:
             out["more"] = len(changed) - LIST_MAX
         return out
+
+    def _count(self, item: dict, path: str, a: Entry | None,
+               b: Entry | None, *, want: bool) -> None:
+        """``+N −M`` for one file, and its diff text when it may leave the
+        machine: never for a file whose name looks like a secret, nor one
+        whose diff the secret redaction would change."""
+        try:
+            stats = file_diff(
+                path,
+                self.store.get_object(a.d) if a is not None else None,
+                self.store.get_object(b.d) if b is not None else None,
+                want_text=want)
+        except (OSError, zlib.error):
+            return
+        text = stats.pop("diff", None)
+        long = stats.pop("long", False)
+        item.update(stats)
+        if stats.get("binary"):
+            return
+        if secret_name(path):
+            item["no_diff"] = "secret"
+            return
+        if text is not None and _redact_secrets(text) != text:
+            item["no_diff"] = "secret"
+            return
+        if text is not None:
+            item["diff"] = text
+        elif long:
+            item["no_diff"] = "long"
+        elif not want:
+            item["no_diff"] = "budget"
 
     def _prune(self) -> None:
         try:
@@ -1275,9 +1522,25 @@ class Checkpoints:
         outside.update(diff_paths(last, got.entries))
         plan = sorted(p for p in touched
                       if not same(old.get(p), got.entries.get(p)))
+        # A file the checkpoint lacks is removed only when it was surely
+        # made after it: one its listing hid, or one that cannot be
+        # dated, may have been there all along, and is kept.
+        try:
+            since, hidden = self.store.load_seen(target["n"])
+        except (OSError, ValueError, zlib.error):
+            since, hidden = 0, None
+        kept = []
+        for p in plan:
+            if old.get(p) is None:
+                why = made_after(self.root, p, since, hidden, self.birth)
+                if why:
+                    kept.append((p, why))
+        if kept:
+            keep = {p for p, _why in kept}
+            plan = [p for p in plan if p not in keep]
         if not plan:
             raise Refused("Nothing to restore: the files already match that "
-                          "checkpoint.", "nothing")
+                          "checkpoint." + _kept_note(kept), "nothing")
         if files is not None and files != len(plan):
             raise Refused("Nothing was restored: the files changed since "
                           "you looked. Look again.", "stale")
@@ -1317,7 +1580,7 @@ class Checkpoints:
                     and not self.store.has_object(op.to.d):
                 raise Refused("Nothing was restored: part of that "
                               "checkpoint is missing.", "unreadable")
-        return Prepared(target, got, ops)
+        return Prepared(target, got, ops, kept=kept)
 
     def apply(self, prep: Prepared) -> Restored:
         """Carry out a prepared restore. All or nothing: any failure
@@ -1429,7 +1692,8 @@ class Checkpoints:
             changes = {"files": [{"path": p, "kind": "modify"}
                                  for p in paths[:LIST_MAX]],
                        "cause": RESTORE, "checkpoint_id": prep.target["id"]}
-        return Restored(pre_id, len(prep.ops), changes, prep.ops)
+        return Restored(pre_id, len(prep.ops), changes, prep.ops,
+                        kept=list(prep.kept))
 
     def _stage(self, op: Op, made: list[str]) -> None:
         to = op.to
@@ -1530,8 +1794,14 @@ class Checkpoints:
                 os.close(pfd)
 
     def recover(self) -> str | None:
-        """Roll back a restore a dead keeper left half done. Returns the
-        sentence to log, or None when there was nothing to do."""
+        """Roll back a restore that did not finish (a keeper that died
+        in it, or a rollback that could not write). Returns the sentence
+        to tell the person, or None when there was nothing to do.
+
+        Once the folder has a later state (a turn ran since), rolling
+        back would mix the restore's files with the turn's: the files
+        are then left as they are, and the person is told which ones
+        the restore had changed."""
         try:
             journal = json.loads(self.store.journal_file.read_bytes())
         except FileNotFoundError:
@@ -1543,9 +1813,8 @@ class Checkpoints:
                 os.unlink(self.store.journal_file)
             except OSError:
                 pass
-            return ("A restore was interrupted when the session's keeper "
-                    "stopped, and its record could not be read. Check the "
-                    "files the agent changed.")
+            return ("A restore did not finish, and its record could not be "
+                    "read. Check the files the agent changed.")
         ops = []
         for raw in journal.get("ops") or []:
             try:
@@ -1555,6 +1824,35 @@ class Checkpoints:
                               str(raw.get("tmp") or "")))
             except (KeyError, TypeError, ValueError):
                 continue
+        made = [str(d) for d in journal.get("dirs") or []]
+        rows = self.store.rows()
+        pre = next((r for r in rows if r.get("id") == journal.get("pre")),
+                   None)
+        later = pre is None or any(r["n"] > pre["n"] for r in rows)
+        if later:
+            changed = []
+            for op in ops:
+                try:
+                    now = probe(self.root, op.path) if path_ok(op.path) \
+                        else None
+                except Unsafe:
+                    continue
+                if (now is None and op.to is None) \
+                        or (isinstance(now, Entry) and same(now, op.to)):
+                    changed.append(op.path)
+            self._clear(ops, [])
+            try:
+                os.unlink(self.store.journal_file)
+            except OSError:
+                pass
+            msg = ("A restore did not finish, and the folder has been worked "
+                   "on since, so it was not undone: the files are left as "
+                   "they are.")
+            if changed:
+                msg += (f" {_count(len(changed), 'file')} still as the "
+                        f"restore wrote {'it' if len(changed) == 1 else 'them'}"
+                        f": {_named(changed)}.")
+            return msg
         left: list[str] = []
         stuck: list[str] = []
         for op in reversed(ops):
@@ -1574,19 +1872,18 @@ class Checkpoints:
                     stuck.append(op.path)
                 continue
             left.append(op.path)
-        self._clear(ops, [str(d) for d in journal.get("dirs") or []])
+        self._clear(ops, made)
         if stuck:
-            # Kept: the next restore or keeper start tries these again.
-            return ("A restore was interrupted when the session's keeper "
-                    f"stopped, and {_count(len(stuck), 'file')} could not "
-                    f"be put back yet: {_named(stuck)}. It is tried again "
-                    "before the next restore and when the keeper starts.")
+            # Kept: the next restore, turn or keeper start tries again.
+            return (f"A restore did not finish, and {_count(len(stuck), 'file')}"
+                    f" could not be put back yet: {_named(stuck)}. It is "
+                    "tried again before the next turn or restore.")
         try:
             os.unlink(self.store.journal_file)
         except OSError:
             pass
-        msg = ("A restore was interrupted when the session's keeper "
-               "stopped. The files were put back as they were before it.")
+        msg = ("A restore did not finish. The files were put back as they "
+               "were before it.")
         if left:
             msg += (f" {_count(len(left), 'file')} had changed since and "
                     f"were left as they are: {_named(left)}.")

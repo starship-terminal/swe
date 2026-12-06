@@ -162,6 +162,17 @@ function segments(items: readonly TimelineItem[]): Segment[] {
   return out;
 }
 
+/**
+ * Whether a change set has a file a restore would change: one that names what it held before and after, and is not
+ * a file the keeper is unsure the agent made (a restore keeps those).
+ */
+function restorable(set: ChangeSet | undefined): boolean {
+  return (
+    set !== undefined &&
+    set.files.some((file) => (file.from !== undefined || file.to !== undefined) && !(file.kind === "add" && file.unsure === true))
+  );
+}
+
 function footerFor(
   turn: TurnInfo,
   items: readonly TimelineItem[],
@@ -177,7 +188,8 @@ function footerFor(
   const checkpoint = checkpointOfTurn(checkpoints, turn.id);
   const extra = {
     ...(measured === undefined ? {} : { changeSeq: measured.seq }),
-    ...(checkpoint === undefined || checkpoint.skipped === true ? {} : { checkpointId: checkpoint.checkpoint_id }),
+    // Restore is offered only on what the keeper measured (each file names what it held before and after).
+    ...(checkpoint === undefined || checkpoint.skipped === true || !restorable(measured) ? {} : { checkpointId: checkpoint.checkpoint_id }),
     ...(checkpoint?.skipped === true ? { skippedNote: checkpoint.note ?? "No checkpoint was taken before this turn." } : {}),
   };
   if (measured !== undefined) {

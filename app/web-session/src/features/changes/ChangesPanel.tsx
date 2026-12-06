@@ -9,7 +9,7 @@ import { clip, diffLines, plural } from "../../session/format";
 import { Button, cx, Icon } from "../../ui";
 import { checkpointOfTurn } from "../checkpoints/plan";
 import { RestoreControl } from "../checkpoints/RestoreControl";
-import { cutPath, fileName, KIND_LABEL, setLabel, viewOf } from "./model";
+import { cutPath, fileName, kindLabel, noDiffText, setLabel, viewOf } from "./model";
 
 export interface ChangesUI {
   /** Open the panel on one change set; `restore` also opens its restore confirm (the footer's first press). */
@@ -264,7 +264,7 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
       <button
         aria-controls={diffId}
         aria-expanded={open}
-        aria-label={`${KIND_LABEL[file.kind]}: ${file.path}${file.added !== undefined ? `, ${file.added} lines added, ${file.removed ?? 0} removed` : ""}`}
+        aria-label={`${kindLabel(file)}: ${file.path}${file.added !== undefined ? `, ${file.added} lines added, ${file.removed ?? 0} removed` : ""}`}
         className="flex w-full min-w-0 items-center gap-2 rounded-control px-1.5 py-1 text-left text-xs hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive motion-safe:transition-colors"
         data-file={file.kind}
         onClick={onToggle}
@@ -273,7 +273,7 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
         <Icon className={cx("sv-chevron size-3 shrink-0 text-muted", open && "sv-chevron-open")} name="chevron" />
         <Icon className="size-3.5 shrink-0 text-muted" name="file" />
         <span className={cx("min-w-0 flex-1 truncate", file.kind === "delete" ? "text-secondary line-through" : "text-primary")}>{cutPath(fileName(file.path))}</span>
-        {file.kind !== "modify" ? <span className="shrink-0 text-muted">{KIND_LABEL[file.kind]}</span> : null}
+        {file.kind !== "modify" ? <span className="shrink-0 text-muted">{kindLabel(file)}</span> : null}
         {file.added !== undefined || file.removed !== undefined ? (
           <span className="shrink-0 tabular-nums">
             <span className="text-success">+{file.added ?? 0}</span> <span className="text-danger-text">−{file.removed ?? 0}</span>
@@ -291,7 +291,7 @@ function FileDiff({ file }: { file: ChangedFile }) {
   if (file.big === true) return <p className="py-1.5 pl-7 text-xs text-muted">This file is too large to keep a copy of, so there is no diff.</p>;
   if (file.binary === true) return <p className="py-1.5 pl-7 text-xs text-muted">A binary file: there is no diff to show.</p>;
   if (file.diff === undefined || file.diff === "") {
-    return <p className="py-1.5 pl-7 text-xs text-muted">The diff of this file is too long to show here.</p>;
+    return <p className="py-1.5 pl-7 text-xs text-muted">{noDiffText(file)}</p>;
   }
   // Cut as G12 cuts a tool's diff: lines, then characters.
   const { text: shown, hidden } = clip(file.diff);

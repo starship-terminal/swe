@@ -12,6 +12,8 @@ import { ACTION_LABEL, checkpointHead, checkpointLoaded, restorePlan, type Resto
 
 /** At most this many paths are named in the confirm; the rest are counted. */
 export const PATHS_NAMED = 50;
+/** How long "Restoring…" waits for the result before it says it cannot tell (a result the log could not keep). */
+export const RESULT_WAIT_MS = 90_000;
 
 type Phase =
   | { kind: "closed" }
@@ -19,9 +21,10 @@ type Phase =
   | { kind: "ready"; plan: RestorePlan }
   | { kind: "posting"; plan: RestorePlan }
   | { kind: "waiting"; plan: RestorePlan; commandId: string }
-  | { kind: "done"; files: number }
+  | { kind: "done"; message: string }
   | { kind: "failed"; message: string }
   | { kind: "unknown" }
+  | { kind: "late" }
   | { kind: "stale" };
 
 function plural(n: number, one: string, many = `${one}s`): string {
@@ -56,9 +59,14 @@ export interface RestoreControlProps {
   /** Open the confirm at once: the first press was the footer's. */
   armed?: boolean;
   settleMs?: number;
+  resultWaitMs?: number;
 }
 
-export function RestoreControl({ store, checkpoint, label, armed = false, settleMs = SETTLE_MS }: RestoreControlProps) {
+function doneMessage(note: string | undefined, files: number): string {
+  return note !== undefined && note.trim() !== "" ? note.trim() : `Restored ${plural(files, "file")}.`;
+}
+
+export function RestoreControl({ store, checkpoint, label, armed = false, settleMs = SETTLE_MS, resultWaitMs = RESULT_WAIT_MS }: RestoreControlProps) {
   const checkpoints = useSessionStore(store, (s) => s.session.checkpoints);
   const changeSets = useSessionStore(store, (s) => s.session.changeSets);
   const items = useSessionStore(store, (s) => s.session.items);
@@ -85,7 +93,9 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
   const open = () => {
     const plan = restorePlan(session, checkpoint);
     presses.clear();
-    setState({ kind: "settling", plan });
+    // A plan that would change nothing stays closed, where it says why.
+    if (plan.complete && plan.files.length === 0 && plan.unlisted === 0) setState({ kind: "closed" });
+    else setState({ kind: "settling", plan });
   };
 
   // The footer's press opened the panel with the confirm already asked for.
@@ -117,9 +127,17 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
     if (state.kind !== "waiting") return;
     const result = commands[state.commandId]?.result;
     if (result === undefined) return;
-    if (result.ok) setState({ kind: "done", files: state.plan.files.length });
+    if (result.ok) setState({ kind: "done", message: doneMessage(result.note, state.plan.files.length) });
     else setState({ kind: "failed", message: result.note ?? "The restore did not run." });
   }, [state, commands]);
+
+  // A result that never comes (the session's log could not keep it): after a while, say so instead of waiting on.
+  useEffect(() => {
+    if (state.kind !== "waiting") return;
+    const commandId = state.commandId;
+    const timer = setTimeout(() => setState((now) => (now.kind === "waiting" && now.commandId === commandId ? { kind: "late" } : now)), resultWaitMs);
+    return () => clearTimeout(timer);
+  }, [state, resultWaitMs]);
 
   // A reconnect that caught up through a snapshot skips results: each catch-up while waiting asks the hub for this
   // command's stored answer instead.
@@ -139,7 +157,9 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
         setState((now) => {
           if (now.kind !== "waiting" || now.commandId !== waitingFor) return now;
           if (found.result !== undefined) {
-            return found.result.ok ? { kind: "done", files: waitingFiles } : { kind: "failed", message: found.result.note ?? "The restore did not run." };
+            return found.result.ok
+              ? { kind: "done", message: doneMessage(found.result.note, waitingFiles) }
+              : { kind: "failed", message: found.result.note ?? "The restore did not run." };
           }
           if (found.receipt === "rejected") return { kind: "failed", message: found.reason ?? "The hub refused the restore." };
           return now;
@@ -175,8 +195,21 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
     else setState({ kind: "failed", message: result.message });
   };
 
-  if (state.kind === "closed" || state.kind === "done" || state.kind === "failed" || state.kind === "unknown" || state.kind === "stale") {
+  if (state.kind === "closed" || state.kind === "done" || state.kind === "failed" || state.kind === "unknown" || state.kind === "late" || state.kind === "stale") {
     const disabled = supported !== true || turnOpen;
+    // Nothing a restore could change: say why instead of offering a button that would restore nothing.
+    const preview = state.kind === "closed" ? restorePlan(session, checkpoint) : null;
+    if (preview !== null && preview.files.length === 0 && preview.complete) {
+      return (
+        <p className="text-xs text-secondary" data-restore="nothing">
+          {preview.kept.length > 0
+            ? `Nothing to restore: the agent did not surely make ${preview.kept.length === 1 ? "the file it added" : "the files it added"}, so a restore keeps ${preview.kept.length === 1 ? "it" : "them"}.`
+            : preview.conflicts.length > 0 || preview.big.length > 0
+              ? (blockedBy(supported, turnOpen, refusal, loaded, preview) ?? "Nothing to restore.")
+              : "Nothing to restore: the files already match this checkpoint, or the session's keeper did not measure these changes."}
+        </p>
+      );
+    }
     return (
       <div className="space-y-2" data-restore={state.kind}>
         <Button
@@ -240,6 +273,18 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
         </ul>
       ) : null}
       {rest > 0 ? <p className="text-xs text-secondary">and {plural(rest, "more file")}{(plan as RestorePlan).complete ? "" : " this list does not name"}.</p> : null}
+      {(plan as RestorePlan).kept.length > 0 ? (
+        <p className="text-xs text-secondary" data-kept="">
+          Kept, since they may have been there before these turns:{" "}
+          {(plan as RestorePlan).kept.slice(0, 10).map((path, index) => (
+            <span key={path}>
+              {index > 0 ? ", " : ""}
+              <code className="font-mono text-primary">{cutPath(path, 120)}</code>
+            </span>
+          ))}
+          {(plan as RestorePlan).kept.length > 10 ? ` and ${(plan as RestorePlan).kept.length - 10} more` : ""}.
+        </p>
+      ) : null}
       <p aria-live="polite" className={cx("flex items-center gap-1.5 text-xs", blocked !== null ? "text-warning-text" : "text-secondary")} data-status="">
         {state.kind === "posting" || state.kind === "waiting" ? <Spinner /> : blocked !== null ? <StateArrow colour="yellow" /> : null}
         {status}
@@ -270,9 +315,18 @@ export function RestoreControl({ store, checkpoint, label, armed = false, settle
 function Outcome({ state }: { state: Phase }) {
   if (state.kind === "done") {
     return (
-      <p aria-live="polite" className="flex items-center gap-1.5 text-xs text-secondary" data-outcome="done">
-        <StateArrow colour="green" />
-        Restored {plural(state.files, "file")}.
+      <p aria-live="polite" className="flex items-start gap-1.5 text-xs text-secondary break-words" data-outcome="done">
+        <StateArrow className="mt-0.5" colour="green" />
+        <span>{state.message}</span>
+      </p>
+    );
+  }
+  if (state.kind === "late") {
+    return (
+      <p aria-live="polite" className="flex items-start gap-1.5 text-xs text-warning-text" data-outcome="late">
+        <StateArrow className="mt-0.5" colour="yellow" />
+        The restore has not reported back. The session's keeper took it, but no result has come: check the files before you try
+        again.
       </p>
     );
   }

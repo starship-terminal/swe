@@ -139,6 +139,17 @@
         },
         "big": {
           "type": "boolean"
+        },
+        "unsure": {
+          "type": "boolean"
+        },
+        "no_diff": {
+          "type": "string",
+          "enum": [
+            "budget",
+            "long",
+            "secret"
+          ]
         }
       },
       "required": [

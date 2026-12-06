@@ -15,6 +15,9 @@ export interface PlanFile {
 
 export interface RestorePlan {
   checkpointId: string;
+  /** Files the change sets list as added that may have been there before (hidden from the checkpoint, or with no
+   * birth time): the keeper keeps them, so they are named and not counted. */
+  kept: string[];
   /** The `seq` of the newest checkpoint or change event the plan was drawn from: the restore's `at`. */
   at: number;
   /** Every file the restore changes, by path. */
@@ -69,6 +72,8 @@ interface Track {
   to: string | undefined;
   broken: boolean;
   big: boolean;
+  /** Its first listing was an add the keeper was not sure the agent made. */
+  unsure: boolean;
 }
 
 /**
@@ -85,7 +90,7 @@ export function restorePlan(session: Held, checkpoint: CheckpointInfo): RestoreP
     for (const file of set.files) {
       const known = tracks.get(file.path);
       if (known === undefined) {
-        tracks.set(file.path, { from: file.from, to: file.to, broken: false, big: file.big === true });
+        tracks.set(file.path, { from: file.from, to: file.to, broken: false, big: file.big === true, unsure: file.kind === "add" && file.unsure === true });
       } else {
         if (known.to !== file.from) known.broken = true;
         known.to = file.to;
@@ -96,14 +101,21 @@ export function restorePlan(session: Held, checkpoint: CheckpointInfo): RestoreP
   const files: PlanFile[] = [];
   const conflicts: string[] = [];
   const big: string[] = [];
+  const kept: string[] = [];
   for (const [path, track] of [...tracks].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (track.from === track.to) continue;
+    // A restore removes a file only when sure the agent made it.
+    if (track.from === undefined && track.unsure) {
+      kept.push(path);
+      continue;
+    }
     files.push({ path, action: track.from === undefined ? "remove" : track.to === undefined ? "bring_back" : "put_back" });
     if (track.broken) conflicts.push(path);
     if (track.big) big.push(path);
   }
   return {
     checkpointId: checkpoint.checkpoint_id,
+    kept,
     at: checkpointHead(session),
     files,
     conflicts,

@@ -141,7 +141,7 @@ class TestKeeperRestore(CpKeeperCase):
                                         "by": "phone", "undo_id": undo})
         result = feed.result("r1")
         self.assertEqual((result["data"]["ok"], result["data"]["note"]),
-                         (True, "Restored 3 files"))
+                         (True, "Restored 3 files."))
         self.assertLess(pre["seq"], back["seq"])
         self.assertLess(back["seq"], done["seq"])
         self.assertLess(done["seq"], result["seq"])
@@ -374,6 +374,38 @@ class TestKeeperRestore(CpKeeperCase):
                 for e in feed.events("changes.updated")}
         self.assertEqual(sets.get("t1"), ["notes.md"])
 
+    def test_a_restore_that_beats_the_turn_end_note_sees_the_turn(self):
+        # The turn's end is logged, its note to the loop held back: the
+        # restore must close the turn's checkpoint first. Its change set
+        # is then logged, so the client's ``at`` is stale, and the
+        # restore is refused as such (never "Nothing to restore").
+        keeper = self.cp_keeper({"turns": [
+            [edit(write("notes.md", "turn one\n")), fake.say("one")]]})
+        real = keeper._note
+
+        def note(sink, what):
+            if what in ("turn_ended", "idle"):
+                return
+            real(sink, what)
+
+        keeper._note = note
+        feed = self.connect(keeper)
+        feed.live()
+        self.send(feed, "one")
+        feed.event("turn.ended")
+        created = feed.event("checkpoint.created")
+        reply = self.restore(feed, created["data"]["checkpoint_id"],
+                             at=created["seq"], command_id="r1")
+        self.assertEqual((reply["status"], reply["reason"]), (
+            "rejected", "Nothing was restored: the files changed since you "
+                        "looked. Look again."))
+        changes = feed.event("changes.updated", cause="turn")
+        self.assertEqual(changes["turn_id"], "t1")
+        reply = self.restore(feed, created["data"]["checkpoint_id"],
+                             at=changes["seq"], command_id="r2")
+        self.assertEqual(reply["status"], "accepted")
+        self.assertTrue(feed.result("r2")["data"]["ok"])
+
     def test_a_turn_the_agent_dies_in_still_logs_its_changes(self):
         keeper = self.cp_keeper({"turns": [
             [edit(write("notes.md", "half done\n")), fake.exit_agent()]]})
@@ -433,9 +465,8 @@ class TestKeeperRestore(CpKeeperCase):
         note, = [e for e in feed.events("error")
                  if e["data"]["code"] == "restore_interrupted"]
         self.assertEqual((note["data"]["fatal"], note["data"]["message"]), (
-            False, "A restore was interrupted when the session's keeper "
-                   "stopped. The files were put back as they were before "
-                   "it."))
+            False, "A restore did not finish. The files were put back as they "
+                   "were before it."))
         self.assertEqual(walk(self.work), after_turn)
         self.assertFalse([p for p in walk(self.work)
                           if ".swe-restore-" in p])
@@ -443,6 +474,29 @@ class TestKeeperRestore(CpKeeperCase):
         self.assertEqual(reply["status"], "accepted")
         self.assertTrue(feed.result("r1")["data"]["ok"])
         self.assertEqual(walk(self.work), self.original)
+
+    def test_a_half_done_restore_is_rolled_back_with_checkpoints_off(self):
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        after_turn = walk(self.work)
+        kill(keeper)
+        crash_restore(self, self.home, self.work, S, cid, 1)
+        # remote.checkpoints turned off meanwhile: no snapshots, no new
+        # restores, but the half-done one is still rolled back and said.
+        points = Checkpoints(S, str(self.work), home=self.home)
+        points.active = False
+        second = self.cp_keeper(points=points)
+        feed = self.connect(second)
+        feed.live()
+        self.assertTrue([e for e in feed.events("error")
+                         if e["data"]["code"] == "restore_interrupted"])
+        self.assertEqual(walk(self.work), after_turn)
+        reply = self.restore(feed, cid, command_id="r1")
+        self.assertEqual((reply["status"], reply["reason"]), (
+            "rejected", "This session takes no checkpoints."))
 
 
 # ---------------------------------------------------------------------

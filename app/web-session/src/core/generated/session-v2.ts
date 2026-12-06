@@ -53,6 +53,8 @@ export type ChangedFile = {
   diff?: string;
   binary?: boolean;
   big?: boolean;
+  unsure?: boolean;
+  no_diff?: "budget" | "long" | "secret";
 };
 
 export type QueuedMessage = {

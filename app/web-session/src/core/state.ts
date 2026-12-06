@@ -139,6 +139,8 @@ export interface CheckpointItem extends ItemBase {
   checkpointId: string;
   files?: number;
   note?: string;
+  /** No checkpoint was taken (G19): `note` says why. */
+  skipped?: boolean;
   by?: string;
 }
 

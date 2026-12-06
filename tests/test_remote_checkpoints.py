@@ -21,6 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -916,9 +917,8 @@ class TestCrashAndRollback(AllOrNothing):
                 again = self.points()
                 note = again.recover()
                 self.assertEqual(note, (
-                    "A restore was interrupted when the session's keeper "
-                    "stopped. The files were put back as they were before "
-                    "it."))
+                    "A restore did not finish. The files were put back as they "
+                    "were before it."))
                 self.assertEqual(walk(self.root), pre)
                 self.assertEqual(leftovers(self.root), [])
                 self.assertFalse((self.root / "gone").exists())
@@ -1063,16 +1063,26 @@ class TestScanReads(CpCase):
 class TestReviewFixes(AllOrNothing):
     """One test per finding of the first review of G19's PR."""
 
-    def test_a_diff_leaves_the_machine_with_its_secrets_redacted(self):
+    def test_no_diff_leaves_the_machine_for_a_secret(self):
+        # A file whose name says it holds secrets: no diff, only counts.
         self.put("settings.env", "NAME=app\n")
+        self.put("config.py", "NAME = 'app'\n")
+        self.put("notes.md", "one\n")
         cp = self.points()
-        _cid, changes = self.turn(cp, "t1", lambda: self.put(
-            "settings.env",
-            "NAME=app\nOPENAI_API_KEY=sk-test-aaaaaaaaaaaaaaaaaaaaaaaa\n"))
-        diff = changes["files"][0]["diff"]
-        self.assertNotIn("sk-test-aaaa", diff)
-        self.assertIn("[REDACTED]", diff)
-        self.assertEqual(changes["files"][0]["added"], 1)
+        _cid, changes = self.turn(cp, "t1", lambda: (
+            self.put("settings.env",
+                     "NAME=app\nOPENAI_API_KEY=sk-test-aaaaaaaaaaaaaaaaaaaaaaaa\n"),
+            # A file with a secret in it, whatever its name: no diff.
+            self.put("config.py",
+                     "NAME = 'app'\nAPI_KEY = 'sk-test-aaaaaaaaaaaaaaaaaaaaaaaa'\n"),
+            self.put("notes.md", "one\ntwo\n")))
+        by = {f["path"]: f for f in changes["files"]}
+        for path in ("settings.env", "config.py"):
+            self.assertNotIn("diff", by[path], path)
+            self.assertEqual(by[path]["no_diff"], "secret", path)
+            self.assertEqual(by[path]["added"], 1, path)
+        self.assertIn("+two", by["notes.md"]["diff"])
+        self.assertNotIn("sk-test-aaaa", json.dumps(changes))
 
     def test_a_short_write_is_finished_not_left_truncated(self):
         real = os.write
@@ -1211,6 +1221,277 @@ class TestReviewFixes(AllOrNothing):
         self.assertEqual(len(changes["files"]), 6)
         self.assertLessEqual(len(reads), 2)
         self.assertNotIn("added", changes["files"][-1])
+
+
+class TestFinalReview(AllOrNothing):
+    """The final review of PR 2021: its proofs, kept as tests, and a test
+    for each guard no other test caught."""
+
+    def full_at_commit(self, cp):
+        real = cp.store.save_state
+
+        def full(snap, kind, **kw):
+            if kind == cp_mod.RESTORED:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(snap, kind, **kw)
+
+        return mock.patch.object(cp.store, "save_state", side_effect=full)
+
+    def test_a_full_disk_at_commit_rolls_back_and_says_so(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "agent\n"))
+        prep = cp.prepare(cid)
+        with self.full_at_commit(cp):
+            with self.assertRaises(Refused) as ctx:
+                cp.apply(prep)
+        self.assertEqual(ctx.exception.message,
+                         "Nothing was restored: No space left on device.")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"agent\n")
+        self.assertFalse(cp.store.journal_file.exists())
+
+    def test_after_commit_failure_nothing_is_flipped_back_later(self):
+        self.put("a.txt", "a\n")
+        self.put("b.txt", "b\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: (self.put("a.txt", "agent\n"),
+                                              self.put("b.txt", "agent b\n")))
+        prep = cp.prepare(cid)
+        with self.full_at_commit(cp):
+            with self.assertRaises(Refused):
+                cp.apply(prep)
+        # Told "Nothing was restored", and true: the turn's files stand.
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"agent\n")
+        self.turn(cp, "t2", lambda: self.put("b.txt", "t2 b\n"))
+        self.assertIsNone(cp.recover())
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"agent\n")
+        self.assertEqual((self.root / "b.txt").read_bytes(), b"t2 b\n")
+
+    def test_a_stuck_rollback_is_not_undone_after_a_later_turn(self):
+        self.put("a.txt", "a\n")
+        self.put("b.txt", "b\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: (self.put("a.txt", "agent\n"),
+                                              self.put("b.txt", "agent b\n")))
+        prep = cp.prepare(cid)
+        with self.full_at_commit(cp), mock.patch.object(
+                cp, "_write_entry",
+                side_effect=OSError(errno.EACCES, "Permission denied")):
+            with self.assertRaises(Refused):
+                cp.apply(prep)
+        self.assertTrue(cp.store.journal_file.exists())
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
+        # A turn runs before the rollback could be retried: it changes b.
+        info = cp.before_turn()
+        # (the keeper retries the rollback before a turn; here it is
+        # still stuck, so the turn runs on the restored files)
+        cp.commit_before("t2")
+        self.put("b.txt", "t2 b\n")
+        cp.after_turn("t2")
+        note = cp.recover()
+        # No mix of the two: the files stay as they are, and are named.
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
+        self.assertEqual((self.root / "b.txt").read_bytes(), b"t2 b\n")
+        self.assertIn("was not undone", note)
+        self.assertIn("a.txt", note)
+        self.assertFalse(cp.store.journal_file.exists())
+        self.assertEqual(leftovers(self.root), [])
+        self.assertFalse(info.get("skipped"))
+
+    def test_unignoring_a_file_does_not_make_restore_delete_it(self):
+        git(self.root, "init", "-q")
+        self.put(".gitignore", ".env\n")
+        self.put(".env", "API_KEY=sk-test\n")
+        self.put("app.py", "print(1)\n")
+        git(self.root, "add", ".gitignore", "app.py")
+        git(self.root, "commit", "-qm", "init")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1",
+                                 lambda: self.put(".gitignore", "# none\n"))
+        by = {f["path"]: f for f in changes["files"]}
+        self.assertEqual({p: f["kind"] for p, f in by.items()},
+                         {".gitignore": "modify", ".env": "add"})
+        self.assertTrue(by[".env"]["unsure"])
+        self.assertNotIn("unsure", by[".gitignore"])
+        done = self.restore(cp, cid)
+        self.assertEqual((self.root / ".env").read_bytes(),
+                         b"API_KEY=sk-test\n")
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+        self.assertEqual((self.root / ".gitignore").read_bytes(), b".env\n")
+
+    def test_renaming_a_skipped_folder_then_restore_keeps_the_files(self):
+        self.put("build/out.bin", b"\x00artifact")
+        self.put("keep.txt", "k\n")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1", lambda: os.rename(
+            self.root / "build", self.root / "build2"))
+        self.assertEqual([(f["path"], f.get("unsure")) for f in
+                          changes["files"]], [("build2/out.bin", True)])
+        err = self.refused(cp, cid)
+        self.assertEqual(err.code, "nothing")
+        self.assertIn("Kept build2/out.bin: it existed before these turns",
+                      err.message)
+        self.assertEqual((self.root / "build2/out.bin").read_bytes(),
+                         b"\x00artifact")
+
+    def test_a_file_that_cannot_be_dated_is_kept(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1", lambda: self.put("new.txt", "n\n"))
+        self.assertNotIn("unsure", changes["files"][0])
+        cp.birth = lambda root, rel: None
+        err = self.refused(cp, cid)
+        self.assertIn("Kept new.txt: could not tell when it was made",
+                      err.message)
+        self.assertTrue((self.root / "new.txt").exists())
+
+    def test_a_hidden_file_is_kept_even_when_it_looks_new(self):
+        # .env was saved again (a new birth time) after the checkpoint,
+        # while git still hid it; then the agent unignored it. The
+        # checkpoint's hidden list alone says it was there before.
+        git(self.root, "init", "-q")
+        self.put(".gitignore", ".env\n")
+        self.put(".env", "API_KEY=sk-test\n")
+        git(self.root, "add", ".gitignore")
+        git(self.root, "commit", "-qm", "init")
+        cp = self.points()
+        cid, _changes = self.turn(cp, "t1",
+                                  lambda: self.put(".gitignore", "#\n"))
+        cp.birth = lambda root, rel: time.time_ns() + 10**12
+        done = self.restore(cp, cid)
+        self.assertEqual((self.root / ".env").read_bytes(),
+                         b"API_KEY=sk-test\n")
+        self.assertEqual(done.kept, [(".env", cp_mod.KEPT_BEFORE)])
+
+    def test_a_checkpoint_with_no_hidden_list_keeps_new_files(self):
+        # A state whose listing hid too much to record (or an older one)
+        # cannot say what was out of sight: a new file is kept.
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _changes = self.turn(cp, "t1", lambda: (
+            self.put("new.txt", "n\n"), self.put("a.txt", "b\n")))
+        real = cp.store.load_seen
+        with mock.patch.object(cp.store, "load_seen",
+                               side_effect=lambda n: (real(n)[0], None)):
+            done = self.restore(cp, cid)
+        self.assertTrue((self.root / "new.txt").exists())
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
+        self.assertEqual(done.kept, [("new.txt", cp_mod.KEPT_UNKNOWN)])
+
+    def test_a_file_made_by_the_agent_is_removed(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1", lambda: (
+            self.put("new.txt", "n\n"), self.put("a.txt", "b\n")))
+        done = self.restore(cp, cid)
+        self.assertFalse((self.root / "new.txt").exists())
+        self.assertEqual((done.files, done.kept), (2, []))
+
+    # -- guards no other test caught -------------------------------------
+
+    def test_prepare_looks_at_each_file_itself(self):
+        # The scan's cache can miss a change; prepare's own look cannot.
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "agent\n"))
+        stale = cp_mod.Snapshot(dict(cp._last_entries()), 0, [])
+        self.put("a.txt", "hand\n")
+        with mock.patch.object(cp, "scan", return_value=stale):
+            err = self.refused(cp, cid)
+        self.assertEqual(err.code, "changed")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hand\n")
+
+    def test_a_missing_object_is_refused(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, _ = self.turn(cp, "t1", lambda: self.put("a.txt", "agent\n"))
+        os.unlink(cp.store.object_path(sha(b"a\n")))
+        err = self.refused(cp, cid)
+        self.assertEqual((err.code, err.message), (
+            "unreadable", "Nothing was restored: part of that checkpoint is "
+                          "missing."))
+
+    def test_collect_waits_for_a_journal(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        self.turn(cp, "t1", lambda: self.put("a.txt", "b\n"))
+        stray = sha(b"stray\n")
+        cp.store.put_object(stray, b"stray\n")
+        cp.store.journal_file.write_text("{}")
+        self.assertEqual(cp.store.collect(), 0)
+        self.assertTrue(cp.store.has_object(stray))
+        os.unlink(cp.store.journal_file)
+        self.assertEqual(cp.store.collect(), 1)
+        self.assertFalse(cp.store.has_object(stray))
+
+    def test_the_sweep_keeps_a_store_that_owes_a_rollback(self):
+        other = "claude:owes-a-rollback"
+        ocp = Checkpoints(other, str(self.root), home=self.home)
+        self.turn(ocp, "t1", lambda: self.put("a.txt", "y\n"))
+        ocp.store.journal_file.write_text("{}")
+        removed = cp_mod.sweep(self.home, KEY, 0, max_total=0)
+        self.assertNotIn(cp_mod._slug(other), removed)
+        self.assertTrue(ocp.store.journal_file.exists())
+
+    def test_a_file_hashed_in_the_moment_it_was_written_is_hashed_again(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cp.scan(budget=False)
+        cache = cp.store.load_cache()
+        entry = cache["a.txt"]
+        # Written in the same instant it was hashed: the cache cannot be
+        # trusted for it, whatever its stat says.
+        self.assertLessEqual(entry.v - entry.mtime, cp_mod.RACY_NS)
+        # A stored object, so only the racy check stands between the
+        # cache and a wrong hash.
+        cp.store.put_object(sha(b"wrong\n"), b"wrong\n")
+        cache["a.txt"] = Entry(entry.k, entry.mode, sha(b"wrong\n"),
+                               entry.size, entry.mtime, entry.ctime,
+                               entry.ino, entry.v)
+        cp.store.save_cache(cache)
+        cp._cache = None
+        again = cp.scan(budget=False)
+        self.assertEqual(again.entries["a.txt"].d, sha(b"a\n"))
+
+    def test_a_turn_segment_needs_the_same_turn(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        snap = cp.scan(budget=False)
+        store = cp.store
+        store.save_state(snap, cp_mod.BEFORE, checkpoint_id="c1", turn="t1",
+                         ts=1.0, prev_entries=None)
+        self.put("a.txt", "b\n")
+        snap2 = cp.scan(budget=False)
+        row = store.save_state(snap2, cp_mod.AFTER, checkpoint_id="",
+                               turn="t2", ts=2.0, prev_entries=snap.entries)
+        self.assertEqual(row["seg"], cp_mod.OUTSIDE)
+        row = store.save_state(snap2, cp_mod.AFTER, checkpoint_id="",
+                               turn="", ts=3.0, prev_entries=snap2.entries)
+        self.assertEqual(row["seg"], cp_mod.OUTSIDE)
+
+    def test_walk_skips_names_that_are_not_utf8(self):
+        if sys.platform == "darwin":
+            self.skipTest("APFS refuses file names that are not UTF-8")
+        self.put("ok.txt", "ok\n")
+        os.close(os.open(os.fsencode(str(self.root)) + b"/bad\xff.txt",
+                         os.O_CREAT | os.O_WRONLY, 0o644))
+        listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
+                                     lambda: 0.0)
+        self.assertEqual(listing.paths, ["ok.txt"])
+
+    def test_skipped_folders_match_without_case_on_a_case_blind_volume(self):
+        self.put("Node_Modules/x.js", "x\n")
+        # SKIP_DIRS holds "Pods": folded on both sides, "pods" matches too.
+        self.put("pods/y.m", "y\n")
+        self.put("a.txt", "a\n")
+        listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
+                                     lambda: 0.0, fold=True)
+        self.assertEqual(listing.paths, ["a.txt"])
+        self.assertEqual(sorted(listing.hidden), ["Node_Modules", "pods"])
+        listing, _why = cp_mod._walk(str(self.root), float("inf"), 100,
+                                     lambda: 0.0, fold=False)
+        self.assertIn("Node_Modules/x.js", listing.paths)
+        self.assertFalse(path_ok(".GIT/config"))
 
 
 if __name__ == "__main__":

@@ -54,6 +54,10 @@ FILE_EDIT_KINDS = frozenset({"add", "modify", "delete"})
 # What a ``changes.updated`` measures (G19): one turn's changes, or a
 # restore's.
 CHANGE_CAUSES = frozenset({"turn", "restore"})
+# Why a changed file's diff is not in its change set: its name or
+# content looks like a secret, the turn's diff budget ran out, or it is
+# longer than a diff is shown.
+NO_DIFF_REASONS = frozenset({"secret", "budget", "long"})
 APPROVAL_KINDS = frozenset({"tool", "command", "question", "plan"})
 DECISIONS = frozenset({"allow", "deny", "always"})
 APPROVAL_SOURCES = frozenset({
@@ -107,6 +111,7 @@ ENUMS: dict[tuple[str, str], frozenset] = {
     ("task.updated", "status"): TASK_STATUSES,
     ("changes.updated", "files[].kind"): FILE_EDIT_KINDS,
     ("changes.updated", "cause"): CHANGE_CAUSES,
+    ("changes.updated", "files[].no_diff"): NO_DIFF_REASONS,
     ("queue.updated", "items[].mode"): QUEUE_MODES,
     ("command.receipt", "status"): RECEIPT_STATUSES,
     ("notify", "kind"): NOTIFY_KINDS,
@@ -234,7 +239,12 @@ _PLAN_ITEM = _Obj({"text": TEXT, "status": _Enum(PLAN_ITEM_STATUSES)})
 # no file), so a client can follow one path across change sets (G19).
 _CHANGED_FILE = _Obj({"path": STR, "kind": _Enum(FILE_EDIT_KINDS)},
                      {"added": INT, "removed": INT, "from": STR, "to": STR,
-                      "diff": TEXT, "binary": BOOL, "big": BOOL})
+                      "diff": TEXT, "binary": BOOL, "big": BOOL,
+                      # ``add`` that may have been there before (hidden
+                      # from the checkpoint, or no birth time): a
+                      # restore keeps it.
+                      "unsure": BOOL,
+                      "no_diff": _Enum(NO_DIFF_REASONS)})
 _QUEUED = _Obj({"command_id": STR, "text": TEXT},
                {"by": STR, "mode": _Enum(QUEUE_MODES), "attachments": STRS})
 # One value a ``session.options`` entry offers: the agent's own id, and

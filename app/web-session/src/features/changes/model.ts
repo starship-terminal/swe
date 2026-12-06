@@ -79,3 +79,20 @@ export const KIND_LABEL: Record<ChangedFile["kind"], string> = {
   modify: "Changed",
   delete: "Deleted",
 };
+
+/** What a file's row calls its change: "Added" only when the keeper is sure the agent made it. */
+export function kindLabel(file: Pick<ChangedFile, "kind" | "unsure">): string {
+  return file.kind === "add" && file.unsure === true ? "Appeared" : KIND_LABEL[file.kind];
+}
+
+/** Why a changed file has no diff to show. */
+export function noDiffText(file: Pick<ChangedFile, "no_diff">): string {
+  switch (file.no_diff) {
+    case "secret":
+      return "Diff not shown for this file: its name or its content looks like it holds a secret.";
+    case "budget":
+      return "No diff for this file: this turn changed more than could be diffed in time.";
+    default:
+      return "The diff of this file is too long to show here.";
+  }
+}

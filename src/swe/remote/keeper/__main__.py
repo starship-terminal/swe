@@ -76,7 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     # G19: the folder's checkpoints, on this machine, unless config.json
     # turns them off.
     points = checkpoints.Checkpoints(session, spec["cwd"]) \
-        if spec["cwd"] and checkpoints.enabled() else None
+        if spec["cwd"] else None
+    if points is not None:
+        # Off, no snapshot is taken and no restore runs; a restore an
+        # earlier keeper left half done is still rolled back.
+        points.active = checkpoints.enabled()
     keeper = Keeper(session, start, lambda: registry.create(resolved),
                     first_seq=spec["first_seq"], park_after=park_after,
                     token=os.environ.get(discovery.TOKEN_ENV, ""),

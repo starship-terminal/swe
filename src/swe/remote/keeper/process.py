@@ -837,8 +837,10 @@ class Keeper:
                 options_found = True
                 if isinstance(data.get("options"), dict):
                     self._shown_options = data["options"]
+            # Bounded like the rest: a log with no checkpoint event in
+            # its newest part says head 0, and a stale ``at`` is refused
+            # (never acted on) until the next turn's checkpoint.
             if queue_found and harness_id and options_found \
-                    and self._cp_head \
                     and len(self._seen) >= RECENT_COMMANDS:
                 break
         # read_back is newest first; duplicates are answered oldest
@@ -1202,6 +1204,9 @@ class Keeper:
         cps = self._checkpoints
         if cps is None:
             return None
+        self._recover_restore(sweep=False)
+        if not cps.active:
+            return None
         try:
             return cps.before_turn()
         except Exception:  # a checkpoint must never stop a turn
@@ -1251,23 +1256,26 @@ class Keeper:
                 checkpoint_id=changes["checkpoint_id"],
                 more=changes.get("more"), turn_id=turn))
 
-    def _recover_restore(self) -> None:
-        """A restore a dead keeper left half done is rolled back before
-        the agent starts."""
+    def _recover_restore(self, *, sweep: bool = True) -> None:
+        """A restore that did not finish (a keeper that died in it, a
+        rollback that could not write) is rolled back, and the person
+        told: at keeper start, before each turn and before each restore,
+        whether or not checkpoints are on."""
         cps = self._checkpoints
         if cps is None:
             return
-        try:
-            note = cps.recover()
-        except Exception:
-            logger.exception("recovering an interrupted restore")
-            note = ("A restore was interrupted when the session's keeper "
-                    "stopped, and could not be undone. Check the files the "
-                    "agent changed.")
-        if note:
-            self._emit(ev.error(self.session_key, "restore_interrupted",
-                                note, fatal=False))
-        cps.sweep()
+        if cps.store.journal_file.exists():
+            try:
+                note = cps.recover()
+            except Exception:
+                logger.exception("recovering an unfinished restore")
+                note = ("A restore did not finish, and could not be undone. "
+                        "Check the files the agent changed.")
+            if note:
+                self._emit(ev.error(self.session_key, "restore_interrupted",
+                                    note, fatal=False))
+        if sweep:
+            cps.sweep()
 
     def _op_restore(self, conn: _Conn, rpc: Any, cid: str,
                     frame: dict) -> None:
@@ -1278,7 +1286,7 @@ class Keeper:
         at = frame.get("at")
         files = frame.get("files")
         by = frame.get("by")
-        if cps is None:
+        if cps is None or not cps.active:
             self._receipt(conn, rpc, cid, "restore", "rejected",
                           "This session takes no checkpoints.")
             return
@@ -1301,6 +1309,8 @@ class Keeper:
                 "Nothing was restored: a turn is running. Wait for it to "
                 "end."))
             return
+        # A restore that did not finish is settled (and said) first.
+        self._recover_restore(sweep=False)
         if at != self._cp_head:
             self._receipt(conn, rpc, cid, "restore", "rejected", (
                 "Nothing was restored: the files changed since you "
@@ -1340,7 +1350,8 @@ class Keeper:
             self.session_key, target, files=done.files, by=by or None,
             undo_id=done.pre_id, command_id=cid))
         self._result(cid, "restore", True, note=(
-            f"Restored {done.files} file{'' if done.files == 1 else 's'}"))
+            f"Restored {done.files} file{'' if done.files == 1 else 's'}."
+            + checkpoints_mod._kept_note(done.kept)))
 
     def _drain(self) -> None:
         """Send queued messages, oldest first, while no turn is open."""

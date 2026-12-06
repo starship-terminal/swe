@@ -468,6 +468,7 @@ function applyTimeline(s: SessionState, frame: Frame, live: boolean): void {
             checkpointId: frame.data.checkpoint_id,
             files: frame.data.files,
             note: frame.type === "checkpoint.created" ? frame.data.note : undefined,
+            skipped: frame.type === "checkpoint.created" ? frame.data.skipped : undefined,
             by: frame.type === "checkpoint.restored" ? frame.data.by : undefined,
           }),
         );

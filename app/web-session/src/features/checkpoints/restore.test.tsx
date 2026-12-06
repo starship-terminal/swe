@@ -120,7 +120,7 @@ describe("Restore", () => {
       void t.transport.last.send(
         frame("command.receipt", 100, { status: "accepted", op: "restore" }, { command_id: commandId }),
         frame("checkpoint.restored", 101, { checkpoint_id: "cp-9", files: 3, undo_id: "cp-pre" }, { command_id: commandId }),
-        frame("command.result", 102, { op: "restore", ok: true, note: "Restored 3 files" }, { command_id: commandId }),
+        frame("command.result", 102, { op: "restore", ok: true, note: "Restored 3 files." }, { command_id: commandId }),
       ),
     );
     expect(text(q(panel(t) as HTMLElement, "[data-outcome=done]"))).toBe("Restored 3 files.");
@@ -140,7 +140,7 @@ describe("Restore", () => {
     expect(q(panel(t) as HTMLElement, "[data-restore=waiting]")).not.toBeNull();
     t.transport.on(`/commands/${commandId}`, () => ({
       status: 200,
-      body: { ok: true, command_id: commandId, op: "restore", receipt: "accepted", result: { ok: true, note: "Restored 3 files" } },
+      body: { ok: true, command_id: commandId, op: "restore", receipt: "accepted", result: { ok: true, note: "Restored 3 files." } },
     }));
     // The stream drops; the next one catches up through a snapshot, which carries no command results.
     const fixture = loadFixture("default");
@@ -272,3 +272,86 @@ describe("the panel", () => {
     expect(document.activeElement).toBe(files[1]);
   });
 });
+
+describe("the final review's rules", () => {
+  it("calls a file the keeper is not sure the agent made \"Appeared\", and a restore keeps it", async () => {
+    const files = [...FILES, { path: ".env", kind: "add", to: "E1", added: 1, removed: 0, unsure: true, no_diff: "secret" }];
+    const t = await scenario({ files });
+    t.transport.on("/restore", () => ({ status: 200, body: { ok: true, receipt: "accepted", command_id: "x" } }), "POST");
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    const labels = all(panel(t) as HTMLElement, "button[data-file]").map((b) => b.getAttribute("aria-label"));
+    expect(labels).toContain("Appeared: .env, 1 lines added, 0 removed");
+    expect(labels).toContain("Added: src/new.py, 1 lines added, 0 removed");
+    await click(all(panel(t) as HTMLElement, "button[data-file]").find((b) => b.getAttribute("aria-label")?.startsWith("Appeared")));
+    expect(text(panel(t))).toContain("Diff not shown for this file: its name or its content looks like it holds a secret.");
+    await click(button(panel(t) as HTMLElement, "Restore to before this turn"));
+    const group = q(panel(t) as HTMLElement, "[data-restore]") as HTMLElement;
+    expect(all(group, "li").map(text)).toEqual(["Put back a.txt", "Bring back old.md", "Remove src/new.py"]);
+    expect(text(q(group, "[data-kept]"))).toBe("Kept, since they may have been there before these turns: .env.");
+    await wait(560);
+    await click(restoreButton(t));
+    const commandId = t.transport.posts("/restore")[0]?.["command_id"] as string;
+    const note = "Restored 3 files. Kept .env: it existed before these turns.";
+    await settle(() =>
+      void t.transport.last.send(
+        frame("command.receipt", 100, { status: "accepted", op: "restore" }, { command_id: commandId }),
+        frame("command.result", 101, { op: "restore", ok: true, note }, { command_id: commandId }),
+      ),
+    );
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=done]"))).toBe(note);
+  });
+
+  it("says why there is nothing to restore instead of offering a button", async () => {
+    const t = await scenario({ files: [{ path: ".env", kind: "add", to: "E1", added: 1, removed: 0, unsure: true }] });
+    // The footer does not offer it; the panel says why.
+    expect(q(footerOf(t), "[data-footer=restore]")).toBeNull();
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    const nothing = q(panel(t) as HTMLElement, "[data-restore=nothing]") as HTMLElement;
+    expect(text(nothing)).toContain("Nothing to restore: the agent did not surely make the file it added");
+    expect(all(panel(t) as HTMLElement, "button").filter((b) => text(b).startsWith("Restore"))).toEqual([]);
+  });
+
+  it("names why a diff is missing: the time budget, or its length", async () => {
+    const t = await scenario({
+      files: [
+        { path: "a.txt", kind: "modify", from: "A0", to: "A1", no_diff: "budget" },
+        { path: "b.txt", kind: "modify", from: "B0", to: "B1", added: 900, removed: 0, no_diff: "long" },
+      ],
+    });
+    await click(q(footerOf(t), "[data-footer=changes]"));
+    const files = all(panel(t) as HTMLElement, "button[data-file]");
+    await click(files[0]);
+    expect(text(panel(t))).toContain("No diff for this file: this turn changed more than could be diffed in time.");
+    await click(files[1]);
+    expect(text(panel(t))).toContain("The diff of this file is too long to show here.");
+  });
+
+  it("offers no Restore on a change set that does not say what each file held", async () => {
+    const t = await scenario({ files: [{ path: "a.txt", kind: "modify", added: 1, removed: 1 }] });
+    expect(q(footerOf(t), "[data-footer=changes]")).not.toBeNull();
+    expect(q(footerOf(t), "[data-footer=restore]")).toBeNull();
+  });
+
+  it("says so when a restore the keeper took never reports back", async () => {
+    const t = await scenario();
+    t.transport.on("/restore", () => ({ status: 200, body: { ok: true, receipt: "accepted", command_id: "x" } }), "POST");
+    await click(q(footerOf(t), "[data-footer=restore]"));
+    await wait(560);
+    const late: Array<() => void> = [];
+    const real = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", ((fn: () => void, ms?: number, ...rest: unknown[]) =>
+      ms === 90_000 ? (late.push(fn), 0) : real(fn, ms, ...rest)) as typeof setTimeout);
+    await click(restoreButton(t));
+    expect(q(panel(t) as HTMLElement, "[data-restore=waiting]")).not.toBeNull();
+    expect(late).toHaveLength(1);
+    await settle(() => late[0]?.());
+    expect(text(q(panel(t) as HTMLElement, "[data-outcome=late]"))).toContain("The restore has not reported back.");
+  });
+
+  it("heads a skipped checkpoint's run \"Checkpoint skipped\" with its reason", async () => {
+    const t = await scenario({ cp: { checkpoint_id: "cp-9", skipped: true, note: "No checkpoint: this folder has more than 50,000 files." } });
+    const works = all(t.el, "[data-row-kind=work]").map(text);
+    expect(works.some((w) => w.includes("Checkpoint skipped: this folder has more than 50,000 files."))).toBe(true);
+  });
+});
+
