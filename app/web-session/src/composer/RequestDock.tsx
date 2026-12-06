@@ -9,6 +9,7 @@ import { ErrorNote } from "./ErrorNote";
 import { Guard } from "./Guard";
 import { usePresses } from "./press";
 import { clip, cut, inputText, label, NAME_SHOWN, OPTIONS_SHOWN } from "./text";
+import { DOCK_KINDS } from "../features/dock-kinds";
 
 /**
  * How long a request that has just appeared, first or replacing another, keeps its answers off, and how long the
@@ -226,6 +227,9 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
   const textQuestion = !approval && event.data.kind === "text";
   const blocked = settling || busy || taken || doubtful || refusal !== null;
   const kind = approval ? (KIND_WORD[event.data.kind] ?? "Request") : "";
+  // A kind with its own words and text (G20: a plan, "Approve plan" and "Keep planning", the plan above the answers).
+  const own = approval && Object.hasOwn(DOCK_KINDS, event.data.kind) ? DOCK_KINDS[event.data.kind] : undefined;
+  const wordOf = (meaning: Fixed, option: Option): string => own?.word(meaning, option) ?? wordFor(meaning, option);
   // One filled answer: the first that lets the agent go on. The others (a standing grant included) are plain.
   const firstAllow = fixed.find((entry) => entry.fixed === "allow")?.index;
   const confirmingDeny = fixed.find(({ option }) => option.id === confirming)?.fixed === "deny";
@@ -243,7 +247,7 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
     }
     setConfirming(null);
     const meaning = fixedKind(option);
-    void press(decisionFor(option, index), meaning === null ? label(option.label) : wordFor(meaning, option));
+    void press(decisionFor(option, index), meaning === null ? label(option.label) : wordOf(meaning, option));
   };
 
   // One line that is always there (so a screen reader has a live region before its text changes) and that says
@@ -261,9 +265,9 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
     const confirm = confirming === option.id;
     const deny = meaning === "deny";
     const full = label(option.label);
-    const word = meaning === null ? full : wordFor(meaning, option);
+    const word = meaning === null ? full : wordOf(meaning, option);
     const confirmText = meaning === "deny" ? "Press again to always deny" : "Press again to always allow";
-    const name = kindOf === "fixed" ? agentName(option, word) : null;
+    const name = kindOf === "fixed" && (own?.showsAgentName(option.label) ?? true) ? agentName(option, word) : null;
     // What the agent called it, in full (to the label cap): in the tooltip and the accessible name, whatever the button shows of it.
     const fullName = name === null ? null : label(option.label);
     // Two answers of one kind (Reject once, Reject always) are told apart by what the agent called them: that is then the larger text.
@@ -329,8 +333,8 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
         {approval ? "Approval needed" : "The agent has a question"}
         {approval || waiting > 0 ? <span className="font-normal text-muted">{`${approval ? ` · ${kind}` : ""}${waiting > 0 ? ` · ${waiting} more waiting` : ""}`}</span> : null}
       </p>
-      <div className="max-h-40 overflow-y-auto" data-dock-text>
-        <Clipped className="mt-1.5" text={event.data.prompt} />
+      <div className={cx(own?.area ?? "max-h-40", "overflow-y-auto")} data-dock-text>
+        {own !== undefined ? <own.Body text={event.data.prompt} /> : <Clipped className="mt-1.5" text={event.data.prompt} />}
         <ToolDetails tool={tool} />
         {textQuestion ? (
           <p className="mt-1.5 text-xs text-secondary" data-note="text-answer">

@@ -66,9 +66,15 @@ SESSION_FALLBACK = MappingProxyType({
 })
 
 # Written into harness.json once (see the module docstring), never read
-# as a fallback. Claude: the proven spawn line and the features the
-# 2.1.328 recordings prove; ``rollback`` and the ``effort`` option have
-# no wire form and stay off.
+# as a fallback. Each row is its adapter's ``PROVEN`` caps (less
+# ``steer_effect``, which is the adapter's, G34), default argv and
+# version floor (docs/specs/G20-plans-tasks.md, "harness.json entries").
+# Claude: the features the 2.1.328 recordings prove; ``rollback`` and
+# the ``effort`` option have no wire form and stay off. Codex 0.170.0
+# and opencode 2.3.2: G16's recordings. qwen-code 0.28.0: the one ACP
+# agent recorded; no ``argv``, so the adapter probes the flags
+# ``acp.ACP_FALLBACK`` lists. The other ACP harnesses get no row until
+# a recording proves a feature for them.
 SESSION_SEED = MappingProxyType({
     "claude": MappingProxyType({
         "adapter": "claude_stream",
@@ -79,6 +85,28 @@ SESSION_SEED = MappingProxyType({
         "min_version": "2.0.0",
         "steer": True, "plan_mode": True, "rollback": False,
         "fork": True, "stop_task": True,
+        "options": ["model", "permission_mode"],
+    }),
+    "codex": MappingProxyType({
+        "adapter": "codex_appserver",
+        "argv": ["codex", "app-server"],
+        "min_version": "0.170.0",
+        "steer": True, "plan_mode": False, "rollback": True,
+        "fork": True, "stop_task": False,
+        "options": ["model", "effort", "permission_mode"],
+    }),
+    "opencode": MappingProxyType({
+        "adapter": "opencode_serve",
+        "argv": ["opencode", "serve"],
+        "min_version": "2.3.2",
+        "steer": True, "plan_mode": True, "rollback": True,
+        "fork": True, "stop_task": False,
+        "options": ["model", "effort"],
+    }),
+    "qwen-code": MappingProxyType({
+        "adapter": "acp",
+        "steer": False, "plan_mode": True, "rollback": False,
+        "fork": False, "stop_task": False,
         "options": ["model", "permission_mode"],
     }),
 })

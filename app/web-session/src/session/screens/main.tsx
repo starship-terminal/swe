@@ -12,6 +12,8 @@ import type { OutboxView } from "../../core/outbox";
 import type { Environment, Timers } from "../../core/supervisor";
 import type { JsonRequest, JsonResponse, StreamHandlers, Transport } from "../../core/transport";
 import { composerScene, seedDraft } from "../../composer/scenes";
+import { planScene } from "../../features/plan/scenes";
+import { tasksScene } from "../../features/tasks/scenes";
 import { settingsScene } from "../../composer/settings/scenes";
 import { SessionView } from "../SessionView";
 
@@ -140,6 +142,9 @@ async function run(): Promise<void> {
   await sleep(30);
   // G13: the composer's own scenes (src/composer/scenes.ts) script the whole state themselves.
   if (await composerScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
+  // G20: the plan and task scenes.
+  if (await planScene(scene, { key: KEY, transport, fixture, sleep })) return;
+  if (await tasksScene(scene, { key: KEY, transport, fixture, sleep })) return;
   // G35: the settings chip and sheet's scenes.
   if (await settingsScene(scene, { key: KEY, store, transport, env, fixture, showSends, entry, sleep })) return;
   switch (scene) {

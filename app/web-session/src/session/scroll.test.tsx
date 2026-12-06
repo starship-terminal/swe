@@ -51,7 +51,7 @@ async function openWith(seqs: number[], more = true) {
   const body = bodyOf("default");
   await settle(() =>
     void t.transport.last.send(
-      snapshotFrame({ ...body, messages: seqs.map((seq) => message(seq)) as never, has_more: more, next_before: more ? (seqs[0] as number) : null, state: "idle", open_turn: null, head: 98 }),
+      snapshotFrame({ ...body, plan: null, messages: seqs.map((seq) => message(seq)) as never, has_more: more, next_before: more ? (seqs[0] as number) : null, state: "idle", open_turn: null, head: 98 }),
       frame("session.state", 0, { state: "idle", live: [], pending: [], head: 98, epoch: 0 }),
     ),
   );
@@ -117,7 +117,7 @@ describe("older history landing above the reader", () => {
     await settle(
       () =>
         void t.transport.last.send(
-          snapshotFrame({ ...bodyOf("default"), messages: [...tool(20), ...tail] as never, has_more: true, next_before: 20, state: "idle", open_turn: null, head: 98 }),
+          snapshotFrame({ ...bodyOf("default"), plan: null, messages: [...tool(20), ...tail] as never, has_more: true, next_before: 20, state: "idle", open_turn: null, head: 98 }),
           frame("session.state", 0, { state: "idle", live: [], pending: [], head: 98, epoch: 0 }),
         ),
     );
