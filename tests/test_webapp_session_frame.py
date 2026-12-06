@@ -369,6 +369,18 @@ class TestDrafts(NodeCase):
             return { ok, failed, blank };""")
         self.assertEqual(out, {"ok": True, "failed": False, "blank": True})
 
+    def test_a_failed_store_keeps_the_record_so_a_retry_replaces_not_repeats(self):
+        out = self.go("""
+            put('draft one');
+            SessionFrame._test.carryFromView(K);
+            const real = localStorage.setItem;
+            localStorage.setItem = () => { throw new Error('quota'); };
+            const first = SessionFrame.carryToView(K, 'draft one, edited');
+            localStorage.setItem = real;
+            const second = SessionFrame.carryToView(K, 'draft one, edited');
+            return { first, second, now: draft().text, left: SessionFrame._test.view.carried.size };""")
+        self.assertEqual(out, {"first": False, "second": True, "now": "draft one, edited", "left": 0})
+
     def test_an_old_or_unreadable_view_draft_is_none_as_the_view_itself_reads_it(self):
         out = self.go("""
             put('stale', [], Date.now() - 15 * 24 * 3600 * 1000);

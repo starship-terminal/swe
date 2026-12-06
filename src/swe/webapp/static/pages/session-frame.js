@@ -189,12 +189,14 @@ const SessionFrame = (() => {
     if (!key || !String(text || "").trim()) return true;
     const cur = readViewDraft(key);
     const given = view.carried.get(key);
-    view.carried.delete(key);
-    if (cur.text === text) return true;
-    if (cur.text === "" || (given !== undefined && cur.text === given)) {
-      return writeViewDraft(key, text, cur.files);
-    }
-    return writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
+    let stored;
+    if (cur.text === text) stored = true;
+    else if (cur.text === "" || (given !== undefined && cur.text === given)) stored = writeViewDraft(key, text, cur.files);
+    else stored = writeViewDraft(key, `${cur.text}\n\n${text}`, cur.files);
+    // The record of what the view gave the old chat is spent only once the
+    // text is stored: a retry after a failed write must still replace it.
+    if (stored) view.carried.delete(key);
+    return stored;
   }
 
   /* View -> old chat: the text waits for the chat to open (carryIn).
