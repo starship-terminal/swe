@@ -542,14 +542,108 @@ const GATE_CHANGES = {
     lead: (d) => `Warp-Gate starts on port ${d.settings.port}. Then swe syncs the harness files below.` },
   uninstall: { title: "Turn Warp-Gate off", go: "Turn off",
     lead: () => "Warp-Gate stops. Each shared service goes back into its harnesses as its own entry." },
-  "mode:single": { title: "Use one entry per harness", go: "Use one entry",
+  // The mode dialog draws its own title and lead from the preview
+  // (gateModePlan); these stand until it is read, and with the gateway off.
+  "mode:single": { title: "Turn on Warp-Gate", go: "Turn on", mode: true,
     lead: () => "Each connected harness gets one warp-gate entry in place of one entry per shared service." },
-  "mode:per_server": { title: "Use one entry per service", go: "Use one entry per service",
+  "mode:per_server": { title: "Turn off Warp-Gate", go: "Turn off", mode: true,
     lead: () => "Each harness gets its own gateway entry per shared service again, and loses the warp-gate entry." },
   // What a failed change still owes: the same sync, from the hub as it is.
   sync: { title: "Finish the sync", go: "Run the sync",
     lead: () => "Some harness files did not take the last change. This runs its sync again." },
 };
+
+/* ------------------------------------------- turning the mode on or off */
+
+/* The mode dialog's words, from a --gateway-only preview (G25, "Turning
+ * one entry per harness on or off"). The Mac's WarpGateModePlan says the
+ * same: keep the two in step (docs/ported-logic.md). */
+const gatePlural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const gateFirst = (names, shown = 3) => names.length > shown
+  ? `${names.slice(0, shown).join(", ")} and ${names.length - shown} more` : names.join(", ");
+const gateCap = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
+
+function gateModeCount(plan, on) {
+  return plan.harnesses.filter((r) => on ? ["added", "kept", "updated"].includes(r.entry) : r.entry === "removed").length;
+}
+
+function gateModeTitle(plan, on) {
+  const verb = on ? "Turn on Warp-Gate" : "Turn off Warp-Gate";
+  if (!plan || !plan.sync) return verb;
+  const n = gateModeCount(plan, on);
+  return n ? `${verb} for ${gatePlural(n, "harness", "harnesses")}` : verb;
+}
+
+/* [text, html] of the lead: the entry's name in the code font. */
+function gateModeLead(plan, on) {
+  const m = gatePlural((plan.services || []).length, "shared service", "shared services");
+  const code = '<code class="mono">warp-gate</code>';
+  const tail = "Nothing else in their configs changes.";
+  return on
+    ? `Each gets one entry, ${code}, which reaches the ${esc(m)}. ${tail}`
+    : `Each loses its ${code} entry and gets its own entry back for each of the ${esc(m)}. ${tail}`;
+}
+
+/* One harness's row: { text, skipped }. */
+function gateModeRow(row) {
+  const entries = (n) => gatePlural(n, "per-server entry", "per-server entries");
+  if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true };
+  if (row.entry === "conflict") return { text: "Skipped: has its own server named warp-gate", skipped: true };
+  const parts = [];
+  if (row.entry === "off") {
+    if (!row.updated.length) return { text: "Skipped: disconnected", skipped: true };
+    const n = row.updated.length;
+    parts.push(`disconnected: ${n === 1 ? "1 entry becomes its own copy" : `${n} entries become their own copies`}`);
+  } else {
+    const head = { added: "adds warp-gate", kept: "already has warp-gate",
+      updated: "moves warp-gate to the new port", removed: "removes warp-gate" }[row.entry];
+    if (head) parts.push(head);
+    if (row.removed.length) parts.push(`removes ${entries(row.removed.length)}`);
+    if (row.added.length) parts.push(`puts back ${entries(row.added.length)}`);
+    if (row.updated.length) parts.push(`rewrites ${entries(row.updated.length)}`);
+  }
+  let text = parts.length ? parts.join(", ") : "no change";
+  if (row.skipped.length) text += `; keeps its own ${gateFirst(row.skipped)}`;
+  return { text: gateCap(text), skipped: false };
+}
+
+/* The catch-up box: null when there is none, else { label, lines, error }. */
+function gateCatchUp(plan) {
+  const c = plan && plan.catch_up;
+  if (!c || (!c.error && !c.harnesses.length)) return null;
+  if (c.error) return { label: "Also bring every harness level with the hub", lines: [`A full sync would stop: ${c.error}`], error: c.error };
+  const name = (h) => Fmt.mark(h).name;
+  const missing = [...new Set(c.harnesses.flatMap((r) => r.added))].sort();
+  const lacking = c.harnesses.filter((r) => r.added.length);
+  const lines = [];
+  if (missing.length) {
+    lines.push(`Add ${gatePlural(missing.length, "hub server", "hub servers")} missing from ${gatePlural(lacking.length, "harness", "harnesses")}`);
+    lines.push(gateFirst(missing));
+  }
+  for (const r of c.harnesses) if (r.updated.length) lines.push(`Rewrite ${gateFirst(r.updated)} in ${name(r.harness)}`);
+  for (const r of c.harnesses) if (r.removed.length) lines.push(`Remove ${gateFirst(r.removed)} from ${name(r.harness)}`);
+  return { label: lines[0], lines: lines.slice(1), error: null };
+}
+
+function gateModeBody(p) {
+  const plan = p.plan, on = p.change.value === "single";
+  const rows = plan.harnesses.map((r) => {
+    const { text, skipped } = gateModeRow(r);
+    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : ""}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
+      <span class="mcp-gate-mode-what">${esc(text)}</span></li>`;
+  }).join("");
+  const box = gateCatchUp(plan);
+  const extra = box ? `<section class="mcp-gate-catchup" aria-labelledby="gate-catchup-title">
+      <div class="card-title" id="gate-catchup-title">Also out of sync <span class="caption">(not changed unless ticked)</span></div>
+      <label class="mcp-gate-check mcp-gate-catchup-box${box.error ? " disabled" : ""}"><input type="checkbox" id="gate-catchup"${
+        p.catchUp && !box.error ? " checked" : ""}${box.error || p.working ? " disabled" : ""}>
+        <span class="mcp-gate-catchup-text"><span>${esc(box.label)}</span>${box.lines.map((l, i) =>
+          `<span class="caption${box.error ? " error-text" : ""}${i === 0 && !box.error && plan.catch_up.harnesses.some((r) => r.added.length) ? " mono" : ""}">${esc(l)}</span>`).join("")}</span></label>
+    </section>` : "";
+  return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>
+    <ul class="mcp-gate-mode-rows">${rows}</ul>${extra}
+    ${plan.error ? `<p class="error" role="alert">${esc(plan.error)}</p>` : ""}`;
+}
 
 function gateChangeCopy(change) {
   if (change.kind === "sync" && change.id && change.added) {
@@ -581,7 +675,7 @@ function gateChangeCopy(change) {
 
 async function gateStartChange(change) {
   const copy = gateChangeCopy(change);
-  gate.plan = { change, copy, plan: null, result: null, error: null, working: "preview", token: {} };
+  gate.plan = { change, copy, plan: null, result: null, error: null, working: "preview", token: {}, catchUp: false };
   const mine = gate.plan;
   gatePaintPlan();
   const { status, data } = await gatePost("gateway_preview", { change });
@@ -599,7 +693,9 @@ async function gateApplyChange() {
   p.working = "apply";
   p.error = null;
   gatePaintPlan();
-  const { status, data } = await gatePost("gateway_apply", { change: p.change, fingerprint: p.plan.fingerprint });
+  const catchUp = !!(p.catchUp && gateCatchUp(p.plan) && !p.plan.catch_up.error);
+  const { status, data } = await gatePost("gateway_apply", { change: p.change, fingerprint: p.plan.fingerprint,
+    ...(catchUp ? { catch_up: true } : {}) });
   if (gate.plan !== p) return;
   p.working = null;
   if (status === 401) { gateClosePlan(); return renderGate(); }
@@ -612,7 +708,10 @@ async function gateApplyChange() {
     // A sync that stopped part way is still owed, whatever the gateway's
     // settings say now (a second uninstall of a gateway already off names
     // no sync); the strip offers to finish it.
-    gateOwe(p.change, !!((data.failed && data.failed.length) || data.error), !!data.sync);
+    // A mode change owes its own sync (the gateway's entries alone), or
+    // the full one when the catch-up box was ticked.
+    const owes = p.change.kind === "mode" && !catchUp ? { kind: "sync", scope: "gateway" } : p.change;
+    gateOwe(owes, !!((data.failed && data.failed.length) || data.error), !!data.sync);
     gateAdopt(data.gate);
     gateRepaint();
   }
@@ -627,10 +726,15 @@ async function gateApplyChange() {
 function gateOwe(change, failed, synced) {
   const id = change.id || null;
   const owed = gate.owed || null;
+  // A mode change's sync (scope "gateway") is the gateway's entries alone:
+  // owed alone it stays that; with any other debt, the full one covers it.
+  const scoped = change.kind === "sync" && change.scope === "gateway";
   if (failed) {
-    if (id === null || (owed && owed.id !== id)) gate.owed = { kind: "sync" };
+    if (scoped) gate.owed = !owed || (owed.scope === "gateway") ? { kind: "sync", scope: "gateway" } : { kind: "sync" };
+    else if (id === null || (owed && owed.id !== id)) gate.owed = { kind: "sync" };
     else gate.owed = owed && !owed.id ? owed : { kind: "sync", id };
   } else if (!synced) return;
+  else if (scoped) { if (owed && owed.scope === "gateway") gate.owed = null; }
   else if (id === null) gate.owed = null;
   else if (owed && owed.id === id) gate.owed = null;
 }
@@ -728,6 +832,8 @@ function gatePaintPlan() {
         ${rows.length ? `<ul class="mcp-plan">${rows.map((r) => gatePlanRowHtml(r, true)).join("")}</ul>` : ""}`;
     } else if (p.working === "preview") {
       body = `<div role="status" aria-label="Loading">${Sk.bar("60%", 12)}<div style="height:8px"></div>${Sk.bar("85%", 12)}<div style="height:8px"></div>${Sk.bar("40%", 12)}</div>`;
+    } else if (plan && p.copy.mode && plan.sync) {
+      body = gateModeBody(p);
     } else if (plan) {
       const shown = plan.harnesses.filter((r) => r.changes);
       const same = plan.harnesses.filter((r) => !r.changes).map((r) => Fmt.mark(r.harness).name);
@@ -743,7 +849,8 @@ function gatePaintPlan() {
     const busy = !!p.working;
     const go = result ? "" : `<button type="button" class="btn secondary mcp-sheet-button primary" id="gate-plan-go"${
       busy || !plan || plan.error ? " disabled" : ""}>${p.working === "apply" ? "Working…" : esc(p.copy.go)}</button>`;
-    dlg.innerHTML = `<div class="sheet-body"><div class="sheet-title" id="mcp-gate-plan-title">${esc(p.copy.title)}</div>
+    const title = p.copy.mode && !result ? gateModeTitle(plan, p.change.value === "single") : p.copy.title;
+    dlg.innerHTML = `<div class="sheet-body"><div class="sheet-title" id="mcp-gate-plan-title">${esc(title)}</div>
       <div class="mcp-gate-scroll">${body}</div>
       <div class="sheet-actions mcp-sync-actions"><span class="mcp-spacer"></span>
         <button type="button" class="btn secondary mcp-sheet-button" id="gate-plan-cancel"${p.working === "apply" ? " disabled" : ""}>${result ? "Done" : "Cancel"}</button>${go}</div></div>`;
@@ -751,6 +858,8 @@ function gatePaintPlan() {
     cancel.onclick = () => gateClosePlan();
     const goBtn = dlg.querySelector("#gate-plan-go");
     if (goBtn) goBtn.onclick = () => gateApplyChange();
+    const box = dlg.querySelector("#gate-catchup");
+    if (box) box.onchange = () => { p.catchUp = box.checked; };
   });
 }
 
