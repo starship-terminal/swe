@@ -667,6 +667,7 @@ export type Status = {
   protocols: number[];
   features: string[];
   boot_id: string;
+  session_view?: boolean;
   [key: string]: unknown;
 };
 

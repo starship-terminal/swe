@@ -175,6 +175,19 @@ reads `/v1` with the same device credential. Everything else in
 `docs/specs/G10-session-view-toolchain.md` has the layout, commands, token
 mapping and dependency list.
 
+### The session view inside the web app (G14)
+
+With `remote.session_view` on, opening a session (`#/sessions?chat=<key>`:
+a list row, a launch, the inbox, tasks, a notification) shows this view
+instead of `pages/chat.js`'s chat. It runs in a frame on
+`/session/?key=<key>` under a slim bar of the web app's own (back to
+Sessions, and an "Old chat" link), so neither page's styles reach the other.
+The page learns the setting from `GET /v1/status` (`session_view`, set when
+the hub started) and asks again at most every 30 seconds. A view that does
+not load, an older hub and a mirrored copy open the old chat. With the
+setting off nothing changes. `pages/session-frame.js` is the page logic and
+`docs/specs/G14-webapp-flag.md` has the rules, the fallbacks and the limits.
+
 ## Going back
 
 Nothing in `app/mac/` changes. To drop the web app, delete `src/swe/webapp/`,

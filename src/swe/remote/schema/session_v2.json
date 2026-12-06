@@ -2780,6 +2780,9 @@
         "boot_id": {
           "type": "string",
           "minLength": 1
+        },
+        "session_view": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -338,6 +338,8 @@ function pairForget() {
     }
     for (const key of stale) localStorage.removeItem(key);
   } catch { }
+  /* Text waiting in memory for the old chat (pages/session-frame.js) goes too. */
+  try { if (globalThis.SessionFrame) globalThis.SessionFrame.forget(); } catch { }
 }
 
 /* ``#pair=<token>[&name=]``: the address `swe remote pair` and Settings'

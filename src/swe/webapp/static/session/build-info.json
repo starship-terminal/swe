@@ -1,6 +1,6 @@
 {
   "hash_rule": "app/web-session/scripts/source-hash.mjs",
-  "source_hash": "99a27f486d601c1f89949254f333e35ea93a9da024dfc2d7158a08240e94caaf",
+  "source_hash": "8026d7d660d307057f386f2c2006902505b7923bfd1aa8c57f9b04de8571be64",
   "sources": {
     "index.html": "449e8aefdd45eeb0b3a5f6212788814e40368ad6ec87f907a2e9faecbf806ded",
     "package.json": "cb9b7879ea6c06714a7ca2fe19e1d3de1eef288fab335122c39db4037073781d",
@@ -62,7 +62,7 @@
     "src/composer/useDraft.ts": "dfefd448df64a0c721c3f7b01cbc761878f27e5e2ab78f6f7f476fd58f337052",
     "src/core/gate.ts": "ae37d2483ba08d326d65862ca70926a00fead48641492c44fff4209618b606ef",
     "src/core/generated.test.ts": "33549cc2d62653b8fc818ba51fd3f383ca2ca5fffdd8de33fd6c9700b32c8363",
-    "src/core/generated/session-v2.ts": "1148329c836d42c90d8bdb35735e87acb99698ab56678c646d893fcf4b66d977",
+    "src/core/generated/session-v2.ts": "56863c0e2842026c96971cbda5a69593e2e397e6064236ac23683bca34833e06",
     "src/core/hook.test.ts": "f2666c37f40e6046f8a292b9d57433222776c28834d2a4a98317bb6b042b3ba7",
     "src/core/index.ts": "b60a9139543d948de20a2ea9c5503f5dc56c69bbfed2632e675a3a2633f2c892",
     "src/core/options.test.ts": "405031269a671f06039dd003927edb49fd8879d332d317ae5a373d622c461280",

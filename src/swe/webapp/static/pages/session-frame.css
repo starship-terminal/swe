@@ -1,0 +1,26 @@
+/* The Sessions chat's new view (session-frame.js): the web app's own bar
+ * over the session view's page, which runs in a frame so that neither
+ * page's styles reach the other. The shell is the old chat's
+ * (body.chat-open in chat.css): the window stops scrolling and the panel
+ * hands its whole height down to the frame. */
+.sv-frame-page {
+  flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  padding-top: var(--safe-top);
+}
+.sv-frame-bar {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+}
+.sv-frame-label { flex: 1; min-width: 0; font-size: 13px; color: var(--text-secondary); }
+.sv-frame-switch, .chat-switch {
+  flex: none; font-size: 12px; color: var(--text-secondary); text-decoration: none;
+  border: 1px solid var(--border); border-radius: var(--control-radius); padding: 5px 10px; background: var(--card);
+}
+.sv-frame-switch:hover, .chat-switch:hover { background: var(--tab-hover); color: var(--text-primary); }
+.sv-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--panel); }
+/* Why the old chat opened when the new view would have: one line under the bar. */
+.chat-view-note { margin-bottom: 12px; font-size: 13px; color: var(--text-secondary); }
+@media (max-width: 720px) {
+  .sv-frame-page { padding-top: 0; }
+  .sv-frame-bar { padding: 8px 12px; }
+}

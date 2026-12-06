@@ -292,6 +292,9 @@ def build() -> dict:
             "features": {"type": "array",
                          "items": {"type": "string", "minLength": 1}},
             "boot_id": {"type": "string", "minLength": 1},
+            # G14: whether remote.session_view was on at the hub's start
+            # and its runtime opened. A hub from before G14 leaves it out.
+            "session_view": {"type": "boolean"},
         },
         "required": ["ok", "v", "protocols", "features", "boot_id"],
         "additionalProperties": True,

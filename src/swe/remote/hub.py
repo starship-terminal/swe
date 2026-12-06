@@ -521,7 +521,12 @@ class HubState:
         """``GET /v1/status``: a reachability check that also says what
         this hub speaks. ``v`` stays 1 for today's clients; a v2 client
         reads ``protocols`` and ``features``, and ``boot_id`` to notice
-        a restart. Still nothing that names the machine."""
+        a restart. Still nothing that names the machine.
+
+        ``session_view`` (G14) is whether ``remote.session_view`` was on
+        when this hub started and its runtime opened: the web app shows
+        its React session view for a chat only when this is ``true``.
+        A hub that predates the field leaves it out, which reads as off."""
         features = list(protocol.FEATURES)
         if self.runtime.active:
             features.append(protocol.FEATURE_RUNTIME)
@@ -537,6 +542,7 @@ class HubState:
             "protocols": list(protocol.PROTOCOLS),
             "features": features,
             "boot_id": self.boot_id,
+            "session_view": bool(self.runtime.enabled and self.runtime.active),
         }
 
     def new_launch(
