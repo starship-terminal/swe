@@ -1070,6 +1070,14 @@ class Keeper:
         conn.post(reply)
         return True
 
+    def _result_saved(self, cid: str, op: str, ok: bool, *,
+                      note: str | None = None) -> bool:
+        """Log a command's result and sync it to disk; whether both
+        worked (G19: the restore journal goes only then)."""
+        stamped = self._emit(ev.command_result(self.session_key, cid, op, ok,
+                                               note=note or None))
+        return stamped is not None and self.log.flush()
+
     def _result(self, cid: str, op: str, ok: bool, *,
                 note: str | None = None, cancelled: bool | None = None,
                 request_id: str | None = None) -> None:
@@ -1279,21 +1287,31 @@ class Keeper:
                 # the command has its result (unless that keeper logged
                 # them and died just after).
                 events, result = self._restore_logged(done["pre"], cmd)
+                if events and (result or not cmd):
+                    # The keeper before logged it all and stopped before
+                    # it removed the journal: nothing to tell.
+                    note = None
+                saved = True
                 if not events:
                     ch = done["changes"]
-                    self._emit(ev.changes_updated(
+                    saved = self._emit(ev.changes_updated(
                         self.session_key, ch["files"], cause=ch["cause"],
                         checkpoint_id=ch["checkpoint_id"],
-                        more=ch.get("more"), command_id=cmd or None))
-                    self._emit(ev.checkpoint_restored(
+                        more=ch.get("more"), command_id=cmd or None)) \
+                        is not None
+                    saved = self._emit(ev.checkpoint_restored(
                         self.session_key, done["target"],
                         files=done["files"], undo_id=done["pre"],
-                        command_id=cmd or None))
+                        command_id=cmd or None)) is not None and saved
                 if cmd and not result:
                     n = done["files"]
-                    self._result(cmd, "restore", True, note=(
-                        f"Restored {n} file{'' if n == 1 else 's'}."))
-                cps.close_restore()
+                    saved = self._result_saved(cmd, "restore", True, note=(
+                        f"Restored {n} file{'' if n == 1 else 's'}.")) \
+                        and saved
+                # The journal goes once the outcome is on disk; else the
+                # next recovery logs what is missing.
+                if saved and self.log.flush():
+                    cps.close_restore()
             elif cmd and note and not self._restore_logged("", cmd)[1]:
                 # It did not finish: its command gets the true outcome,
                 # not "lost when the keeper stopped".
@@ -1393,20 +1411,22 @@ class Keeper:
             self._result(cid, "restore", False,
                          note=f"Nothing was restored: {exc}.")
             return
-        self._emit(ev.changes_updated(
+        logged = self._emit(ev.changes_updated(
             self.session_key, done.changes["files"],
             cause=done.changes["cause"],
             checkpoint_id=done.changes["checkpoint_id"],
-            more=done.changes.get("more"), command_id=cid))
-        self._emit(ev.checkpoint_restored(
+            more=done.changes.get("more"), command_id=cid)) is not None
+        logged = self._emit(ev.checkpoint_restored(
             self.session_key, target, files=done.files, by=by or None,
-            undo_id=done.pre_id, command_id=cid))
-        self._result(cid, "restore", True, note=(
+            undo_id=done.pre_id, command_id=cid)) is not None and logged
+        saved = self._result_saved(cid, "restore", True, note=(
             f"Restored {done.files} file{'' if done.files == 1 else 's'}."
-            + checkpoints_mod._kept_note(done.kept)))
-        # Logged, result too: the journal can go (until now a keeper that
-        # died would have left it to the next one, which logs them).
-        cps.close_restore()
+            + checkpoints_mod._kept_note(done.kept))) and logged
+        # Logged and synced, result too: the journal can go (until now a
+        # keeper that died would have left it to the next one, which logs
+        # what is missing). If the log could not save it, it stays.
+        if saved:
+            cps.close_restore()
 
     def _drain(self) -> None:
         """Send queued messages, oldest first, while no turn is open."""

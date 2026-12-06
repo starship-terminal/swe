@@ -333,10 +333,23 @@ class TestFsync(LogBase):
     def test_flush_syncs_now(self):
         log = self.make()
         log.emit(upd(1))
-        log.flush()
+        self.assertTrue(log.flush())
         self.assertEqual(self.data_syncs(log), 1)
-        log.flush()
+        self.assertTrue(log.flush())
         self.assertEqual(self.data_syncs(log), 1)
+
+    def test_flush_says_when_it_could_not_sync(self):
+        # G19: the restore journal goes only once its result is durable.
+        failing = [False]
+
+        def fsync(fd):
+            if failing[0]:
+                raise OSError(5, "Input/output error")
+            self.fsync(fd)
+        log = self.make(fsync=fsync)
+        log.emit(upd(1))
+        failing[0] = True
+        self.assertFalse(log.flush())
 
     def test_background_flusher_commits_without_a_tick(self):
         synced = threading.Event()

@@ -667,6 +667,36 @@ class TestKeeperRecovery(CpKeeperCase):
             "were before it."))
         self.assertEqual(walk(self.work), after_turn)
 
+    def test_the_journal_stays_until_the_result_is_on_disk(self):
+        # Greptile: the journal goes only once the command's result is
+        # written and synced; else the next recovery logs what is missing.
+        keeper = self.cp_keeper({"turns": [self.agent_turn()]})
+        feed = self.connect(keeper)
+        feed.live()
+        created, _ = self.turn(feed)
+        cid = created["data"]["checkpoint_id"]
+        with mock.patch.object(keeper.log, "flush", return_value=False):
+            self.assertEqual(self.restore(feed, cid, command_id="r1")["status"],
+                             "accepted")
+            self.assertTrue(feed.result("r1")["data"]["ok"])
+        self.assertTrue(self.points.store.journal_file.exists())
+        # A recovery whose log still cannot sync keeps it too.
+        with mock.patch.object(keeper.log, "flush", return_value=False):
+            keeper._recover_restore(sweep=False)
+        self.assertTrue(self.points.store.journal_file.exists())
+        # The next turn or restore settles it first: no second result,
+        # no second restore event, no notice (all was logged), and the
+        # journal goes.
+        keeper._recover_restore(sweep=False)
+        self.assertFalse(self.points.store.journal_file.exists())
+        logged = list(keeper.log.read_back())
+        self.assertEqual(len([r for r in logged
+                              if r["type"] == "command.result"
+                              and r.get("command_id") == "r1"]), 1)
+        self.assertEqual(len([r for r in logged
+                              if r["type"] == "checkpoint.restored"]), 1)
+        self.assertEqual([r for r in logged if r["type"] == "error"], [])
+
     def test_the_undo_checkpoint_is_logged_before_any_file_changes(self):
         keeper = self.cp_keeper({"turns": [self.agent_turn()]})
         feed = self.connect(keeper)

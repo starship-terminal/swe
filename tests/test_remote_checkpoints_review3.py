@@ -219,6 +219,37 @@ class TestFolderReads(CpCase):
         self.assertNotIn("build", seen)
         self.assertIn("build", listing.hidden)
 
+    def test_git_mode_does_not_enter_a_submodule(self):
+        # Greptile: a tracked submodule (listed as "vendor", no slash)
+        # with dependencies its own rules ignore must not be walked.
+        git(self.root, "init", "-q")
+        self.put("app.py", "x\n")
+        self.put("vendor/.git", "gitdir: ../.git/modules/vendor\n")
+        self.put("vendor/node_modules/big/index.js", "x\n")
+        seen = []
+        real = cp_mod._open_dir
+
+        def opened(root, rel):
+            seen.append(rel)
+            return real(root, rel)
+        with mock.patch.object(cp_mod, "_open_dir", side_effect=opened):
+            listing, _why = cp_mod.list_paths(str(self.root), float("inf"),
+                                              100)
+        self.assertIn("vendor", listing.hidden)
+        self.assertNotIn("vendor/node_modules", seen)
+
+    def test_the_folder_reads_are_bounded(self):
+        git(self.root, "init", "-q")
+        for i in range(30):
+            self.put(f"d/f{i}.txt", "x\n")
+        listing, _why = cp_mod.list_paths(str(self.root), float("inf"), 5)
+        # Too many files to list at all, so no state either way; the
+        # folder reads alone are bounded too.
+        self.assertIsNone(listing)
+        dirs, _why = cp_mod._walk(str(self.root), float("inf"), 5,
+                                  lambda: 0.0, files=False, skip_names=())
+        self.assertIsNone(dirs.hidden)
+
     def test_git_mode_cannot_say_when_it_cannot_name_a_root_entry(self):
         git(self.root, "init", "-q")
         self.put("a.txt", "a\n")

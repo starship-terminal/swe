@@ -43,6 +43,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import unicodedata
 import zlib
@@ -450,14 +451,34 @@ def birth_ns(root: str, rel: str) -> int | None:
         os.close(pfd)
 
 
-def ident(rel: str, fold: bool) -> str:
-    """The name a volume knows ``rel`` by: on one that ignores case and
-    Unicode normalisation (APFS, HFS+: ``fold``), ``Logs/Café`` and
-    ``logs/café`` (NFC or NFD) are one path."""
-    return unicodedata.normalize("NFC", rel).casefold() if fold else rel
+@dataclass(frozen=True)
+class NameRules:
+    """How a volume tells names apart: whether it ignores case, and
+    whether it ignores Unicode normalisation (NFC and NFD are one name).
+    APFS ignores normalisation whether or not it ignores case."""
+    case: bool = False
+    norm: bool = False
+
+    def __bool__(self) -> bool:
+        return self.case or self.norm
 
 
-def under(hidden: Iterable[str], rel: str, fold: bool = False) -> bool:
+def ident(rel: str, fold: "NameRules | bool") -> str:
+    """The name a volume knows ``rel`` by, each rule on its own: where it
+    ignores normalisation ``café`` (NFC or NFD) is one name; where it
+    ignores case ``Logs`` is ``logs``. ``True`` means both."""
+    if not fold:
+        return rel
+    case = norm = True
+    if isinstance(fold, NameRules):
+        case, norm = fold.case, fold.norm
+    if norm:
+        rel = unicodedata.normalize("NFC", rel)
+    return rel.casefold() if case else rel
+
+
+def under(hidden: Iterable[str], rel: str,
+          fold: "NameRules | bool" = False) -> bool:
     """Whether ``rel`` is one of ``hidden`` or inside one of them, by the
     volume's own identity."""
     rel = ident(rel, fold)
@@ -487,7 +508,7 @@ _KEPT_WHY = {
 def why_kept(root: str, rel: str, since_ns: int,
              hidden: list[str] | None,
              birth: Callable[[str, str], int | None] = None,  # type: ignore[assignment]
-             fold: bool = False) -> str | None:
+             fold: "NameRules | bool" = False) -> str | None:
     """None when a restore to the state taken at ``since_ns`` (whose
     listing left out ``hidden``; None: it cannot say what it left out)
     may remove the file at ``rel``; else why it keeps it."""
@@ -519,6 +540,37 @@ def _case_blind(root: str) -> bool:
                                 os.path.join(head, other))
     except OSError:
         return False
+
+
+def _norm_blind(root: str) -> bool:
+    """Whether the volume of ``root`` holds NFC and NFD as one name,
+    judged on a name in the root's path or in the root that has both
+    forms; with none to judge by, as macOS volumes (APFS, HFS+) do."""
+    names: list[tuple[str, str]] = []
+    path = root.rstrip("/")
+    while path and path != "/":
+        head, name = os.path.split(path)
+        names.append((head, name))
+        path = head
+    try:
+        with os.scandir(root) as it:
+            for i, entry in enumerate(it):
+                if i >= 1000:
+                    break
+                names.append((root, entry.name))
+    except OSError:
+        pass
+    for head, name in names:
+        nfc = unicodedata.normalize("NFC", name)
+        nfd = unicodedata.normalize("NFD", name)
+        if nfc != nfd:
+            other = nfd if name == nfc else nfc
+            try:
+                return os.path.samefile(os.path.join(head, name),
+                                        os.path.join(head, other))
+            except OSError:
+                return False
+    return sys.platform == "darwin"
 
 
 def _utf8(raw: bytes) -> str | None:
@@ -556,7 +608,7 @@ def _git(root: str, args: list[str], left: float | None
 
 def list_paths(root: str, deadline: float, max_files: int,
                clock: Callable[[], float] = time.monotonic,
-               fold: bool = False
+               fold: "NameRules | bool" = False
                ) -> tuple[Listing | None, str | None]:
     """The paths a checkpoint holds, or ``(None, reason)``. Git's view in
     a work tree (tracked, and untracked but not ignored), a walk that
@@ -656,7 +708,7 @@ def _open_dir(root: str, rel_dir: str) -> int:
 
 
 def _walk(root: str, deadline: float, max_files: int,
-          clock: Callable[[], float], fold: bool = False, *,
+          clock: Callable[[], float], fold: "NameRules | bool" = False, *,
           skip_names: Iterable[str] = SKIP_DIRS,
           skip_paths: Iterable[str] = (), files: bool = True
           ) -> tuple[Listing | None, str | None]:
@@ -672,6 +724,8 @@ def _walk(root: str, deadline: float, max_files: int,
     hidden: list[str] | None = []
     skip = {ident(d, fold) for d in skip_names}
     skip_at = {ident(p, fold) for p in skip_paths}
+    seen_entries = 0
+    root_dev: int | None = None
     stack = [""]
     while stack:
         if clock() > deadline:
@@ -687,6 +741,15 @@ def _walk(root: str, deadline: float, max_files: int,
                 hidden.append(rel_dir)
             continue
         try:
+            # Another volume mounted inside the folder (its own name
+            # rules, its own device): never entered, so never seen.
+            dev = os.fstat(fd).st_dev
+            if root_dev is None:
+                root_dev = dev
+            elif dev != root_dev:
+                if hidden is not None:
+                    hidden.append(rel_dir)
+                continue
             with os.scandir(fd) as it:
                 items = [(d.name, d.is_dir(follow_symlinks=False),
                           d.is_file(follow_symlinks=False) or d.is_symlink())
@@ -699,6 +762,20 @@ def _walk(root: str, deadline: float, max_files: int,
             continue
         finally:
             os.close(fd)
+        if not files:
+            # Reading folders for git: one with a .git of its own is a
+            # nested repository or a submodule, git's to hide, with its
+            # own ignore rules: unseen, not entered.
+            if rel_dir and any(ident(name, fold) == ".git"
+                               for name, _d, _f in items):
+                if hidden is not None:
+                    hidden.append(rel_dir)
+                continue
+            # Bounded like the listing: past it, the state cannot say
+            # what it left out (so no restore removes anything new).
+            seen_entries += len(items)
+            if seen_entries > max_files * 4:
+                return Listing([], None), None
         for name, is_dir, is_file in items:
             rel = f"{rel_dir}/{name}" if rel_dir else name
             try:
@@ -1231,6 +1308,25 @@ def _kept_note(kept: list[tuple[str, str]]) -> str:
     return "".join(out)
 
 
+def _under_link(entries: dict, rel: str) -> bool:
+    """Whether a folder on the way to ``rel`` was a symlink in this
+    state: a state never reads through a link, so what lies there was
+    not seen."""
+    parts = rel.split("/")
+    for i in range(1, len(parts)):
+        e = entries.get("/".join(parts[:i]))
+        if e is not None and e.k == "l":
+            return True
+    return False
+
+
+def _what(entry: "Entry | None") -> str:
+    """"a file", "a link" or "absent", for a sentence."""
+    if entry is None:
+        return "absent"
+    return "a link" if entry.k == "l" else "a file"
+
+
 def _rollback_note(left: list[str], stuck: list[str]) -> str:
     """What a rollback could not undo, said exactly: a path it could not
     write still holds what the restore wrote; one someone else changed
@@ -1291,7 +1387,11 @@ class Checkpoints:
         # keeper still finishes a restore an earlier keeper left half
         # done, and refuses new ones.
         self.active = True
-        self.fold = _case_blind(self.root)
+        self.fold = NameRules(_case_blind(self.root), _norm_blind(self.root))
+        try:
+            self.dev: int | None = os.stat(self.root).st_dev
+        except OSError:
+            self.dev = None
         # What recover() found already done (a restore whose result was
         # saved before its keeper stopped), for the keeper to log.
         self.finished: dict | None = None
@@ -1420,8 +1520,7 @@ class Checkpoints:
         own = self._own
         if own is None:
             return False
-        if self.fold:
-            rel, own = rel.casefold(), own.casefold()
+        rel, own = ident(rel, self.fold), ident(own, self.fold)
         return rel == own or rel.startswith(own + "/")
 
     def _skip(self, why: str) -> Skipped:
@@ -1452,6 +1551,10 @@ class Checkpoints:
             return None, None
         try:
             st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+            if self.dev is not None and st.st_dev != self.dev:
+                # On another volume mounted inside the folder (git lists
+                # across mounts): not in a checkpoint, and unseen.
+                return None, None
             target = os.readlink(name, dir_fd=pfd) \
                 if stat.S_ISLNK(st.st_mode) else ""
             got = None
@@ -1627,9 +1730,10 @@ class Checkpoints:
                 item["from"] = a.token()
             if b is not None:
                 item["to"] = b.token()
-            if a is None and since is not None and why_kept(
-                    self.root, path, since.t, since.hidden, self.birth,
-                    self.fold):
+            if a is None and since is not None and (
+                    _under_link(since.entries, path) or why_kept(
+                        self.root, path, since.t, since.hidden, self.birth,
+                        self.fold)):
                 item["unsure"] = True
             if (a is not None and a.k == "b") or (b is not None and b.k == "b"):
                 item["big"] = True
@@ -1814,22 +1918,32 @@ class Checkpoints:
                 f"Nothing was restored: {_count(len(big), 'file')} too "
                 f"large to keep a copy of: {_named(big)}.", "too_large")
         ops = [Op(p, got.entries.get(p), old.get(p)) for p in plan]
-        bad = []
+        # Each path is looked at once more; what is wrong is said as it
+        # is, without claiming who changed it.
         for op in ops:
             if not path_ok(op.path):
-                bad.append(op.path)
-                continue
+                raise Refused(f"Nothing was restored: {op.path} is not a "
+                              "path a restore may write.", "changed")
             try:
                 now = probe(self.root, op.path)
             except Unsafe:
-                bad.append(op.path)
-                continue
-            if isinstance(now, str) or not same(now, op.frm):
-                bad.append(op.path)
-        if bad:
-            raise Refused(
-                f"Nothing was restored: {_count(len(bad), 'file')} changed "
-                f"outside the agent's turns: {_named(bad)}.", "changed")
+                raise Refused(
+                    f"Nothing was restored: a folder on the way to "
+                    f"{op.path} is now a link or a file, so a restore "
+                    "cannot reach it safely.", "changed") from None
+            if now == "dir":
+                raise Refused(
+                    f"Nothing was restored: {op.path} was "
+                    f"{_what(op.to)} at that checkpoint and is now a "
+                    "folder.", "changed")
+            if now == "other":
+                raise Refused(
+                    f"Nothing was restored: {op.path} is now neither a "
+                    "file, a link nor a folder.", "changed")
+            if not same(now, op.frm):
+                raise Refused(
+                    f"Nothing was restored: {op.path} changed while the "
+                    "restore was being prepared. Look again.", "changed")
         for op in ops:
             if op.to is not None and op.to.k == "f" \
                     and not self.store.has_object(op.to.d):
@@ -2214,9 +2328,10 @@ class Checkpoints:
         self.finished = {"target": str(journal.get("target") or ""),
                          "pre": str(journal.get("pre") or ""),
                          "files": len(paths), "changes": changes}
-        return (f"A restore finished as the session's keeper stopped, "
-                f"before it could say so: {_count(len(paths), 'file')} "
-                "restored. Undo this restore is offered as usual.")
+        return (f"A restore finished, and its keeper stopped or could not "
+                f"save its outcome before closing its record: "
+                f"{_count(len(paths), 'file')} restored. Undo this restore "
+                "is offered as usual.")
 
     def close_restore(self) -> None:
         """A finished restore's events are logged: its journal goes."""

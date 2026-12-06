@@ -64,9 +64,15 @@ and the folder of any name that is not UTF-8.
 alone: in git mode git names the files to copy, and the checkpoint also reads every folder git did not report as
 ignored (`os.scandir` through the same `O_NOFOLLOW` chain), because `git ls-files` skips a folder it cannot read
 and still exits 0. A folder that could not be read (permissions, an I/O error, a race) is unseen, with all under
-it. Paths compare by the volume's own identity: on a volume that ignores case and Unicode normalisation (APFS,
-HFS+, detected once per root) `Logs/Café` and `logs/café` (NFC or NFD) are one path, for "is this under an unseen
-folder", for "which name does the last state hold", and for planned removals. Two planned names that are one file
+it. The folder reads never enter a folder with a `.git` of its own (a nested repository or a
+submodule, git's to hide with its own ignore rules: unseen), and stop past four times `MAX_FILES` entries, where
+the state records that it cannot say what it left out. Paths compare by the volume's own name rules, each probed on its own once per root: whether it ignores
+case, and whether it ignores Unicode normalisation (NFC and NFD as one name; APFS does whether or not it ignores
+case, so a case-sensitive APFS volume still holds `café` one way). On such a volume `Logs/Café` and `logs/café`
+are one path where the rule says so, for "is this under an unseen folder", for "which name does the last state
+hold", and for planned removals. A folder on another device (a volume mounted inside the folder, with name rules
+of its own) is never entered: it is unseen, and its files are in no checkpoint. A path under one that was a link
+in the state is unseen too: a state never reads through a link. Two planned names that are one file
 on such a volume (a rename that changed only case or accents) refuse the restore: "Nothing was restored: the
 agent's turns renamed a file between README.md and Readme.md, two names this disk holds as one file (their names
 differ only in case), so a restore cannot put back one name without removing the other."
@@ -204,7 +210,10 @@ start while it runs.
    - a planned path changed in an **outside** segment after C (between turns, during a turn with no
      checkpoint, or since the last turn ended): "changed outside the agent's turns";
    - a planned path whose content in C is not stored (`big`);
-   - a planned path that is now a folder, or whose parent is now a symlink or a file.
+   - a planned path that is now a folder, or whose parent is now a symlink or a file, or that differs from P when
+     looked at once more. Each is said as it is, without claiming who changed it: "d was a link at that checkpoint
+     and is now a folder", "a folder on the way to x is now a link or a file, so a restore cannot reach it
+     safely", "x changed while the restore was being prepared. Look again."
    Paths changed only outside turns are not in the plan, and a restore leaves them alone. An empty plan is refused
    too: "Nothing to restore: the files already match that checkpoint.", with the kept files named after it when
    keeping them is why it is empty.
@@ -241,13 +250,15 @@ journal goes and an `error` event (`restore_interrupted`, not fatal) says "A res
 were put back as they were before it." The command gets the same sentence as a failed `command.result`, so the
 hub's reconcile never calls it lost.
 
-The journal stays after the commit until the keeper has logged the restore's `changes.updated` and
-`checkpoint.restored`; only then does it go. A journal whose restore saved its own `restored` state (the row names
-P as `of`) therefore means the restore finished and its keeper stopped before it logged that or before it removed
-the journal. The next keeper logs those two events (with `undo_id`) unless its log already holds that
-`checkpoint.restored`, logs the command's `command.result` (ok, "Restored N files.") unless that is logged too, removes the journal,
-and says "A restore finished as the
-session's keeper stopped, before it could say so: N files restored." P itself is logged (`checkpoint.created`)
+The journal stays after the commit until the keeper has logged the restore's `changes.updated`,
+`checkpoint.restored` and `command.result`, and the log has synced them to disk (`EventLog.flush()` says whether
+it did); only then does it go. A journal whose restore saved its own `restored` state (the row names P as `of`)
+therefore means the restore finished and its outcome may not be on disk: its keeper stopped first, or its log
+could not save it. The next recovery (at keeper start, or before the next turn or restore) logs whichever of those
+three events the log lacks (with `undo_id` and the command id), and removes the journal once they are synced. It
+says "A restore finished, and its keeper stopped or could not save its outcome before closing its record: N files
+restored." When the log already held all three (the keeper stopped between logging them and removing the journal),
+the journal just goes, and nothing is said. P itself is logged (`checkpoint.created`)
 before any file changes, so Undo is offered after any recovery.
 
 A rollback never runs once the store holds another state saved after P (a rollback that could not write kept the
@@ -259,9 +270,11 @@ A rollback that cannot write a path makes the result say so from its first words
 path holds: "The restore failed part way: Input/output error. a.txt has the checkpoint's version; the rest is as
 it was. The rollback could not write it back; it is tried again before the next turn or restore." A rollback write
 that fails removes its own temporary copy, so trying again on a full disk never leaves one more each time. A path someone else changed during
-the restore is named as such: "Left as someone else changed it during the restore: notes.md." A restore
-command never ends "lost when the session's keeper stopped" (G31's reconcile) for a keeper that died in it: the
-next keeper logs its true result from the journal.
+the restore is named as such: "Left as someone else changed it during the restore: notes.md." A keeper that
+dies once the journal is written leaves the command's true result to the next keeper, from the journal. One that
+dies after its "accepted" receipt but before the journal is written leaves no journal, and nothing has changed:
+the hub's reconcile (G31) then answers "lost when the session's keeper stopped; send it again", which is true
+there.
 
 **Undo.** The `pre` state is a checkpoint like the others: `checkpoint.restored` carries its id as `undo_id`, and
 a restore to it puts back what the restore changed, under the same rules.

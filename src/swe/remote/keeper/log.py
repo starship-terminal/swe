@@ -950,13 +950,17 @@ class EventLog:
                 return False
             return True
 
-    def flush(self) -> None:
-        """fsync everything written so far, now."""
+    def flush(self) -> bool:
+        """fsync everything written so far, now. Whether it worked (a
+        caller that deletes its own record once an event is durable,
+        the G19 restore journal, needs to know)."""
         with self._lock:
             try:
                 self._sync()
             except OSError as exc:
                 self._report(exc, None)
+                return False
+            return True
 
     def _flusher(self) -> None:
         with self._cond:
