@@ -1,5 +1,11 @@
 import Foundation
+import os
 import WebKit
+
+/// Debug-level lines about each request the shell answers: its page path,
+/// where the answer came from, or why it failed. Never the credential.
+/// `log stream --level debug --predicate 'subsystem == "swe.session-shell"'`.
+let shellLog = Logger(subsystem: "swe.session-shell", category: "handler")
 
 /// The part of `WKURLSchemeTask` the handler uses, so tests can drive the
 /// handler with a recording fake instead of a live web view.
@@ -106,12 +112,20 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Starts answering `task`. `id` names it for `stop(id:)`.
     public func start(_ task: SchemeTask, id: ObjectIdentifier) {
         let request = task.request
+        shellLog.debug("start \(request.httpMethod ?? "GET", privacy: .public) \(request.url.map(CachePolicy.key) ?? "?", privacy: .public)")
         let cacheable = cache != nil && CachePolicy.isCacheable(request)
+        // Answers that need no network still reach WebKit on a later turn of
+        // the main queue, as URLSession's do: never from inside `start`.
         if let reachable, !reachable() {
-            answerOffline(task, request: request, cacheable: cacheable)
+            later(id) { [weak self] in self?.answerOffline(task, request: request, cacheable: cacheable) }
             return
         }
-        if cacheable, let until = offlineUntil, Date() < until, answerFromCopy(task, request: request) {
+        if cacheable, let until = offlineUntil, Date() < until, let url = request.url,
+           cache?.cachedResponse(for: CachePolicy.key(for: url)) != nil {
+            later(id) { [weak self] in
+                guard let self else { return }
+                if !self.answerFromCopy(task, request: request) { self.answerOffline(task, request: request, cacheable: false) }
+            }
             return
         }
         let outgoing: URLRequest
@@ -132,6 +146,19 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
         dataTask.delegate = forward
         forward.dataTask = dataTask
         dataTask.resume()
+    }
+
+    /// Requests answered locally, waiting for their turn; `stop` drops one.
+    private var local: Set<ObjectIdentifier> = []
+
+    private func later(_ id: ObjectIdentifier, _ answer: @escaping @MainActor () -> Void) {
+        local.insert(id)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.local.remove(id) != nil else { return }
+                answer()
+            }
+        }
     }
 
     /// The gate is shut: the saved copy for a cacheable GET, else the
@@ -162,14 +189,16 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     /// a closed `EventSource`): cancel the hub request and never touch the
     /// task again, since WebKit raises on a stopped task.
     public func stop(id: ObjectIdentifier) {
+        local.remove(id)
         guard let forward = running.removeValue(forKey: id) else { return }
         forward.stop()
     }
 
     /// How many requests are in flight; tests use it.
-    public var inFlight: Int { running.count }
+    public var inFlight: Int { running.count + local.count }
 
     fileprivate func serve(_ key: String, _ answer: ShellAnswer) {
+        shellLog.debug("\(answer.source.rawValue, privacy: .public) \(answer.status) \(key, privacy: .public)")
         if answer.source == .network { offlineUntil = nil }
         onServe?(key, answer.source)
         onResponse?(answer)
@@ -182,6 +211,7 @@ public final class HubSchemeHandler: NSObject, WKURLSchemeHandler {
     fileprivate func refused(_ refusal: ShellRefusal) { onRefuse?(refusal) }
     fileprivate func failed(_ error: Error) {
         let failure = ShellFailure(error)
+        shellLog.debug("failed \(String(describing: failure), privacy: .public) \((error as NSError).code)")
         if failure == .unreachable { wentOffline() }
         if failure != .cancelled { onFailure?(failure) }
     }

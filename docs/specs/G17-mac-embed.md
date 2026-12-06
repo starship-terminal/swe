@@ -77,6 +77,8 @@ A hub that moved port (the file's `url` changed while a page was up) shuts the o
 
 ## How the native layer knows
 
+`HubSchemeHandler` writes one debug line per request it starts and answers (page path, network or cache, status) and per failure, under the `swe.session-shell` subsystem; never the credential: `log stream --level debug --predicate 'subsystem == "swe.session-shell"'`.
+
 WebKit hands its navigation delegate a plain `URLResponse` for a custom scheme, with no status and no headers, so the main document's status cannot come from `decidePolicyFor navigationResponse`. The scheme handler reports every answer instead (`onResponse`, `ShellAnswer`), and marks the frame's own document by `request.mainDocumentURL == request.url` (a subresource names the page that asked for it). The controller turns that into `ShellEvent.mainDocument`, and the navigation delegate supplies `loadStarted`, `loadFinished` and `loadFailed`. `SessionWebLoad` turns events into the phase; it has no I/O, so every phase meets every event in a test.
 
 ## The flag and the launch argument
@@ -104,8 +106,9 @@ WebKit hands its navigation delegate a plain `URLResponse` for a custom scheme, 
 4. **The bridge.** `sweNative.back()` goes back and `open(key)` opens another session; `wake()` does nothing on the Mac (the page's own retries and the model's timer cover it). The page does not call any of them yet.
 5. **One web view per page.** Leaving the Sessions page releases the model, the web view and its WebContent process (`SessionWebPageTests`); opening a session again starts them again. Switching sessions from the rail keeps them.
 6. **Outside `owns`.** `SessionsPage.swift` and `ExperimentalSection.swift` gained a switch each, the Mac test target a dependency, and `LocalApi.close` in `agent.py` clears the address it recorded (agreed in review). `docs/data-model.md` lists the new cache folder and defaults key; `docs/roadmap/milestones.yaml` marks G17 done with the commands that run its tests.
-8. **The socket check is Mac-only.** `LocalAPIProcess` scans sockets through libproc on macOS; on iOS (which has no `local.json`) only the liveness and owner checks compile in.
 7. **CI.** `ios-unit-tests.yml` runs the shared package's `swift test` on pull requests that change `app/shared/SessionWebShell/**`, and `native.yml` runs it nightly. `mac-unit-tests.yml` builds the Mac app on `app/mac/**` changes only, so a change to the shared package alone does not rebuild the Mac app before merge.
+8. **The socket check is Mac-only.** `LocalAPIProcess` scans sockets through libproc on macOS; on iOS (which has no `local.json`) only the liveness and owner checks compile in.
+9. **A hung swe can leave the saved page blank.** With the hub stopped by `SIGSTOP` (alive, holding its port, never answering), nine app launches showed the native banner every time; the saved page under it drew in three (all light) and stayed blank in six (four dark, two light), first launch or not. The handler's debug log was the same line for line in a launch that drew and one that did not: every file from the saved copy, then the event stream waiting. So the stall is past the shell, in WebKit or the page (guessing: the family of G2's unexplained load stall). Answering locally on a later main-queue turn instead of inside `start` did not change it. The draw check does not fire either, as if the page's script never runs. A swe that stopped, a dead `pid`, and a refused connection are not affected (the first two show a native screen; with a refused connection the dark saved copy drew).
 
 ## What G18 must know
 
@@ -117,4 +120,5 @@ WebKit hands its navigation delegate a plain `URLResponse` for a custom scheme, 
 - **The data store id.** Use `HubEndpoint.dataStoreID(named:)` with a name for the hub, not the origin, if the hub's address can change (a tailnet name that moves); `HubEndpoint.dataStoreID` still hashes the origin.
 - **`savedCopy` and 503.** See Limit 3: behind `tailscale serve` decide what a 503 means before showing "not built".
 - **The cache key for `/session/` ignores the query**, so the saved page serves every session. The hub's JSON is `no-store`, so the shell saves the page and its files only, never a session's state (Limit 2): an offline iPhone shows the page and its "Cannot load this session yet", not the last timeline.
+- **The load stall.** Limit 9 is a second sighting of a page that stops loading while the shell has answered everything; the `swe.session-shell` debug log shows what the handler did. G18's open question on the stall under load stands, now with a way to reproduce it on the Mac (`SIGSTOP` the hub, launch the app in dark).
 - **Keyboard and safe area** are still the controller's (G2); nothing in G17 touched them. G18's open questions (the form bar, a hardware keyboard, the load stall under heavy machine load) stand.
