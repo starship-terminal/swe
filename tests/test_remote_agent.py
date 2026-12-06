@@ -5063,6 +5063,35 @@ class TestLocalApi(SatelliteCase):
         self.agent.api.close()
         self.assertEqual(seen, [{"token": self.token}])
 
+    def test_a_record_written_while_closing_is_kept(self):
+        # Another swe (remote.local_port 0) writes its record between this
+        # one's ownership check and its save: the lock makes it wait, and
+        # the newer record survives.
+        path = agent_mod.local_file_for(self.sat_home)
+        other = {"token": self.token, "url": "http://127.0.0.1:2",
+                 "port": 2, "pid": os.getpid() + 100000}
+        checked = threading.Event()
+        real_load = agent_mod.load_local
+
+        def slow_load(home=None):
+            conf = real_load(home)
+            if threading.current_thread() is threading.main_thread():
+                checked.set()
+                time.sleep(0.3)
+            return conf
+
+        def replacement():
+            checked.wait(WAIT)
+            with agent_mod.locked_beside(path):
+                agent_mod._save_local(self.sat_home, dict(other))
+
+        writer = threading.Thread(target=replacement)
+        writer.start()
+        with patch.object(agent_mod, "load_local", slow_load):
+            self.agent.api.close()
+        writer.join(WAIT)
+        self.assertEqual(agent_mod.load_local(self.sat_home), other)
+
     def test_closing_leaves_another_processs_record_alone(self):
         path = agent_mod.local_file_for(self.sat_home)
         other = {"token": self.token, "url": "http://127.0.0.1:1",

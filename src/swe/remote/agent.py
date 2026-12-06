@@ -47,7 +47,7 @@ try:
 except ImportError:  # Windows: no flock, and no agent service to guard
     fcntl = None
 
-from swe.paths import atomic_write_text, remote_dir_for
+from swe.paths import atomic_write_text, locked_beside, remote_dir_for
 from swe.remote import attachments, catalog as catalog_mod, slash
 from swe.remote import inject, journal, protocol, sendq, supervise, tail
 from swe.remote import fork as fork_mod, usage as usage_mod
@@ -467,10 +467,13 @@ class LocalApi:
             name="swe-local-api", daemon=True)
         self.thread.start()
         try:
-            _save_local(self.home, {
-                **(load_local(self.home) or {}), "token": token,
-                "url": f"http://{LOCAL_HOST}:{self.port}",
-                "port": self.port, "pid": os.getpid()})
+            path = local_file_for(self.home)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with locked_beside(path):
+                _save_local(self.home, {
+                    **(load_local(self.home) or {}), "token": token,
+                    "url": f"http://{LOCAL_HOST}:{self.port}",
+                    "port": self.port, "pid": os.getpid()})
         except OSError:
             logger.warning("could not record the local API's address")
         return self.port
@@ -493,15 +496,20 @@ class LocalApi:
         API stops, keeping the token: a reader (the Mac app) must never
         send the token to whatever binds that port next. Only a record
         this process wrote is touched; another swe that bound since
-        keeps its own."""
-        conf = load_local(self.home)
-        if not conf or conf.get("pid") != os.getpid() \
-                or conf.get("port") != self.port:
-            return
-        for name in ("url", "port", "pid"):
-            conf.pop(name, None)
+        keeps its own. The check and the write hold the same lock as the
+        write in ``start``, so a record another swe writes in between is
+        never overwritten with this one's old copy."""
+        path = local_file_for(self.home)
         try:
-            _save_local(self.home, conf)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with locked_beside(path):
+                conf = load_local(self.home)
+                if not conf or conf.get("pid") != os.getpid() \
+                        or conf.get("port") != self.port:
+                    return
+                for name in ("url", "port", "pid"):
+                    conf.pop(name, None)
+                _save_local(self.home, conf)
         except OSError:
             logger.warning("could not clear the local API's address")
 
