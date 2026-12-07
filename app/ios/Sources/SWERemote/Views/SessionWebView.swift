@@ -315,9 +315,11 @@ enum PhoneSessionWeb {
         // starts no WebKit work here.
         var stores = Set(UserDefaults.standard.stringArray(forKey: storesKey) ?? [])
         guard stores.remove(hubID) != nil else { return }
+        // Saved before the await: a hub whose page opens meanwhile adds
+        // itself to the list, and this write must not drop it.
+        UserDefaults.standard.set(Array(stores).sorted(), forKey: storesKey)
         await WKWebsiteDataStore(forIdentifier: dataStoreID(hubID: hubID))
             .removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        UserDefaults.standard.set(Array(stores).sorted(), forKey: storesKey)
     }
 }
 
