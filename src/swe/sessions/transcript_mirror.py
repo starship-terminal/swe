@@ -1,9 +1,14 @@
 """A local copy of Claude Code and Codex transcripts, kept past the
 harnesses' own retention (#1918).
 
-Both harnesses delete transcripts after about 30 days. This module copies
-each one into ``~/.swe/data/transcripts/`` while it still exists, so the
-session stays listed and readable afterwards.
+Both harnesses are meant to delete transcripts after about 30 days. This
+module copies each one into ``~/.swe/data/transcripts/`` while it still
+exists, so the session stays listed and readable afterwards. Claude Code
+does not always prune, so a pass also *hands over* a transcript nothing
+has written to for ``handover_days`` (30 by default, ``mirror.json``):
+once its copy is proven identical, the harness's file is removed and
+swe's copy is the only one (:func:`_handover`). ``swe session restore``
+puts one back.
 
 Layout keeps the source's structure::
 
@@ -22,6 +27,32 @@ Rules that keep user data safe, in the order they matter:
   :func:`purge` is the only code that deletes a copy: one session the
   user named, whose source is gone, only the files the manifest ties to
   it, never through a symlink (``swe session mirror --purge=<id>``).
+  Handover never touches anything under the mirror root.
+- **A harness transcript is deleted only by a handover, and only when
+  swe provably holds the same bytes.** Per file, every one of these must
+  hold, or the file stays and the reason is counted: the harness is in
+  :data:`MIRRORED`; the file is a regular file (not a symlink) inside a
+  :class:`Root`, with no symlink on its path; it is a session's own
+  transcript, named so ``swe session restore`` finds it (a Claude
+  ``<project>/<session uuid>.jsonl``, a Codex rollout with a thread
+  uuid); its mtime is older than
+  ``handover_days``; the manifest entry for its copy records exactly this
+  source path, harness and stat (``ino``, ``size``, ``mtime_ns``), and was
+  not restored within ``handover_days``; the copy is a plain file inside
+  the mirror; the SHA-256 of the source equals that of the copy's plain
+  bytes (a zstd frame is decoded); the source's stat did not move while
+  it was hashed, nor between the hash and the unlink; and no process has
+  it open. "Open" is asked of ``lsof`` (macOS ships it); when ``lsof`` is
+  missing or answers with an error, a Claude session is still checked
+  against Claude Code's live-session registry (``<home>/sessions/*.json``
+  with a live ``pid``) and a Codex rollout is kept, since Codex holds its
+  rollout open with no registry to ask. A Claude session goes together
+  with every ``*.jsonl`` in its ``<id>/subagents/`` folder, all or none;
+  the two folders are then removed only if empty (``rmdir``, never a tree
+  delete). The pass unlinks, never ``rmtree``s; an error on one file
+  skips that file. A pass whose manifest could not be read hands nothing
+  over. The entry records ``handed_over_at``, and the copy is an orphan
+  from then on: the same pass compresses it.
 - **A restore never overwrites.** :func:`restore` puts a copy back at
   the source path the manifest recorded, only when nothing is there, and
   its last step is a hard link that fails if a file appeared meanwhile.
@@ -49,8 +80,9 @@ subagent transcripts out (search never indexes them), so the pass adds
 them itself: one ``scandir`` of each Claude session's
 ``<uuid>/subagents/`` folder (:func:`_subagent_sources`). Codex has no
 such folder: a spawned thread is a rollout of its own, already listed.
-Nothing in this module reads a transcript's bytes except the copy itself,
-so no value derived from here goes into ``parse_cache``.
+Nothing in this module reads a transcript's bytes except the copy itself
+and the handover's hash, so no value derived from here goes into
+``parse_cache``.
 """
 
 from __future__ import annotations
@@ -65,7 +97,7 @@ import stat as stat_mod
 import sys
 import uuid
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -91,6 +123,13 @@ SHRUNK_SUFFIX = ".shrunk-"
 # The folder Claude Code keeps a session's subagent transcripts in:
 # ``<project>/<session id>/subagents/<agent>.jsonl``.
 SUBAGENTS = "subagents"
+# A transcript nothing has written to for this many days is handed over:
+# swe keeps the copy and removes the harness's file (:func:`_handover`).
+HANDOVER_DAYS = 30
+DAY_S = 86400
+# ``lsof`` is asked about this many files per run, well under ARG_MAX.
+LSOF_BATCH = 200
+LSOF_TIMEOUT_S = 60
 
 
 class MirrorBusy(Exception):
@@ -196,6 +235,48 @@ def set_enabled(home: Path | None, enabled: bool) -> None:
     _update_state(home, lambda data: data.update(enabled=bool(enabled)))
 
 
+def _days_value(value) -> int | None:
+    """A ``handover_days`` value as a whole number of days, or None when
+    it is not one (a bool, a fraction, a string, negative)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def handover_settings(home: Path | None = None) -> dict:
+    """``{"enabled": bool, "days": int}``: whether a pass hands stale
+    transcripts over, and after how many days without a write. On, at
+    :data:`HANDOVER_DAYS`, until ``mirror.json`` says otherwise:
+    ``"handover": false`` or ``"handover_days": 0`` turns it off. A
+    ``handover_days`` that is not a whole number of days also reads as
+    off: a setting swe cannot read never deletes anything."""
+    state = load_state(home)
+    raw = state.get("handover_days", HANDOVER_DAYS)
+    days = _days_value(raw)
+    enabled = state.get("handover") is not False and days is not None and days > 0
+    return {"enabled": enabled, "days": days if days is not None else 0}
+
+
+def set_handover(home: Path | None, *, enabled: bool | None = None,
+                 days: int | None = None) -> dict:
+    """Change the handover settings in ``mirror.json`` and return
+    :func:`handover_settings`. ``days`` 0 turns it off. Turning it on
+    while the stored days are 0 (or unreadable) restores the default."""
+    if days is not None and _days_value(days) is None:
+        raise ValueError("handover days must be a whole number of days, 0 or more")
+
+    def change(data: dict) -> None:
+        if days is not None:
+            data["handover_days"] = days
+        if enabled is not None:
+            data["handover"] = bool(enabled)
+            if enabled and not _days_value(data.get("handover_days", HANDOVER_DAYS)):
+                data["handover_days"] = HANDOVER_DAYS
+
+    _update_state(home, change)
+    return handover_settings(home)
+
+
 # -- manifest ------------------------------------------------------------
 
 
@@ -217,7 +298,8 @@ def _manifest_signature(path: Path) -> tuple | None:
 # Entry fields that must be numbers for a reader to use them. A value of
 # another type reads as 0 (the stat then never matches, so a live source
 # is copied again, which is what an unknown stat should mean).
-_NUMERIC_FIELDS = ("ino", "mtime_ns", "size", "mirror_size", "plain_size", "copied_at")
+_NUMERIC_FIELDS = ("ino", "mtime_ns", "size", "mirror_size", "plain_size", "copied_at",
+                   "handed_over_at", "restored_at")
 
 
 def _is_number(value) -> bool:
@@ -349,11 +431,26 @@ class MirrorResult:
     unchanged_bytes: int = 0
     orphaned_bytes: int = 0
     seconds: float = 0.0
+    # Handover (:func:`_handover`). ``handover_days`` is the threshold the
+    # pass applied, None when it did not run (off, or the pass stopped).
+    handover_days: int | None = None
+    handover_dry_run: bool = False
+    handed_over: int = 0  # harness files removed, their copy now the only one
+    handed_over_bytes: int = 0
+    would_hand_over: int = 0  # a dry run: what it would have removed
+    would_hand_over_bytes: int = 0
+    handover_skipped: int = 0  # stale files kept, by reason below
+    handover_skipped_reasons: dict = field(default_factory=dict)  # {reason: files}
+    # {harness: {"files", "bytes"}}: handed over, or in a dry run would be.
+    handover_by_harness: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in (
             "files", "copied", "cloned", "unchanged", "orphaned", "compressed", "failed", "conflicts", "unreadable",
-            "copied_bytes", "cloned_bytes", "unchanged_bytes", "orphaned_bytes", "seconds")}
+            "copied_bytes", "cloned_bytes", "unchanged_bytes", "orphaned_bytes", "seconds",
+            "handover_days", "handover_dry_run", "handed_over", "handed_over_bytes",
+            "would_hand_over", "would_hand_over_bytes", "handover_skipped",
+            "handover_skipped_reasons", "handover_by_harness")}
 
 
 def _unchanged(entry: dict | None, path: str, st: os.stat_result, dest: Path) -> bool:
@@ -688,16 +785,413 @@ def _with_subagents(sources: Iterable, table: list[Root]):
         yield from _subagent_sources(source, table)
 
 
-def sync(home: Path, sources: Iterable, should_stop=None, *, wait: bool = True) -> MirrorResult:
+# -- handover ------------------------------------------------------------
+#
+# The one place a pass deletes a file outside the mirror: a harness's own
+# transcript, once swe's copy is proven to hold the same bytes. See the
+# module docstring for the rules; every check below is one of them.
+
+# Why a stale transcript was kept. Each skipped file counts under one.
+SKIP_SYMLINK = "symlink"  # the file, or a folder on its path, is a link
+SKIP_NOT_FILE = "not a file"
+SKIP_FRESH = "written recently"  # a subagent file of a stale session
+SKIP_NO_COPY = "no copy"  # no manifest entry, or the copy is not a plain file in the mirror
+SKIP_NOT_TIED = "copy not tied"  # the entry names another source or harness, or cannot be read
+SKIP_STALE_RECORD = "copy out of date"  # the entry's stat is not the file's
+SKIP_RESTORED = "restored recently"
+SKIP_DIFFERS = "copy differs"  # the hashes do not match
+SKIP_CHANGED = "changed while checked"
+SKIP_OPEN = "open"  # a process has it open
+SKIP_LIVE = "live session"  # Claude Code's registry has a live process for it
+SKIP_UNKNOWN_OPEN = "open check unavailable"  # no lsof answer, and no registry to ask
+SKIP_ERROR = "error"
+# A name ``swe session restore`` could not find it by: a Claude file whose
+# stem is not a session uuid (an old top-level ``agent-*.jsonl``), a Codex
+# file with no thread uuid. It stays where it is.
+SKIP_NOT_SESSION = "not a session file"
+_SESSION_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                           r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+@dataclass
+class _Handing:
+    """One file of a handover group, checked as far as its stat."""
+
+    rel: str
+    path: str
+    harness: str
+    st: os.stat_result
+
+
+def _root_of(path: str, harness: str, table: list[Root]) -> Root | None:
+    for root in table:
+        if root.harness == harness and path.startswith(root.path + os.sep):
+            return root
+    return None
+
+
+def _stat_key(st: os.stat_result) -> tuple:
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _check_handing(path: str, harness: str, table: list[Root], entries: dict,
+                   unreadable: set, mirror_root: Path, cutoff: float, now: float,
+                   restore_window: float) -> tuple[_Handing | None, str]:
+    """``(file, "")`` when ``path`` passes every check that needs no
+    read of its bytes, else ``(None, reason)``."""
+    if harness not in MIRRORED:
+        return None, SKIP_NOT_TIED
+    if _root_of(path, harness, table) is None or not _resolves_to_itself(path):
+        return None, SKIP_SYMLINK
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None, SKIP_ERROR
+    if stat_mod.S_ISLNK(st.st_mode):
+        return None, SKIP_SYMLINK
+    if not stat_mod.S_ISREG(st.st_mode):
+        return None, SKIP_NOT_FILE
+    if st.st_mtime >= cutoff:
+        return None, SKIP_FRESH
+    located = _mirror_rel(path, harness, table)
+    if located is None:
+        return None, SKIP_NOT_TIED
+    rel = located[0]
+    if rel in unreadable:
+        return None, SKIP_NOT_TIED
+    entry = entries.get(rel)
+    if entry is None:
+        return None, SKIP_NO_COPY
+    if entry.get("source") != path or entry.get("harness") != harness:
+        return None, SKIP_NOT_TIED
+    restored = entry.get("restored_at") or 0
+    if restored and now - restored < restore_window:
+        return None, SKIP_RESTORED
+    if (entry.get("ino"), entry.get("size"), entry.get("mtime_ns")) != _stat_key(st):
+        return None, SKIP_STALE_RECORD
+    if not _inside(str(mirror_root / rel), str(mirror_root)):
+        return None, SKIP_NO_COPY
+    return _Handing(rel, path, harness, st), ""
+
+
+def _session_group(path: str, harness: str, check) -> tuple[list[_Handing], str, int]:
+    """The files a handover of the transcript at ``path`` removes together:
+    the file itself, and for a Claude session every ``*.jsonl`` in its
+    ``<id>/subagents/`` folder. ``(files, "", n)`` when every one passes
+    ``check``, else ``([], reason, n)`` with the first failure's reason;
+    ``n`` is how many files the group holds, so a skip counts them all."""
+    paths = [path]
+    if harness == "claude":
+        session_dir = path[:-len(".jsonl")]
+        folder = os.path.join(session_dir, SUBAGENTS)
+        for directory in (session_dir, folder):
+            if not os.path.lexists(directory):
+                break
+            if not _resolves_to_itself(directory) or not os.path.isdir(directory):
+                return [], SKIP_SYMLINK, 1
+        else:
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                return [], SKIP_ERROR, 1
+            # Hidden names are never copied; they stay, and keep the folder.
+            paths += [os.path.join(folder, name) for name in names
+                      if not name.startswith(".") and name.endswith(".jsonl")]
+    group: list[_Handing] = []
+    for each in paths:
+        found, reason = check(each)
+        if found is None:
+            return [], reason, len(paths)
+        group.append(found)
+    return group, "", len(paths)
+
+
+def _sha256(path: str, expect: os.stat_result) -> str | None:
+    """The SHA-256 of the file at ``path``, read without following a link,
+    or None when its stat differs from ``expect`` before or after the
+    read (it changed, or it is another file now)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if _stat_key(os.fstat(fd)) != _stat_key(expect):
+            return None
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+        if _stat_key(os.fstat(fd)) != _stat_key(expect):
+            return None
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _copy_sha256(path: str) -> str:
+    """The SHA-256 of a copy's plain bytes: a zstd frame is decoded first.
+    Raises ``OSError`` when it cannot be read or decoded."""
+    from swe.sessions import zstd_copy
+
+    plain = zstd_copy.plain(path)
+    if plain is not None:
+        return hashlib.sha256(plain).hexdigest()
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _open_files(paths: list[str]) -> set[str] | None:
+    """Which of ``paths`` some process has open, by ``lsof`` (every macOS
+    ships ``/usr/sbin/lsof``). A file counts as open when lsof names its
+    path or its inode. None when lsof is missing, times out, or reports
+    any error: then nothing is known to be closed.
+
+    lsof exits 1 whenever one named file is not open, so the exit status
+    cannot tell "none open" from "failed"; stderr can (``-w`` silences
+    its warnings, so what is left there is an error)."""
+    import shutil
+    import subprocess
+
+    tool = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof")
+                                     else None)
+    if tool is None:
+        return None
+    inodes: dict[int, list[str]] = {}
+    for path in paths:
+        with contextlib.suppress(OSError):
+            inodes.setdefault(os.lstat(path).st_ino, []).append(path)
+    found: set[str] = set()
+    for start in range(0, len(paths), LSOF_BATCH):
+        batch = paths[start:start + LSOF_BATCH]
+        try:
+            done = subprocess.run([tool, "-w", "-n", "-P", "-F", "in", "--", *batch],
+                                  capture_output=True, timeout=LSOF_TIMEOUT_S, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode not in (0, 1) or done.stderr.strip():
+            return None
+        wanted = set(batch)
+        for line in done.stdout.decode("utf-8", "surrogateescape").splitlines():
+            if line.startswith("n") and line[1:] in wanted:
+                found.add(line[1:])
+            elif line.startswith("i") and line[1:].isdigit():
+                found.update(p for p in inodes.get(int(line[1:]), ()) if p in wanted)
+    return found
+
+
+def _live_claude_sessions(homes: Iterable[str]) -> set[tuple[str, str]]:
+    """``(claude home, session id)`` for every session Claude Code's own
+    registry (``<home>/sessions/<pid>.json``) says a live process owns."""
+    import glob
+
+    live: set[tuple[str, str]] = set()
+    for home in homes:
+        for path in glob.glob(os.path.join(glob.escape(home), "sessions", "*.json")):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError, RecursionError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            sid, pid = data.get("sessionId"), data.get("pid")
+            if not isinstance(sid, str) or not sid or isinstance(pid, bool) \
+                    or not isinstance(pid, int):
+                continue
+            if _pid_alive(pid):
+                live.add((home, sid))
+    return live
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid < 1:
+        return False  # kill(0, 0) would signal this process's own group
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # alive, just not ours to signal
+    except (OSError, OverflowError):
+        return False
+
+
+def _remove_empty(folder: str) -> None:
+    """``rmdir`` a real folder that is now empty; anything else stays."""
+    if os.path.isdir(folder) and _resolves_to_itself(folder):
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+
+
+def _count_harness(result: MirrorResult, harness: str, files: int, size: int) -> None:
+    slot = result.handover_by_harness.setdefault(harness, {"files": 0, "bytes": 0})
+    slot["files"] += files
+    slot["bytes"] += size
+
+
+def _handover(mirror_root: Path, table: list[Root], walked: dict, entries: dict,
+              unreadable: set, days: int, result: MirrorResult, *,
+              dry_run: bool = False, should_stop=None) -> set[str]:
+    """Remove each harness transcript in ``walked`` that nothing has
+    written to for ``days`` days and whose copy holds the same bytes (the
+    rules in the module docstring), and mark its manifest entry
+    ``handed_over_at``. ``walked`` maps a mirror-relative path to the
+    ``(source path, harness, is_subagent)`` this pass enumerated; a Claude
+    subagent transcript goes only with its session. Returns the
+    mirror-relative paths whose source it removed. A dry run checks
+    everything, hashes included, and removes nothing."""
+    now = time.time()
+    window = days * DAY_S
+    cutoff = now - window
+    result.handover_days = days
+    result.handover_dry_run = dry_run
+
+    def check(harness: str):
+        return lambda path: _check_handing(path, harness, table, entries, unreadable,
+                                           mirror_root, cutoff, now, window)
+
+    def skip(files: int, reason: str) -> None:
+        result.handover_skipped += files
+        reasons = result.handover_skipped_reasons
+        reasons[reason] = reasons.get(reason, 0) + files
+
+    # 1. Stale session transcripts in the harness roots, and their groups.
+    groups: list[tuple[Root, list[_Handing]]] = []
+    for path, harness, subagent in walked.values():
+        if should_stop is not None and should_stop():
+            return set()
+        if subagent or harness not in MIRRORED or not path.endswith(".jsonl"):
+            continue
+        root = _root_of(path, harness, table)
+        if root is None:
+            continue  # reached through a link from outside: never handed over
+        if harness == "claude" and len(path[len(root.path) + 1:].split(os.sep)) != 2:
+            continue  # only <project>/<id>.jsonl is a Claude session
+        try:
+            if os.lstat(path).st_mtime >= cutoff:
+                continue  # not due yet: not counted
+        except OSError:
+            continue
+        name = os.path.basename(path)
+        restorable = (_SESSION_UUID.match(name[:-len(".jsonl")]) if harness == "claude"
+                      else _thread_of_name(name))
+        if not restorable:
+            skip(1, SKIP_NOT_SESSION)
+            continue
+        group, reason, size = _session_group(path, harness, check(harness))
+        if not group:
+            skip(size, reason)
+            continue
+        groups.append((root, group))
+    if not groups:
+        return set()
+
+    # 2. Open files and live sessions, asked once for the whole pass.
+    opened = _open_files([f.path for _root, group in groups for f in group])
+    claude_homes = sorted({root.home for root, _group in groups if root.harness == "claude"})
+    live = _live_claude_sessions(claude_homes) if claude_homes else set()
+
+    handed: set[str] = set()
+    for root, group in groups:
+        if should_stop is not None and should_stop():
+            break
+        main = group[0]
+        if root.harness == "claude" and (root.home, Path(main.path).stem) in live:
+            skip(len(group), SKIP_LIVE)
+            continue
+        if opened is None:
+            # No lsof answer. Claude Code appends and closes, and its live
+            # sessions are in the registry checked above; Codex keeps its
+            # rollout open and has no registry, so a rollout stays.
+            if root.harness != "claude":
+                skip(len(group), SKIP_UNKNOWN_OPEN)
+                continue
+        elif any(f.path in opened for f in group):
+            skip(len(group), SKIP_OPEN)
+            continue
+        # 3. The bytes: each source's hash must be its copy's.
+        reason = ""
+        for handing in group:
+            try:
+                digest = _sha256(handing.path, handing.st)
+            except OSError:
+                reason = SKIP_ERROR
+                break
+            if digest is None:
+                reason = SKIP_CHANGED
+                break
+            try:
+                if _copy_sha256(str(mirror_root / handing.rel)) != digest:
+                    reason = SKIP_DIFFERS
+                    break
+            except OSError:
+                reason = SKIP_NO_COPY
+                break
+        if reason:
+            skip(len(group), reason)
+            continue
+        size = sum(f.st.st_size for f in group)
+        if dry_run:
+            result.would_hand_over += len(group)
+            result.would_hand_over_bytes += size
+            _count_harness(result, root.harness, len(group), size)
+            continue
+        # 4. Remove: subagents first and the session last, so a failure
+        # part way leaves the session itself in place. Each file is
+        # stat'ed again just before it goes.
+        removed: list[_Handing] = []
+        for handing in group[1:] + group[:1]:
+            try:
+                again = os.lstat(handing.path)
+                if (not stat_mod.S_ISREG(again.st_mode)
+                        or _stat_key(again) != _stat_key(handing.st)
+                        or not _resolves_to_itself(handing.path)):
+                    reason = SKIP_CHANGED
+                    break
+                os.unlink(handing.path)
+            except OSError:
+                reason = SKIP_ERROR
+                break
+            removed.append(handing)
+        for handing in removed:
+            entries[handing.rel] = {**entries[handing.rel], "handed_over_at": round(now, 3)}
+            handed.add(handing.rel)
+            result.handed_over += 1
+            result.handed_over_bytes += handing.st.st_size
+            _count_harness(result, root.harness, 1, handing.st.st_size)
+        if reason:
+            skip(len(group) - len(removed), reason)
+            continue
+        if root.harness == "claude":
+            session_dir = main.path[:-len(".jsonl")]
+            _remove_empty(os.path.join(session_dir, SUBAGENTS))
+            _remove_empty(session_dir)
+    return handed
+
+
+def sync(home: Path, sources: Iterable, should_stop=None, *, wait: bool = True,
+         dry_run: bool = False) -> MirrorResult:
     """Copy every mirrored-harness file in ``sources`` that is new or
-    changed, and count the copies whose source is gone.
+    changed, hand over the ones nothing has written to for
+    ``handover_days`` (:func:`_handover`, when :func:`handover_settings`
+    has it on), and count the copies whose source is gone.
 
     ``sources`` is what :func:`search_writer.sources` returned (anything
     with ``path`` and ``harness``); the caller owns the enumeration. Each
     Claude session's subagent transcripts are copied too, beside its copy
     (:func:`_subagent_sources`), and counted in ``files``.
-    Nothing is deleted. Raises :class:`MirrorBusy` when ``wait`` is false
-    and another pass is running."""
+    No mirror copy is deleted; the only harness files removed are the
+    handed-over ones. ``dry_run`` copies as usual and runs every handover
+    check, at the stored days even while handover is off, but removes
+    nothing: ``would_hand_over`` says what would go. Raises
+    :class:`MirrorBusy` when ``wait`` is false and another pass is
+    running."""
     started = time.monotonic()
     result = MirrorResult()
     root = transcripts_dir_for(home)
@@ -718,11 +1212,16 @@ def sync(home: Path, sources: Iterable, should_stop=None, *, wait: bool = True) 
                 os.replace(manifest_path(home),
                            manifest_path(home).with_name(f"{MANIFEST_FILE}.corrupt-{int(time.time())}"))
         seen: set[str] = set()
+        # rel -> (source path, harness, is a subagent transcript): what
+        # the handover may consider, only files this pass found.
+        walked: dict[str, tuple[str, str, bool]] = {}
         dirty = False
         pending = 0
+        stopped = False
         try:
             for source in _with_subagents(sources, table):
                 if should_stop is not None and should_stop():
+                    stopped = True
                     break
                 located = _mirror_rel(source.path, source.harness, table,
                                       getattr(source, "home", None))
@@ -731,6 +1230,8 @@ def sync(home: Path, sources: Iterable, should_stop=None, *, wait: bool = True) 
                 rel, account_home = located
                 result.files += 1
                 seen.add(rel)
+                walked.setdefault(rel, (source.path, source.harness,
+                                        isinstance(source, _Subagent)))
                 dest = root / rel
                 try:
                     st = os.stat(source.path)
@@ -781,6 +1282,25 @@ def sync(home: Path, sources: Iterable, should_stop=None, *, wait: bool = True) 
                 if pending >= FLUSH_EVERY:
                     _write_manifest(home, entries, raw, before)
                     pending = 0
+            # Hand over what nothing has written to for handover_days,
+            # before the orphan step, so the same pass compresses those
+            # copies. Not after a stop, and not when the manifest could
+            # not be read: its record is what ties a copy to its source.
+            handover = handover_settings(home)
+            if not stopped and not corrupt and (handover["enabled"] or dry_run):
+                if dirty and not dry_run:
+                    # Every copy this pass made is on record before any
+                    # source goes, so a crash cannot leave a handed-over
+                    # session with no entry to restore it from.
+                    _write_manifest(home, entries, raw, before)
+                    pending = 0
+                handed = _handover(root, table, walked, entries, unreadable,
+                                   handover["days"] or HANDOVER_DAYS, result,
+                                   dry_run=dry_run, should_stop=should_stop)
+                if handed:
+                    dirty = True
+                    seen -= handed
+                    _write_manifest(home, entries, raw, before)
             # Copies whose source is no longer anywhere: kept, then
             # stored as a zstd frame so the only remaining copy is small.
             # A frame that will not decode is left plain.
@@ -840,14 +1360,15 @@ def _pass_lock(home: Path, wait: bool):
         yield
 
 
-def run_pass(home: Path | None = None, should_stop=None, *, wait: bool = True) -> MirrorResult:
+def run_pass(home: Path | None = None, should_stop=None, *, wait: bool = True,
+             dry_run: bool = False) -> MirrorResult:
     """One pass on its own: enumerate, then :func:`sync`. For the callers
     that have no index pass to ride (the hub with search indexing off,
     ``swe session mirror``)."""
     from swe.sessions import search_writer  # function-local: it imports this module
 
     home = Path(home) if home is not None else Path.home()
-    return sync(home, search_writer.sources(home), should_stop, wait=wait)
+    return sync(home, search_writer.sources(home), should_stop, wait=wait, dry_run=dry_run)
 
 
 # -- restore, purge and upkeep -------------------------------------------
@@ -1038,8 +1559,9 @@ def restore(home: Path | None, session) -> dict:
         # it was published, so it describes exactly the bytes the copy
         # holds: the next pass finds the copy current, and anything the
         # harness appends since reads as a change and is copied.
-        entries[rel] = {**entry, "ino": taken.st_ino, "mtime_ns": taken.st_mtime_ns,
-                        "size": taken.st_size}
+        # ``restored_at`` keeps a handover from taking it straight back
+        # (its mtime is the old one) until handover_days have passed.
+        entries[rel] = _restored_entry(entry, taken)
         subagents, skipped = _restore_subagents(root, rel, target, entries, session)
         with contextlib.suppress(OSError):
             _write_manifest(home, entries, raw, before)
@@ -1047,6 +1569,15 @@ def restore(home: Path | None, session) -> dict:
             "account_home": session.account_home or None, "copy": copy_path,
             "target": target, "bytes": written, "how": how,
             "subagents": subagents, "subagents_skipped": skipped}
+
+
+def _restored_entry(entry: dict, taken: os.stat_result) -> dict:
+    """A manifest entry after its copy went back to its source: the
+    restored file's stat, stamped ``restored_at``, no ``handed_over_at``."""
+    out = {**entry, "ino": taken.st_ino, "mtime_ns": taken.st_mtime_ns,
+           "size": taken.st_size, "restored_at": round(time.time(), 3)}
+    out.pop("handed_over_at", None)
+    return out
 
 
 def _restore_subagents(root: str, rel: str, target: str, entries: dict,
@@ -1098,8 +1629,7 @@ def _restore_subagents(root: str, rel: str, target: str, entries: dict,
         except OSError as exc:
             skipped.append({"target": source, "reason": str(exc.strerror or exc)})
             continue
-        entries[sub_rel] = {**entry, "ino": taken.st_ino, "mtime_ns": taken.st_mtime_ns,
-                            "size": taken.st_size}
+        entries[sub_rel] = _restored_entry(entry, taken)
         restored.append(source)
     return restored, skipped
 
@@ -1547,6 +2077,8 @@ def status(home: Path | None = None) -> dict:
     entries = load_manifest(home)
     state = load_state(home)
     gone = [e for e in entries.values() if isinstance(e.get("source"), str) and _is_gone(e)]
+    # Handed over and not put back since: swe holds the only copy.
+    handed = [e for e in gone if e.get("handed_over_at")]
     return {
         "enabled": is_enabled(home),
         "root": str(transcripts_dir_for(home)),
@@ -1554,6 +2086,9 @@ def status(home: Path | None = None) -> dict:
         "bytes": sum(size(e) for e in entries.values()),
         "orphaned": len(gone),
         "orphaned_bytes": sum(size(e) for e in gone),
+        "handover": handover_settings(home),
+        "handed_over": len(handed),
+        "handed_over_bytes": sum(size(e) for e in handed),
         "last_pass": state.get("last_pass"),
     }
 

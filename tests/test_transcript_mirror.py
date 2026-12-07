@@ -72,6 +72,10 @@ class MirrorCase(unittest.TestCase):
             mirror, "_clone", side_effect=OSError(95, "no clone"))
         self.clone_patch.start()
         self.addCleanup(self.clone_patch.stop)
+        # These fixtures are dated months back, and handover removes a
+        # source nothing has written to for 30 days: the suites about
+        # copying keep it off. test_transcript_mirror_handover turns it on.
+        mirror.set_handover(self.home, enabled=False)
 
     def claude(self, session_id=CLAUDE_ID, **kw) -> Path:
         return write_jsonl(

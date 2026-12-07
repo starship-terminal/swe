@@ -234,8 +234,18 @@ HELP = {
   {c('cyan', 'swe session index --status')}   What the index holds, without a pass
   {c('cyan', 'swe session mirror')}           Copy Claude Code and Codex transcripts into ~/.swe so they outlive
                                             the harnesses' 30-day pruning (a pass never deletes a copy; an orphan is stored as zstd)
+                                            and hand over the ones nothing has written to for 30 days: once
+                                            swe's copy is proven byte for byte the same, the harness's file
+                                            is removed (never one open or in a live session). A handed-over
+                                            session lists as mirrored and its harness cannot resume it;
+                                            swe session restore <id> puts it back first
   {c('cyan', 'swe session mirror --on|--off')} Whether the hub and swe session index keep mirroring (default on)
   {c('cyan', 'swe session mirror --status')}  What the mirror holds, without a pass
+  {c('cyan', 'swe session mirror --dry-run')} Run a pass but hand nothing over: how many files and bytes it would
+                                            remove, per harness, and what it would keep and why
+  {c('cyan', 'swe session mirror --handover=on|off')} Whether a pass hands stale transcripts over (default on); no pass
+  {c('cyan', 'swe session mirror --handover-days=<N>')} Days without a write before a transcript is handed over
+                                            (default 30; 0 turns handover off); no pass
   {c('cyan', 'swe session mirror --purge=<id>')} Delete one mirrored session's copies, backups and manifest
                                             entries, by session id or Codex thread id (never a #); lists the
                                             files and asks first (--yes skips the prompt). An id in two
@@ -243,8 +253,10 @@ HELP = {
                                             ~/.swe/accounts/<vendor>/<id>/home, or its account_home path)
   {c('cyan', 'swe session mirror --sweep-tmp')} Remove temp files a crashed copy or restore left over a day ago
   {c('cyan', 'swe session restore <N|id>')}   Put a mirrored transcript back where its harness kept it, so the
-                                            session resumes again; never overwrites an existing file
-                                            (an id in two homes takes --account=<id|default>)
+                                            session resumes again, a handed-over one included (handover then
+                                            waits another --handover-days before taking it again); never
+                                            overwrites an existing file (an id in two homes takes
+                                            --account=<id|default>)
 
 {c('bold', 'Flags')}
   {c('cyan', '--agent=<name>')}               Filter by agent (claude, codex, opencode, droid, ...)
@@ -275,6 +287,8 @@ HELP = {
   swe session 30 -q refactor
   swe session index --on
   swe session mirror --json
+  swe session mirror --dry-run
+  swe session mirror --handover-days=60
   swe session restore 3
   swe session mirror --purge=11111111-2222-3333-4444-555555555555"""
     ),

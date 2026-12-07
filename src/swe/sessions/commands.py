@@ -661,6 +661,10 @@ def cmd_session_index(args) -> int:
         if made:
             print(f"Mirrored {made:,} transcripts "
                   "(swe session mirror --status).")
+        handed = (result.mirror or {}).get("handed_over", 0)
+        if handed:
+            print(f"Handed over {handed:,} stale transcript{'' if handed == 1 else 's'}: "
+                  "swe's copy is the only one now (swe session restore <id> puts one back).")
         if result.mirror and result.mirror.get("error"):
             print(c("yellow", f"The transcript mirror failed: {result.mirror['error']}"))
     if body.get("error"):
@@ -683,7 +687,7 @@ def _bytes(n: int) -> str:
     return f"{n} B"  # pragma: no cover
 
 
-_MIRROR_FLAGS = {"--on", "--off", "--status", "--json", "--yes", "--sweep-tmp"}
+_MIRROR_FLAGS = {"--on", "--off", "--status", "--json", "--yes", "--sweep-tmp", "--dry-run"}
 
 
 def _account_name(session) -> str:
@@ -908,48 +912,129 @@ def _mirror_sweep(home: Path, json_view: bool) -> int:
     return 0
 
 
+def _plural(n: int, noun: str) -> str:
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+
+def _handover_reasons(reasons: dict) -> str:
+    """``{reason: files}`` as "3 open, 1 copy differs", largest first."""
+    ordered = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
+    return ", ".join(f"{count:,} {sanitize(str(reason))}" for reason, count in ordered)
+
+
+def _handover_by_harness(by_harness: dict) -> str:
+    return ", ".join(f"{sanitize(str(h))} {slot.get('files', 0):,} ({_bytes(slot.get('bytes', 0))})"
+                     for h, slot in sorted(by_harness.items()))
+
+
+def _print_handover(result, settings: dict) -> None:
+    """The handover lines of a ``swe session mirror`` pass."""
+    days = result.handover_days
+    if days is None:
+        return
+    if result.handover_dry_run:
+        print(f"Dry run: would hand over {_plural(result.would_hand_over, 'transcript')} "
+              f"({_bytes(result.would_hand_over_bytes)}) nothing has written to for "
+              f"{days:,} days"
+              + (f": {_handover_by_harness(result.handover_by_harness)}"
+                 if result.handover_by_harness else "")
+              + ". Nothing was deleted.")
+        if not settings.get("enabled"):
+            print(c("dim", f"Handover is off; that is what {days:,} days would take "
+                           "(swe session mirror --handover=on)."))
+    elif result.handed_over:
+        print(f"Handed over {_plural(result.handed_over, 'transcript')} "
+              f"({_bytes(result.handed_over_bytes)}) nothing had written to for "
+              f"{days:,} days: swe's copy is the only one now, and "
+              "swe session restore <id> puts one back.")
+    if result.handover_skipped:
+        print(c("dim", f"Kept {_plural(result.handover_skipped, 'stale transcript')}: "
+                       f"{_handover_reasons(result.handover_skipped_reasons)}."))
+
+
+def _handover_line(body: dict) -> str:
+    settings = body.get("handover") or {}
+    if settings.get("enabled"):
+        state = f"on, after {settings.get('days', 0):,} days without a write"
+    else:
+        state = "off"
+    handed = body.get("handed_over") or 0
+    held = (f"; {_plural(handed, 'transcript')} handed over "
+            f"({_bytes(body.get('handed_over_bytes') or 0)})") if handed else ""
+    return (f"Handover is {state}{held} "
+            "(swe session mirror --handover=on|off, --handover-days=<N>, --dry-run)")
+
+
 def cmd_session_mirror(args) -> int:
     """``swe session mirror``: copy new and changed Claude Code and Codex
     transcripts into ``~/.swe/data/transcripts/`` so they outlive the
     harnesses' 30-day pruning, or with ``--on``/``--off`` choose whether
-    the hub and ``swe session index`` keep doing it. A pass deletes
-    nothing; ``--purge=<id>`` is the one deliberate delete."""
+    the hub and ``swe session index`` keep doing it. A pass deletes no
+    copy. It hands over transcripts nothing has written to for
+    ``--handover-days`` (30 by default): swe keeps the verified copy and
+    removes the harness's file. ``--dry-run`` shows what that would
+    remove; ``--handover=on|off`` and ``--handover-days=<N>`` change the
+    setting without a pass. ``--purge=<id>`` is the one deliberate delete
+    of a copy."""
     from swe.sessions import transcript_mirror
 
     args, json_view = take_json_flag(args)
     out = error_stream(json_view)
     try:
-        args = expand_value_flags(args, {"--purge", "--account"})
+        args = expand_value_flags(args, {"--purge", "--account", "--handover",
+                                         "--handover-days"})
     except ValueError as exc:
         print(c("red", str(exc)), file=out)
         return 1
-    purge = None
-    if "--purge" in args:
-        at = args.index("--purge")
-        purge = args[at + 1]
-        args = args[:at] + args[at + 2:]
-        if "--purge" in args:
-            print(c("red", "--purge names one session"), file=out)
-            return 1
-    account = None
-    if "--account" in args:
-        at = args.index("--account")
-        account = args[at + 1]
-        args = args[:at] + args[at + 2:]
+    values: dict[str, str] = {}
+    for name in ("--purge", "--account", "--handover", "--handover-days"):
+        if name in args:
+            at = args.index(name)
+            values[name] = args[at + 1]
+            args = args[:at] + args[at + 2:]
+            if name in args:
+                print(c("red", "--purge names one session" if name == "--purge"
+                        else f"{name}= is given twice"), file=out)
+                return 1
+    purge, account = values.get("--purge"), values.get("--account")
     unknown = [a for a in args if a not in _MIRROR_FLAGS]
     if unknown:
         print(c("red", f"Unknown option for swe session mirror: {unknown[0]}"), file=out)
         return 1
+    handover_on = None
+    if "--handover" in values:
+        if values["--handover"] not in ("on", "off"):
+            print(c("red", "--handover takes on or off"), file=out)
+            return 1
+        handover_on = values["--handover"] == "on"
+    handover_days = None
+    if "--handover-days" in values:
+        raw_days = values["--handover-days"]
+        if not raw_days.isdigit():
+            print(c("red", "--handover-days takes a whole number of days (0 turns handover off)"),
+                  file=out)
+            return 1
+        handover_days = int(raw_days)
+    if handover_on is True and handover_days == 0:
+        print(c("red", "--handover=on with --handover-days=0 contradicts itself"), file=out)
+        return 1
     if "--on" in args and "--off" in args:
         print(c("red", "pick one of --on and --off"), file=out)
         return 1
+    setting = handover_on is not None or handover_days is not None
     actions = [a for a in ("--on", "--off", "--status", "--sweep-tmp") if a in args]
+    if setting:
+        actions.append("--handover" if handover_on is not None else "--handover-days")
     if purge is not None and actions:
         print(c("red", f"--purge cannot be combined with {actions[0]}"), file=out)
         return 1
     if "--sweep-tmp" in args and len(actions) > 1:
         print(c("red", "--sweep-tmp cannot be combined with "
                        f"{[a for a in actions if a != '--sweep-tmp'][0]}"), file=out)
+        return 1
+    if "--dry-run" in args and (purge is not None or actions):
+        print(c("red", f"--dry-run cannot be combined with {actions[0] if actions else '--purge'}"),
+              file=out)
         return 1
     if "--yes" in args and purge is None:
         print(c("red", "--yes only goes with --purge"), file=out)
@@ -964,10 +1049,16 @@ def cmd_session_mirror(args) -> int:
         return _mirror_sweep(home, json_view)
     if "--on" in args or "--off" in args:
         transcript_mirror.set_enabled(home, "--on" in args)
+    if setting:
+        # A settings change runs no pass: the next one (the hub's, or this
+        # command's) applies it. --dry-run shows what it would take.
+        transcript_mirror.set_handover(home, enabled=handover_on, days=handover_days)
+    dry_run = "--dry-run" in args
     result = None
-    if "--status" not in args and "--off" not in args and transcript_mirror.is_enabled(home):
+    if ("--status" not in args and "--off" not in args and not setting
+            and transcript_mirror.is_enabled(home)):
         try:
-            result = transcript_mirror.run_pass(home, wait=False)
+            result = transcript_mirror.run_pass(home, wait=False, dry_run=dry_run)
         except transcript_mirror.MirrorBusy as exc:
             print(c("red", f"Transcript mirror: {exc}"), file=out)
             return 1
@@ -992,11 +1083,15 @@ def cmd_session_mirror(args) -> int:
         if result.conflicts:
             print(c("yellow", f"{result.conflicts:,} transcripts share a mirror path with "
                               "another file and were left alone."))
+        _print_handover(result, body.get("handover") or {})
+    elif dry_run:
+        print("Mirroring is off, so no pass ran and nothing would be handed over.")
     count = body["entries"]
     print(f"{count:,} transcript{'' if count == 1 else 's'} mirrored "
           f"({_bytes(body['bytes'])}) in {tilde(body['root'])}")
     state = "on" if body["enabled"] else "off"
     print(c("dim", f"Mirroring is {state} (swe session mirror --on|--off)"))
+    print(c("dim", _handover_line(body)))
     return 0
 
 
