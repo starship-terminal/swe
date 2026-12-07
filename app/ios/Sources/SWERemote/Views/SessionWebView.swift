@@ -25,7 +25,10 @@ struct SessionRoute: View {
         // A mirrored copy (a session swe restored from its transcript
         // mirror) stays in the classic chat, as on the Mac and the web.
         if newView, let hub = app.hub, app.session(key)?.isMirrored != true {
+            // A new screen (and model) per hub: nothing of one hub's page
+            // carries over to another's.
             SessionWebScreen(key: key, hubID: hub.id, app: app)
+                .id(hub.id)
         } else {
             ChatView(key: key)
                 .task { SessionWebProbe.shared?.showClassic(key: key) }
@@ -41,18 +44,36 @@ struct SessionWebScreen: View {
     @Environment(\.dismiss) private var dismiss
     let key: String
     let hubID: String
-    @State private var model: SessionWebModel
+    private let app: AppModel
+    /// Holds the model, made on first use: the parent's body runs again on
+    /// every list refresh, and a model per run would be made and dropped.
+    @State private var box = ModelBox()
     /// The person picked the classic chat for this open.
     @State private var classic = false
+    /// The page showed the session, so the phone counts it as read
+    /// (`AppModel.chatOpened`), as the classic chat does.
+    @State private var readOpen = false
 
     init(key: String, hubID: String, app: AppModel) {
         self.key = key
         self.hubID = hubID
+        self.app = app
+    }
+
+    @MainActor final class ModelBox {
+        var model: SessionWebModel?
+    }
+
+    private var model: SessionWebModel {
+        if let model = box.model { return model }
         // The hub is looked up on every request: a re-pair (a new
         // credential) or an unpair reaches the page at once.
-        _model = State(initialValue: PhoneSessionWeb.makeModel(hubID: hubID) { [weak app] in
+        let hubID = hubID
+        let made = PhoneSessionWeb.makeModel(hubID: hubID) { [weak app] in
             app?.hubs.hubs.first { $0.id == hubID }
-        })
+        }
+        box.model = made
+        return made
     }
 
     var body: some View {
@@ -62,6 +83,20 @@ struct SessionWebScreen: View {
         } else {
             page
         }
+    }
+
+    /// Read tracking, the classic chat's way: open once the page shows
+    /// the session, a message while it is up, closed when it goes.
+    private func readStarted() {
+        guard !readOpen else { return }
+        readOpen = true
+        app.chatOpened(key, newest: nil)
+    }
+
+    private func readEnded() {
+        guard readOpen else { return }
+        readOpen = false
+        app.chatClosed(key, newest: nil)
     }
 
     private var page: some View {
@@ -81,7 +116,7 @@ struct SessionWebScreen: View {
                 }
                 if model.phase.coversPage {
                     SessionWebCover(phase: model.phase, retry: { model.retry() },
-                                    classic: { classic = true })
+                                    classic: { showClassic() })
                         .transition(.opacity)
                 }
             }
@@ -99,7 +134,7 @@ struct SessionWebScreen: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button { classic = true } label: {
+                    Button { showClassic() } label: {
                         Label("Classic chat", systemImage: "bubble.left.and.bubble.right")
                     }
                     Button { UIPasteboard.general.string = key } label: {
@@ -129,12 +164,29 @@ struct SessionWebScreen: View {
                 }
             }
             model.setAppearance(colorScheme == .dark ? .dark : .light)
-            model.open(key: key)
+            // Back from something shown over the screen (the camera for an
+            // attachment): keep the page that is up rather than reload it.
+            model.resume(key: key)
+            if model.phase == .ready { readStarted() }
             await SessionWebProbe.shared?.follow(model, key: key)
         }
         .onChange(of: colorScheme) { _, scheme in model.setAppearance(scheme == .dark ? .dark : .light) }
+        .onChange(of: model.phase) { _, phase in if phase == .ready { readStarted() } }
+        // Activity while the page is up: the hub hears the read again.
+        .onChange(of: app.session(key)?.lastActiveAt) { _, _ in if readOpen { app.chatGotMessage(key) } }
         // `stop` also drops the bridge and link callbacks.
-        .onDisappear { model.stop() }
+        .onDisappear {
+            model.stop()
+            readEnded()
+        }
+    }
+
+    /// The classic chat for this open: the page and its web view go, so
+    /// nothing of it runs beside the chat.
+    private func showClassic() {
+        readEnded()
+        model.release()
+        classic = true
     }
 }
 
@@ -158,9 +210,16 @@ enum SessionWebFlag {
     /// `-sessionWebKeepFormBar YES`: keep WebKit's form bar, to check the
     /// fallback layout the shell uses when the runtime workaround is gone.
     static var keepsFormBar: Bool { flag("sessionWebKeepFormBar") }
-    /// `-sessionWebReset YES`: clear the saved page and the page's web data
-    /// for the hub before the first load (a first launch, nothing cached).
-    static var reset: Bool { flag("sessionWebReset") }
+    /// `-sessionWebReset YES` (debug builds): clear the saved page and the
+    /// page's web data for the hub before the first load (a first launch,
+    /// nothing cached).
+    static var reset: Bool {
+        #if DEBUG
+        flag("sessionWebReset")
+        #else
+        false
+        #endif
+    }
 }
 
 /// The iPhone's side of the shell: which hub, where the saved copies go,
@@ -207,7 +266,16 @@ enum PhoneSessionWeb {
         return .hub(origin: origin, credential: hub.credential.credential)
     }
 
+    /// The hubs whose page made a web data store on this phone, so
+    /// `forget` clears only those. Kept here rather than asked of WebKit:
+    /// `WKWebsiteDataStore.allDataStoreIdentifiers` as the first WebKit call
+    /// in a process crashed inside WebKit (iOS 27.0 simulator), as
+    /// `remove(forIdentifier:)` did in G2.
+    static let storesKey = "sessionWebStores"
+
     static func makeModel(hubID: String, lookup: @escaping @MainActor () -> PairedHub?) -> SessionWebModel {
+        var stores = Set(UserDefaults.standard.stringArray(forKey: storesKey) ?? [])
+        if stores.insert(hubID).inserted { UserDefaults.standard.set(Array(stores).sorted(), forKey: storesKey) }
         let cache = DiskShellCache(directory: cacheDirectory(hubID: hubID))
         let override = originOverride
         return SessionWebModel(endpointID: endpointID, dataStoreID: dataStoreID(hubID: hubID), cache: cache) {
@@ -241,9 +309,15 @@ enum PhoneSessionWeb {
     /// never `WKWebsiteDataStore.remove(forIdentifier:)`, which crashed
     /// inside WebKit as the first WebKit call in a process (G2).
     static func forget(hubID: String) async {
-        try? FileManager.default.removeItem(at: cacheDirectory(hubID: hubID))
-        let store = WKWebsiteDataStore(forIdentifier: dataStoreID(hubID: hubID))
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        // On the cache's own writer, after any answer still being saved.
+        await DiskShellCache.erase(directory: cacheDirectory(hubID: hubID))
+        // Only a store the page made: a hub never opened in the new view
+        // starts no WebKit work here.
+        var stores = Set(UserDefaults.standard.stringArray(forKey: storesKey) ?? [])
+        guard stores.remove(hubID) != nil else { return }
+        await WKWebsiteDataStore(forIdentifier: dataStoreID(hubID: hubID))
+            .removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        UserDefaults.standard.set(Array(stores).sorted(), forKey: storesKey)
     }
 }
 
@@ -411,8 +485,13 @@ private struct SessionWebHost: UIViewRepresentable {
 /// loaded stalled the page in G2.
 @MainActor
 final class SessionWebProbe {
-    static let shared: SessionWebProbe? = SessionWebFlag.argument("sessionWebStateFile")
-        .map { SessionWebProbe(file: URL(fileURLWithPath: $0)) }
+    static let shared: SessionWebProbe? = {
+        #if DEBUG
+        SessionWebFlag.argument("sessionWebStateFile").map { SessionWebProbe(file: URL(fileURLWithPath: $0)) }
+        #else
+        nil
+        #endif
+    }()
 
     let file: URL
     private var outerResets = 0

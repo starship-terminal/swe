@@ -9,7 +9,8 @@ import XCTest
 ///
 /// The first two tests need nothing running: their hub is a closed port.
 /// The others need a live hub with a session, which
-/// `app/ios/script/session-web-check.sh` starts on a throwaway HOME and
+/// `python3 app/ios/script/session_web_check.py --device <simulator udid>`
+/// starts on a throwaway HOME and
 /// passes in as `SWE_UITEST_HUB`, `SWE_UITEST_CREDENTIAL` and
 /// `SWE_UITEST_SESSION` (prefixed `TEST_RUNNER_` for xcodebuild); without
 /// them they skip. Screenshots go to `SWE_SHOT_DIR` when it is set, named
@@ -89,6 +90,7 @@ final class SessionWebUITests: XCTestCase {
         try waitForPhase("ready", timeout: 60)
         let state = try focusComposer(app)
         XCTAssertEqual(state["formBar"] as? String, "removed")
+        XCTAssertFalse(formBarShows(app), "WebKit's form bar is on screen")
         if state["hardwareKeyboard"] as? Bool == true {
             // Only the bar would show, and it is gone: nothing covers the
             // composer, which keeps its place over the bottom safe area.
@@ -113,6 +115,8 @@ final class SessionWebUITests: XCTestCase {
         try waitForPhase("ready", timeout: 60)
         let state = try focusComposer(app)
         XCTAssertEqual(state["formBar"] as? String, "kept")
+        // The same check sees the bar when it is there.
+        XCTAssertTrue(formBarShows(app), "the kept form bar is not on screen")
         let inset = try XCTUnwrap(state["keyboardInset"] as? Double)
         let safe = state["safeBottom"] as? Double ?? 0
         if state["hardwareKeyboard"] as? Bool == true {
@@ -147,7 +151,7 @@ final class SessionWebUITests: XCTestCase {
 
     func liveHub() throws -> LiveHub {
         guard let live else {
-            throw XCTSkip("no live hub: app/ios/script/session-web-check.sh starts one and passes it in")
+            throw XCTSkip("no live hub: `python3 app/ios/script/session_web_check.py --device <simulator udid>` starts one and passes it in")
         }
         return live
     }
@@ -173,10 +177,11 @@ final class SessionWebUITests: XCTestCase {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    /// Reads the state file until `condition` holds, and gives back the last
-    /// state read either way: the caller's assertions say what was wrong.
+    /// Reads the state file until `condition` holds; fails the test with
+    /// the last state read when the deadline passes first.
     @discardableResult
-    func waitForState(timeout: TimeInterval, until condition: ([String: Any]) -> Bool) throws -> [String: Any] {
+    func waitForState(timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line,
+                      until condition: ([String: Any]) -> Bool) throws -> [String: Any] {
         let deadline = Date().addingTimeInterval(timeout)
         var last: [String: Any]?
         repeat {
@@ -187,17 +192,23 @@ final class SessionWebUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline
         guard let last else {
-            XCTFail("the app wrote no state to \(stateFile.path) in \(Int(timeout)) s")
+            XCTFail("the app wrote no state to \(stateFile.path) in \(Int(timeout)) s", file: file, line: line)
             return [:]
         }
+        XCTFail("the condition never held in \(Int(timeout)) s; last state: \(last)", file: file, line: line)
         return last
     }
 
     @discardableResult
-    func waitForPhase(_ phase: String, timeout: TimeInterval) throws -> [String: Any] {
-        let state = try waitForState(timeout: timeout) { $0["phase"] as? String == phase }
-        XCTAssertEqual(state["phase"] as? String, phase, "state: \(state)")
-        return state
+    func waitForPhase(_ phase: String, timeout: TimeInterval, file: StaticString = #filePath,
+                      line: UInt = #line) throws -> [String: Any] {
+        try waitForState(timeout: timeout, file: file, line: line) { $0["phase"] as? String == phase }
+    }
+
+    /// WebKit's form bar on screen: its Done button. Read once the layout
+    /// settled, so it checks the bar itself, not the shell's own report.
+    func formBarShows(_ app: XCUIApplication) -> Bool {
+        app.buttons["Done"].exists
     }
 
     /// Taps the composer once the page is ready, and waits for the shell to

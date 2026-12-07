@@ -22,7 +22,11 @@ Kai answered G18's four questions on 2026-12-07 (recorded in [milestones.yaml](.
 | off | the classic chat, as before | nothing new |
 | on | the new view, full height, the tab bar hidden | a slim bar: back, "New session view", and a menu with Classic chat and Copy session id |
 
-The switch is a toggle in the hub menu (the chip at the top right of Sessions), in an Experimental section above Unpair. The iPhone app has no settings page; the hub menu already holds the per-hub actions. A mirrored copy (`mirrored`, a session swe restored from its transcript mirror) always opens in the classic chat, as on the Mac and the web. "Classic chat" shows the classic chat for that open; going back and opening the session again shows the new view.
+The switch is a toggle in the hub menu (the chip at the top right of Sessions), in an Experimental section above Unpair. The iPhone app has no settings page; the hub menu already holds the per-hub actions. A mirrored copy (`mirrored`, a session swe restored from its transcript mirror) always opens in the classic chat, as on the Mac and the web. "Classic chat" shows the classic chat for that open and releases the page (`SessionWebModel.release`: its controller, web view, WebContent process and streams go); going back and opening the session again shows the new view.
+
+The screen keeps the phone's read tracking as the classic chat does: once the page is `ready` it calls `AppModel.chatOpened`, each change of the session's activity while it is up calls `chatGotMessage`, and leaving (or switching to the classic chat) calls `chatClosed`, so the row's unread dot goes and the hub hears the read. A page that never showed the session marks nothing read.
+
+Coming back to the screen after something covered it (WebKit's camera for an attachment) resumes the page that is up (`SessionWebModel.resume`) rather than reloading it. The model is made on first use, not on every redraw of the list behind it, and the screen is keyed by the hub, so another hub gets a new one.
 
 The page's own header names the session and its connection under the native bar, so the bar carries no title. The page lays itself out from `--safe-bottom` (the home indicator) and `--keyboard-inset` (the keys), so the web view runs to the bottom edge and SwiftUI never resizes it for the keyboard.
 
@@ -33,7 +37,7 @@ The same path as the Mac's (see [G17](G17-mac-embed.md#how-the-page-loads)), wit
 1. `PhoneSessionWeb.target` reads the hub from `AppModel` on every request, so a re-pair (a new credential) or an unpair reaches the page at once. The origin is the paired address's scheme, host and port; a path on it is dropped, as `HubClient` drops it. The credential is the device credential the app already sends.
 2. The page is `swe-hub://hub/session/?key=<key>`. The handler rewrites every request to the hub's origin and adds `Authorization: Bearer <credential>`, `X-Swe-Pair: 1` and the hub's own `Origin`. Nothing the page can read carries the credential (G2's rules).
 3. The page's web data (the outbox and drafts in IndexedDB) is in a persistent `WKWebsiteDataStore` per hub: `HubEndpoint.dataStoreID(named: "ios-hub:<hub id>")`, where the hub id is its paired address. The shell's offline copies are in `Caches/session-web/<that id>/` (`DiskShellCache`: 8 MiB per answer, 64 MiB on disk).
-4. Unpairing a hub (or the hub refusing this phone, which unpairs it) clears both: the cache folder is deleted and the store's data is cleared with `removeData(ofTypes:modifiedSince:)`. Never `WKWebsiteDataStore.remove(forIdentifier:)`, which crashed inside WebKit as the first WebKit call in a process (G2's finding).
+4. Unpairing a hub from the hub menu clears both: the cache folder is deleted on the caches' shared writer queue (`DiskShellCache.erase`), after any answer still being saved, so a write in flight cannot bring it back; and the store's data is cleared with `removeData(ofTypes:modifiedSince:)`, only if the page ever made that store. Never `WKWebsiteDataStore.remove(forIdentifier:)`, which crashed inside WebKit as the first WebKit call in a process (G2's finding). A hub that refuses this phone (which also unpairs it) keeps both, so a re-pair gets the page's unsent messages back.
 5. `SessionWebModel` retries every 5 s (`PhoneSessionWeb.retryInterval`; the Mac's is 3 s). Over the tailnet a gone hub is a timeout, up to the handler's 6 s per try, not an instant refusal.
 
 ## The states
@@ -61,7 +65,7 @@ The phases are G17's (`SessionWebPhase`), with the iPhone's words (`PhoneSession
 
 ### WebKit's form bar
 
-`FormBarRemover.apply` takes the up, down and Done row away when the controller is made. WebKit has no switch for it, so the shell finds the content view (the first subview of the scroll view whose class name starts with `WKContent`), makes a subclass of its class named `SWEShellNoFormBar_<class>` whose `inputAccessoryView` returns nil, and sets the view's class to it. The subclass is made once per process and shared by every web view; applying it twice changes nothing.
+`FormBarRemover.apply` takes the up, down and Done row away when the controller is made. WebKit has no switch for it, so the shell finds the content view (the first subview of the scroll view whose class name starts with `WKContent`), checks that its class overrides `inputAccessoryView` (every view answers the selector, since `UIResponder` declares it; the bar comes from WebKit's own override), makes a subclass of its class named `SWEShellNoFormBar_<class>` whose `inputAccessoryView` returns nil, and sets the view's class to it. The subclass is made once per process and shared by every web view; applying it twice changes nothing.
 
 Every step is guarded, and `FormBarPlan.decide` is the pure choice, tested for each way out:
 
@@ -70,7 +74,7 @@ Every step is guarded, and `FormBarPlan.decide` is the pure choice, tested for e
 | a `WKContent…` view that answers `inputAccessoryView`, and the subclass was made | `removed` |
 | the host asked to keep it (`-sessionWebKeepFormBar YES`, to check the fallback) | `kept(.asked)` |
 | no content view, or one WebKit renamed | `kept(.noContentView)` |
-| the view does not answer `inputAccessoryView` | `kept(.noAccessoryView)` |
+| the view's class does not override `inputAccessoryView` (WebKit draws the bar some other way) | `kept(.noAccessoryView)` |
 | the runtime would not make or register the subclass | `kept(.noSubclass)` |
 | the Mac | `kept(.notTouch)` (no bar there) |
 
@@ -83,7 +87,7 @@ With a hardware keyboard iOS sends no keyboard frame (G2's finding on the simula
 - the bar removed: 0, so the composer keeps its place over the bottom safe area (`--safe-bottom`) and nothing covers it;
 - the bar kept: the bar's own height (measured from the content view's accessory view, 44 pt if WebKit has not made it yet) plus the bottom safe area it docks over.
 
-Focus leaving gives the space back. Keys that go away while the field keeps focus (a keyboard was connected mid-edit) follow the keys down to the reserved inset at once.
+Focus leaving gives the space back. Keys that go away while the field keeps focus (a keyboard was connected mid-edit) follow the keys down to the reserved inset at once. A new load or a WebContent process that died ends the editing state too (the field went with no focusout), and the script posts a loss of focus on `pagehide`. It counts only trusted events, so a page script cannot move the layout with a synthetic `focusin`.
 
 ### The safe area
 
@@ -96,10 +100,11 @@ The session view's composer pads its bottom by `max(var(--safe-bottom), var(--ke
 For checks and screenshots, in any build:
 
 - `-sessionWebKeepFormBar YES` keeps the form bar (the fallback layout).
-- `-sessionWebReset YES` clears the hub's saved page and web data before the first load, once per process: a first launch with nothing cached.
-- `-sessionWebStateFile <path>` writes the screen's state as JSON every 250 ms: route (web or classic), phase, the words shown, `keyboardInset`, `hardwareKeyboard`, `formBar`, `safeBottom` and how many times the shell put the outer scroll view back.
 
 Debug builds only:
+
+- `-sessionWebReset YES` clears the hub's saved page and web data before the first load, once per process: a first launch with nothing cached.
+- `-sessionWebStateFile <path>` writes the screen's state as JSON every 250 ms: route (web or classic), phase, the words shown, `keyboardInset`, `hardwareKeyboard`, `formBar`, `safeBottom`, how many times the shell put the outer scroll view back, and the page's own measure of its layout (`page`: viewport and document width, zoom, the inset it applied, the composer's top and bottom).
 
 - `-uiTestHubURL <url> -uiTestCredential <credential>` puts a hub in memory (`AppModel(hub:)`, a `MemoryHubStore`): no pairing, no Keychain, no widget writes.
 - `-uiTestOpenSession <key>` opens that session at launch.
@@ -122,23 +127,35 @@ All on this Mac (load around 3 to 12 on 12 cores), Xcode 27, a fresh "iPhone 18 
 
 | Check | Result |
 |---|---|
-| `swift test` in `app/shared/SessionWebShell` | 105 tests pass: the 99 before, plus `FormBarTests` (every way the plan keeps or removes the bar, the hardware keyboard's reserved inset, the focus and zoom scripts) and the new safe-area names |
-| `SessionWebTests` (iOS unit, in `SWERemoteTests`) | 14 pass: the flag is off by default; the origin, the credential, and no target for no hub or a bad address; one store and cache per hub; Kai's words for a first launch; words for every covering phase and none for the rest; only the saved copy has a banner; unpairing clears the cache; **the swap on a real `WKWebView` on iOS 27**: removed, idempotent, one shared subclass; keeping it leaves the view alone; the fallback choice and its reserved height; a controller removes it unless the host keeps it; a hardware keyboard gets the reserved layout (0 with the bar gone, the bar's height with it kept) and focus leaving gives it back |
-| the whole iOS scheme (`xcodebuild test -scheme SWERemote`) | RESULT_FULL |
+| `swift test` in `app/shared/SessionWebShell` | 108 tests pass: the 99 before, plus `FormBarTests` (every way the plan keeps or removes the bar, the hardware keyboard's reserved inset, the focus and zoom scripts), the new safe-area names, and `ReleaseAndEraseTests` (`release` drops the controller and shuts its gate, `resume` opens when nothing is up, `erase` runs after the writes already queued) |
+| `SessionWebTests` (iOS unit, in `SWERemoteTests`) | 14 pass (unpairing also drops the record of the hub's store): the flag is off by default; the origin, the credential, and no target for no hub or a bad address; one store and cache per hub; Kai's words for a first launch; words for every covering phase and none for the rest; only the saved copy has a banner; unpairing clears the cache; **the swap on a real `WKWebView` on iOS 27**: removed, idempotent, one shared subclass; keeping it leaves the view alone; the fallback choice and its reserved height; a controller removes it unless the host keeps it; a hardware keyboard gets the reserved layout (0 with the bar gone, the bar's height with it kept) and focus leaving gives it back |
+| the whole iOS scheme (`xcodebuild test -scheme SWERemote`), with the live hub passed in | pass: 549 unit tests (4 skipped, as on main), the 5 `SessionWebUITests`, and `LaunchSheetsUITests` skipped (they need a paired hub). The first full run caught a crash, fixed: `WKWebsiteDataStore.allDataStoreIdentifiers` as the first WebKit call in the process crashed inside WebKit (`WebsiteDataStore::fetchAllDataStoreIdentifiers`, `RunLoop::dispatch`), as `remove(forIdentifier:)` did in G2, so the app records the hubs whose page made a store (`PhoneSessionWeb.storesKey`) instead of asking WebKit |
 | `SessionWebUITests` with no hub (`127.0.0.1:9`) | pass: the flag off opens the classic chat (state file `route: classic`, no web view); a first launch with nothing cached shows "Can't reach the hub" / "Check that Tailscale is on, then try again." with Try again, is still that screen after more than two 5 s retries, and "Open the classic chat" opens the classic chat |
-| `SessionWebUITests` against a real hub (`app/ios/script/session_web_check.py`: `swe remote serve` from this checkout on a throwaway HOME, the keeper runtime on, the fake Claude agent, a credential from the hub's own `/v1/pair`, one session with two turns) | pass, in light and dark, on the on-screen keyboard and in hardware-keyboard mode: the composer ends above the keys by the page's own numbers (`textarea` bottom 415 px, viewport 724 px, inset 294 px), no form bar, zoom 1 and the page as wide as the screen (402 px); with the bar kept (`-sessionWebKeepFormBar YES`) the bar sits between the composer and the keys and is counted; in hardware-keyboard mode with the bar gone the inset is 0 and the composer keeps its place over the 34 pt safe area; with the bar kept it sits above the docked bar; an offline relaunch (`-sessionWebOrigin` at a closed port) shows the saved page under the native banner |
+| `SessionWebUITests` against a real hub (`app/ios/script/session_web_check.py`: `swe remote serve` from this checkout on a throwaway HOME, the keeper runtime on, the fake Claude agent, a credential from the hub's own `/v1/pair`, one session with two turns) | pass, in light and dark, on the on-screen keyboard and in hardware-keyboard mode (switched with CoreSimulator's `setHardwareKeyboardEnabled`): the composer ends above the keys by the page's own numbers (`textarea` bottom 415 px, viewport 724 px, inset 294 px), no form bar (no Done button on screen; the same check finds it when the bar is kept), zoom 1 and the page as wide as the screen (402 px); with the bar kept (`-sessionWebKeepFormBar YES`) the bar sits between the composer and the keys and is counted; in hardware-keyboard mode with the bar gone the inset is 0 and the composer keeps its place over the 34 pt safe area; with the bar kept it sits above the docked bar; an offline relaunch (`-sessionWebOrigin` at a closed port) shows the saved page under the native banner |
 | switching to a hardware keyboard mid-edit (the composer focused, keys up, then the simulator's hardware keyboard turned on) | the keys go, the field keeps focus, `hardwareKeyboard` turns true after the grace and the inset drops to 0: the composer returns to the bottom with its caret |
-| `swift build` in `app/mac` | RESULT_MAC |
+| `swift build` in `app/mac` | pass: the Mac app builds against the changed package |
 
 The UI tests never poll the accessibility tree while a page loads: they read `-sessionWebStateFile` (every 250 ms the app writes the route, the phase, the words, the shell's keyboard numbers and the page's own measure of its layout) and query the tree once a phase has settled. Two layout faults first showed up in those numbers and are fixed in the shell: WebKit zoomed the page to 1.14 when the composer took focus (the composer's text is under 16 px), which cut the page's right edge off and put the composer under the keys; and the shell's safe-area values went under names the page never reads.
 
 ### Screenshots
 
-SCREENSHOTS
+Each in light and dark (`-light.png`, `-dark.png`), in the shared notes folder `~/Library/Application Support/Claude/side-session-notes/local_fc89cf47-8699-4aaa-896d-9a2a461306af/G18-screens/`:
+
+| File | State |
+|---|---|
+| `flag-off-classic-chat` | the flag off: the classic chat, unchanged |
+| `hub-menu-switch-light` | the switch in the hub menu's Experimental section (light only) |
+| `first-launch-error` | a first launch with nothing cached and no hub |
+| `keyboard-up` | the flag on, the on-screen keyboard up, no form bar |
+| `hardware-keyboard` | hardware-keyboard mode, the composer focused at the bottom |
+| `form-bar-kept-keyboard-up`, `form-bar-kept-hardware-keyboard` | the fallback: the bar kept and counted |
+| `offline-relaunch-saved-copy` | an offline relaunch from the saved copy, under the native banner |
+
+Once, in a dark run against a hub that had been up for seven minutes, `keyboard-up` showed the page's own "Offline" header with the shell's phase `ready`; two later runs (one in each look) showed it live, and it did not come back.
 
 ## Limits
 
-1. **Not yet on a real iPhone.** Everything above ran on the simulator against loopback. Kai's own check on a device (the load stall under load, a one-frame jump when the composer takes focus, scroll and keyboard feel) gates G23, as decided on 2026-12-07. DEVICE_LINE
+1. **Not yet on a real iPhone.** Everything above ran on the simulator against loopback. Kai's own check on a device (the load stall under load, a one-frame jump when the composer takes focus, scroll and keyboard feel) gates G23, as decided on 2026-12-07. The flagged debug build (with the flag off) was installed on Kai's paired iPhone 13 with `SWE_DEVELOPMENT_TEAM=MAK855QGSV app/ios/build_ios.sh`; nothing was run on it. To check: open the hub menu (the chip at the top right of Sessions), switch on Experimental › New session view, open a session.
 2. **The form bar workaround is undocumented.** It swaps the class of WebKit's private content view. Apple can rename the view or stop asking it for `inputAccessoryView`; the guard then keeps the bar and the layout counts it (`FormBarKept`), so the composer is never covered, but the bar comes back until the shell learns the new shape. `SessionWebTests.testTheFormBarIsRemovedOnThisIOS` fails on the iOS where that happens.
 3. **The hardware keyboard is inferred.** iOS sends no keyboard frame for one, so a focused field with no frame for 0.6 s counts as one. On a slow device the keys could arrive later than that: the composer then sits at the bottom for a moment and moves up when the frame comes. Detected on the simulator's hardware-keyboard switch only; a Bluetooth or Smart Keyboard on a device is part of Kai's check.
 4. **Pinch zoom is off.** `maximum-scale=1` stops WebKit's zoom on focus and pinch zoom with it, as the shell already kept the zoom at 1 (G2). Text size follows Dynamic Type through the page, not zoom.

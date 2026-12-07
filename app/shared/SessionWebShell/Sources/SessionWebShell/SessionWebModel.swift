@@ -124,6 +124,39 @@ public final class SessionWebModel {
         controller?.webView.stopLoading()
     }
 
+    /// The screen came back after `stop` with the page still up for the
+    /// same session: retry on the timer again without reloading the page (a
+    /// reload would lose what the person was doing, an attachment the
+    /// camera just took). Nothing up, or another session: `open`.
+    public func resume(key: String) {
+        guard key == self.key, controller != nil, !load.phase.coversPage else {
+            open(key: key)
+            return
+        }
+        startTimer()
+    }
+
+    /// The host shows something else in its place for good (the iPhone's
+    /// classic chat): `stop`, then drop the controller, so its web view,
+    /// WebContent process, keyboard observers and the page's own streams go
+    /// with it. `open` afterwards makes a new one.
+    public func release() {
+        stop()
+        if let old = controller { detach(old) }
+        controller = nil
+        load = SessionWebLoad()
+        phase = .loading
+    }
+
+    /// A controller this model no longer uses: no events, no delegate, its
+    /// load stopped, and its gate shut so nothing more reaches the hub.
+    private func detach(_ old: SessionWebController) {
+        old.onEvent = nil
+        old.delegate = nil
+        old.handler.reachable = { false }
+        old.webView.stopLoading()
+    }
+
     public func setAppearance(_ appearance: ShellAppearance) {
         guard appearance != self.appearance else { return }
         self.appearance = appearance
@@ -156,11 +189,7 @@ public final class SessionWebModel {
     private func controller(for origin: URL) -> SessionWebController? {
         if let controller, controller.endpoint.origin == origin { return controller }
         guard let endpoint = try? HubEndpoint(id: endpointID, origin: origin) else { return nil }
-        if let old = controller {
-            old.onEvent = nil
-            old.delegate = nil
-            old.webView.stopLoading()
-        }
+        if let old = controller { detach(old) }
         let made = SessionWebController(endpoint: endpoint, cache: cache, appearance: appearance,
                                         dataStore: makeDataStore(dataStoreID),
                                         keepsFormBar: keepsFormBar) { [weak self] in

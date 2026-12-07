@@ -72,8 +72,9 @@ public enum ShellScript {
     var k=(t.getAttribute('type')||'text').toLowerCase();
     return ['text','search','url','email','tel','password','number'].indexOf(k)>=0;}
     function post(v){try{window.webkit.messageHandlers.\(focusHandlerName).postMessage(v);}catch(e){}}
-    document.addEventListener('focusin',function(e){if(typing(e.target))post(true);},true);
-    document.addEventListener('focusout',function(e){if(typing(e.target))post(false);},true);
+    document.addEventListener('focusin',function(e){if(e.isTrusted&&typing(e.target))post(true);},true);
+    document.addEventListener('focusout',function(e){if(e.isTrusted&&typing(e.target))post(false);},true);
+    window.addEventListener('pagehide',function(){post(false);},true);
     })();
     """
 
@@ -412,6 +413,15 @@ public final class SessionWebController: NSObject {
         }
     }
 
+    /// A new load or a WebContent process that died: the field that had
+    /// focus is gone with no focusout, so nothing is being edited any more.
+    func pageWentAway() {
+        hardwareCheck?.cancel()
+        editing = false
+        hardwareKeyboard = false
+        if !keysShown, keyboardInset > 0 { setKeyboardInset(0) }
+    }
+
     /// What a hardware keyboard's layout reserves at the bottom.
     private func reservedInset() -> Double {
         KeyboardInset.reserved(formBar: formBar, barHeight: FormBarRemover.barHeight(of: webView),
@@ -508,6 +518,9 @@ extension SessionWebController: WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        #if canImport(UIKit)
+        pageWentAway()
+        #endif
         onEvent?(.loadStarted)
     }
 
@@ -525,6 +538,9 @@ extension SessionWebController: WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        #if canImport(UIKit)
+        pageWentAway()
+        #endif
         webView.reload()
     }
 

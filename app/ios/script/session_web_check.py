@@ -124,12 +124,25 @@ def launch_session(work: Path, origin: str, credential: str) -> str:
             raise SystemExit(f"launch failed: {view}")
         return view.get("key")
     found = wait_for("the session key", key, timeout=90)
+    path = f"{origin}/v1/sessions/{urllib.parse.quote(found, safe='')}"
+
+    def replies() -> int:
+        _, body = call(f"{path}/messages?limit=50", credential=credential)
+        return sum(1 for m in body.get("messages", [])
+                   if (m.get("data") or {}).get("kind") == "assistant")
+
+    wait_for("the first reply", lambda: replies() >= 1, timeout=60)
+
     # A second turn, so the timeline has more than one exchange.
-    time.sleep(2)
-    call(f"{origin}/v1/sessions/{urllib.parse.quote(found, safe='')}/message",
-         "POST", {"text": "Thanks. Now the tests folder?",
-                  "client_id": "g18-check-2"}, credential)
-    time.sleep(3)
+    def second() -> bool:
+        status, body = call(f"{path}/message", "POST",
+                            {"text": "Thanks. Now the tests folder?",
+                             "client_id": "g18-check-2"}, credential)
+        if status >= 400 and body.get("error", {}).get("code") != "not_idle":
+            raise SystemExit(f"the second message failed: {status} {body}")
+        return status < 400
+    wait_for("the second message to be taken", second, timeout=60)
+    wait_for("the second reply", lambda: replies() >= 2, timeout=60)
     return found
 
 

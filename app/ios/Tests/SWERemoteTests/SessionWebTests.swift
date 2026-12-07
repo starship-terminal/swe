@@ -99,8 +99,12 @@ final class SessionWebTests: XCTestCase {
         let folder = PhoneSessionWeb.cacheDirectory(hubID: id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("page".utf8).write(to: folder.appending(path: "entry"))
+        // A model for the hub records that its page has a store to clear.
+        _ = PhoneSessionWeb.makeModel(hubID: id) { nil }
+        XCTAssertTrue(UserDefaults.standard.stringArray(forKey: PhoneSessionWeb.storesKey)?.contains(id) == true)
         await PhoneSessionWeb.forget(hubID: id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(UserDefaults.standard.stringArray(forKey: PhoneSessionWeb.storesKey)?.contains(id) == true)
         // A second forget, with nothing left, is fine.
         await PhoneSessionWeb.forget(hubID: id)
     }

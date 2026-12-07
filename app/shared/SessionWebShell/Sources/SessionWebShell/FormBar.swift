@@ -33,7 +33,9 @@ public enum FormBarKept: String, Equatable, Sendable {
     /// No WebKit content view under the web view's scroll view: WebKit
     /// renamed or moved it.
     case noContentView
-    /// The content view no longer answers `inputAccessoryView`.
+    /// The content view no longer overrides `inputAccessoryView` (every
+    /// view answers it, from `UIResponder`): WebKit draws the bar some
+    /// other way, which the swap cannot reach.
     case noAccessoryView
     /// The runtime would not make or register the subclass.
     case noSubclass
@@ -55,8 +57,8 @@ public enum FormBarPlan {
     ///   - keep: the host asked to keep the bar.
     ///   - contentViewClass: the content view's class name, nil when none
     ///     was found.
-    ///   - answersAccessoryView: the content view responds to
-    ///     `inputAccessoryView`.
+    ///   - answersAccessoryView: the content view's class overrides
+    ///     `inputAccessoryView` (its getter is not `UIResponder`'s own).
     ///   - madeSubclass: the subclass that answers nil was made (or was
     ///     already registered).
     public static func decide(keep: Bool, contentViewClass: String?, answersAccessoryView: Bool,
@@ -85,7 +87,10 @@ public enum FormBarRemover {
             return keep ? .kept(.asked) : .removed
         }
         let selector = #selector(getter: UIResponder.inputAccessoryView)
-        let answers = content?.responds(to: selector) ?? false
+        // Every view answers the selector (UIResponder declares it), so what
+        // counts is that WebKit's class overrides it: the bar comes from that
+        // override, and swapping it out is what removes the bar.
+        let answers = content.map { overrides(type(of: $0), selector) } ?? false
         var subclass: AnyClass?
         if !keep, answers, let content, name?.hasPrefix(FormBarPlan.contentViewPrefix) == true {
             subclass = noBarClass(for: type(of: content), selector: selector)
@@ -97,6 +102,14 @@ public enum FormBarRemover {
         }
         shellLog.debug("form bar \(String(describing: plan), privacy: .public)")
         return plan
+    }
+
+    /// Whether `base` (or a superclass below `UIResponder`) has its own
+    /// implementation of `selector`.
+    static func overrides(_ base: AnyClass, _ selector: Selector) -> Bool {
+        guard let mine = class_getMethodImplementation(base, selector),
+              let responders = class_getMethodImplementation(UIResponder.self, selector) else { return false }
+        return mine != responders
     }
 
     /// WebKit's content view: the first view under the scroll view whose

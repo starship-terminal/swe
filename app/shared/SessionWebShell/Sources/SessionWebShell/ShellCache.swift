@@ -125,7 +125,10 @@ public final class DiskShellCache: ShellCache {
     /// Keys in memory, least recently used first.
     private var order: [String] = []
     private var memoryBytes = 0
-    private let writer = DispatchQueue(label: "swe.session-shell.cache", qos: .utility)
+    /// One writer for every cache in the process, so `erase(directory:)`
+    /// runs after any write a live cache queued for the same folder.
+    private nonisolated static let sharedWriter = DispatchQueue(label: "swe.session-shell.cache", qos: .utility)
+    private var writer: DispatchQueue { Self.sharedWriter }
 
     public init(directory: URL, memoryBudget: Int = DiskShellCache.memoryBudgetBytes,
                 diskBudget: Int = DiskShellCache.diskBudgetBytes) {
@@ -217,6 +220,18 @@ public final class DiskShellCache: ShellCache {
     /// Waits for queued writes; for tests and for an app about to exit.
     public func flush() {
         writer.sync {}
+    }
+
+    /// Deletes `directory` on the shared writer, after every write already
+    /// queued for it, so a write in flight cannot bring the folder back
+    /// (a hub the phone just forgot keeping its saved page).
+    public nonisolated static func erase(directory: URL) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            sharedWriter.async {
+                _ = try? FileManager.default.removeItem(at: directory)
+                done.resume()
+            }
+        }
     }
 
     /// Drops every saved response.
