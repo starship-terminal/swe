@@ -475,6 +475,11 @@ final class AppModel {
         guard let current = hub, let client else { return }
         let revoke = revokeOnHub
         Task { await revoke(client, current.credential.deviceId) }
+        // The new session view's saved page and web data for this hub
+        // (G18). Only when the person unpairs: a hub that refused this
+        // phone keeps the page's unsent messages for a re-pair.
+        let id = current.id
+        Task { await PhoneSessionWeb.forget(hubID: id) }
         forget(current)
     }
 

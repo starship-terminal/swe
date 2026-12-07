@@ -7,7 +7,8 @@ import SwiftUI
 /// still comes from ntfy; the app holds no push code yet.
 @main
 struct SWERemoteApp: App {
-    @State private var app = AppModel(widgets: .live)
+    // A debug launch can put a hub in memory for UI checks (`SessionWebLaunch`).
+    @State private var app = SessionWebLaunch.makeAppModel()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -135,7 +136,8 @@ struct MainTabs: View {
     /// Tasks stack pushes its chat there too, not on the GitHub stack.
     @ViewBuilder private func destination(_ route: Route, onStarted: @escaping (String) -> Void) -> some View {
         switch route {
-        case .chat(let key): ChatView(key: key)
+        // The new session view when its flag is on (G18), else the chat.
+        case .chat(let key): SessionRoute(key: key)
         case .pull(let repo, let number):
             PullDetailView(repo: repo, number: number, onStarted: onStarted)
         case .issue(let repo, let number):
