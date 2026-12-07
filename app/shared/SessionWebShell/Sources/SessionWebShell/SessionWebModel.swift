@@ -54,6 +54,9 @@ public final class SessionWebModel {
     /// How long a load may stay unsettled before the timer retries anyway:
     /// a load WebKit cancelled with nothing after it never finishes.
     @ObservationIgnored public var loadPatience: Duration = .seconds(15)
+    /// Leave WebKit's form bar in place on the iPhone (the fallback layout,
+    /// `FormBar`); read when a controller is made.
+    @ObservationIgnored public var keepsFormBar = false
 
     @ObservationIgnored private let source: @MainActor () -> SessionWebTarget
     @ObservationIgnored private let endpointID: String
@@ -159,7 +162,8 @@ public final class SessionWebModel {
             old.webView.stopLoading()
         }
         let made = SessionWebController(endpoint: endpoint, cache: cache, appearance: appearance,
-                                        dataStore: makeDataStore(dataStoreID)) { [weak self] in
+                                        dataStore: makeDataStore(dataStoreID),
+                                        keepsFormBar: keepsFormBar) { [weak self] in
             self?.credential(for: origin)
         }
         made.delegate = self

@@ -35,15 +35,21 @@ public enum ShellScript {
             + "document.documentElement.style.setProperty('--keyboard-duration','\(ms)ms');"
     }
 
-    /// Sets `--safe-area-top` and `--safe-area-bottom` (CSS px) on `<html>`:
-    /// the view's own safe area, from UIKit. WebKit fills in
-    /// `env(safe-area-inset-*)` itself, but on the proof's first loads it
-    /// sometimes read 0 at first paint, so the page prefers these.
+    /// Sets the view's own safe area (CSS px, from UIKit) on `<html>`, under
+    /// two names: `--safe-top` and `--safe-bottom`, the ones the session
+    /// view lays itself out by (`tokens.css` defines them from
+    /// `env(safe-area-inset-*)`, and an inline value on `<html>` wins), and
+    /// `--safe-area-top` and `--safe-area-bottom`, the G2 proof's names.
+    /// WebKit fills in `env(safe-area-inset-*)` itself, but on the proof's
+    /// first loads it sometimes read 0 at first paint, which would leave the
+    /// composer under the home indicator.
     public static func safeArea(top: Double, bottom: Double) -> String {
         let t = max(0, (top * 100).rounded() / 100)
         let b = max(0, (bottom * 100).rounded() / 100)
         return "document.documentElement.style.setProperty('--safe-area-top','\(t)px');"
             + "document.documentElement.style.setProperty('--safe-area-bottom','\(b)px');"
+            + "document.documentElement.style.setProperty('--safe-top','\(t)px');"
+            + "document.documentElement.style.setProperty('--safe-bottom','\(b)px');"
     }
 
     /// Sets `data-theme` and `color-scheme` on `<html>`.
@@ -51,6 +57,44 @@ public enum ShellScript {
         "document.documentElement.dataset.theme='\(appearance.rawValue)';"
             + "document.documentElement.style.colorScheme='\(appearance.rawValue)';"
     }
+
+    /// The name the focus script posts to (`FocusReceiver`).
+    static let focusHandlerName = "sweShellFocus"
+
+    /// Runs at document start in the shell's own content world, where the
+    /// page's scripts cannot see it: tells native code when a text field
+    /// takes or loses focus, so a hardware keyboard (which sends no keyboard
+    /// frame) still gets a layout (`SessionWebController.keyboardFocus`).
+    public static let focusWatch = """
+    (function(){
+    function typing(t){if(!t)return false;if(t.isContentEditable)return true;
+    if(t.tagName==='TEXTAREA')return true;if(t.tagName!=='INPUT')return false;
+    var k=(t.getAttribute('type')||'text').toLowerCase();
+    return ['text','search','url','email','tel','password','number'].indexOf(k)>=0;}
+    function post(v){try{window.webkit.messageHandlers.\(focusHandlerName).postMessage(v);}catch(e){}}
+    document.addEventListener('focusin',function(e){if(typing(e.target))post(true);},true);
+    document.addEventListener('focusout',function(e){if(typing(e.target))post(false);},true);
+    })();
+    """
+
+    /// Runs at document start in the shell's own content world: adds
+    /// `maximum-scale=1` to the page's viewport once the document has
+    /// parsed. Without it WebKit zooms the page in (to 1.14 on an iPhone 18
+    /// Pro) when the composer, whose text is under 16 px, takes focus, which
+    /// cuts the page's right edge off and puts the composer under the keys:
+    /// the outer view never scrolls, so the zoom has nowhere to go. The
+    /// shell keeps `ignoresViewportScaleLimits` off, so WebKit honours it.
+    public static let fixedZoom = """
+    (function(){
+    function fix(){var m=document.querySelector('meta[name="viewport"]');
+    if(!m){m=document.createElement('meta');m.name='viewport';
+    m.content='width=device-width, initial-scale=1, viewport-fit=cover';
+    (document.head||document.documentElement).appendChild(m);}
+    var c=m.getAttribute('content')||'';
+    if(!/maximum-scale/i.test(c))m.setAttribute('content',c+(c?', ':'')+'maximum-scale=1');}
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',fix);else fix();
+    })();
+    """
 
     /// Runs at document start on every load: the bridge, then the current
     /// appearance and keyboard inset, so the first paint is already right.
@@ -132,6 +176,15 @@ public final class SessionWebController: NSObject {
     public weak var delegate: SessionWebDelegate?
     public private(set) var appearance: ShellAppearance
     public private(set) var keyboardInset: Double = 0
+    /// Whether WebKit's form bar was taken away (`FormBar`); always kept on
+    /// the Mac, which has none.
+    public private(set) var formBar: FormBar = .kept(.notTouch)
+    /// A text field in the page has focus and no keyboard frame came: a
+    /// hardware keyboard (`KeyboardInset.reserved` gives the layout).
+    public private(set) var hardwareKeyboard = false
+    /// How long after a field takes focus the shell waits for a keyboard
+    /// frame before it takes the keyboard for a hardware one.
+    public var hardwareKeyboardGrace: Duration = .milliseconds(600)
     /// Called whenever WebKit moved the outer scroll view and the shell put
     /// it back (the offset WebKit asked for); the proof counts these.
     public var onOuterScrollReset: ((CGPoint) -> Void)?
@@ -146,10 +199,19 @@ public final class SessionWebController: NSObject {
     #if canImport(UIKit)
     private var offsetWatch: NSKeyValueObservation?
     private var resetting = false
+    /// A field in the page has focus (the focus script says so).
+    private var editing = false
+    /// The last keyboard frame covered part of the view.
+    private var keysShown = false
+    private var hardwareCheck: Task<Void, Never>?
+    private let focus = FocusReceiver()
     #endif
 
+    /// - Parameter keepsFormBar: leave WebKit's form bar in place (iPhone);
+    ///   the layout then counts its height. Off by default: the shell takes
+    ///   it away when the runtime lets it (`FormBarRemover`).
     public init(endpoint: HubEndpoint, cache: ShellCache?, appearance: ShellAppearance = .light,
-                dataStore: WKWebsiteDataStore? = nil,
+                dataStore: WKWebsiteDataStore? = nil, keepsFormBar: Bool = false,
                 credential: @escaping @MainActor () -> String?) {
         self.endpoint = endpoint
         self.appearance = appearance
@@ -174,6 +236,11 @@ public final class SessionWebController: NSObject {
             self?.onEvent?(.response(status: answer.status, source: answer.source))
         }
         handler.onFailure = { [weak self] failure in self?.onEvent?(.requestFailed(failure)) }
+        #if canImport(UIKit)
+        focus.onFocus = { [weak self] focused in self?.keyboardFocus(focused) }
+        config.userContentController.add(focus, contentWorld: .defaultClient, name: ShellScript.focusHandlerName)
+        formBar = FormBarRemover.apply(to: webView, keep: keepsFormBar)
+        #endif
         installStartScript()
         applyNativeAppearance()
         #if canImport(UIKit)
@@ -236,6 +303,11 @@ public final class SessionWebController: NSObject {
             source: ShellScript.documentStart(appearance: appearance, inset: keyboardInset,
                                               safeTop: safeTop, safeBottom: safeBottom),
             injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        #if canImport(UIKit)
+        content.addUserScript(WKUserScript(source: ShellScript.focusWatch + ShellScript.fixedZoom,
+                                           injectionTime: .atDocumentStart, forMainFrameOnly: true,
+                                           in: .defaultClient))
+        #endif
     }
 
     private func applyNativeAppearance() {
@@ -290,17 +362,74 @@ public final class SessionWebController: NSObject {
     /// `end` is the keyboard's final frame in screen coordinates, nil when
     /// it is going away.
     private func keyboardChanged(end: CGRect?, duration: Double) {
-        guard let end, let window = webView.window else {
-            setKeyboardInset(0, duration: duration)
+        var covered = 0.0
+        if let end, let window = webView.window {
+            let frame = webView.convert(end, from: window.screen.coordinateSpace)
+            covered = KeyboardInset.overlap(viewHeight: webView.bounds.height, keyboardTop: frame.minY,
+                                            keyboardHeight: frame.height)
+        }
+        keysShown = covered > 0
+        if keysShown {
+            hardwareCheck?.cancel()
+            hardwareKeyboard = false
+            setKeyboardInset(covered, duration: duration)
             return
         }
-        let frame = webView.convert(end, from: window.screen.coordinateSpace)
-        setKeyboardInset(KeyboardInset.overlap(viewHeight: webView.bounds.height,
-                                               keyboardTop: frame.minY,
-                                               keyboardHeight: frame.height),
-                         duration: duration)
+        // The keys went away. With a field still focused a hardware keyboard
+        // may have been connected: follow the keys down to what that layout
+        // reserves, and call it a hardware keyboard once the grace is up.
+        setKeyboardInset(editing ? reservedInset() : 0, duration: duration)
+        if editing { waitForKeys() }
+    }
+
+    /// The focus script's report: a text field took (`true`) or lost focus.
+    /// Public for tests and for a host that tracks focus itself.
+    public func keyboardFocus(_ focused: Bool) {
+        editing = focused
+        if focused {
+            if !keysShown { waitForKeys() }
+            return
+        }
+        hardwareCheck?.cancel()
+        let wasHardware = hardwareKeyboard
+        hardwareKeyboard = false
+        // With keys up, their own hide notification brings the inset down
+        // (and focus moving between two fields keeps them up).
+        if !keysShown, wasHardware || keyboardInset > 0 { setKeyboardInset(0, duration: 0.25) }
+    }
+
+    /// A field has focus and no keys are up: if none come within the grace,
+    /// the keyboard is a hardware one, and the layout reserves what the form
+    /// bar covers (nothing once it is gone).
+    private func waitForKeys() {
+        hardwareCheck?.cancel()
+        let grace = hardwareKeyboardGrace
+        hardwareCheck = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard !Task.isCancelled, let self, self.editing, !self.keysShown else { return }
+            self.hardwareKeyboard = true
+            self.setKeyboardInset(self.reservedInset(), duration: 0.25)
+        }
+    }
+
+    /// What a hardware keyboard's layout reserves at the bottom.
+    private func reservedInset() -> Double {
+        KeyboardInset.reserved(formBar: formBar, barHeight: FormBarRemover.barHeight(of: webView),
+                               safeBottom: Double(webView.safeAreaInsets.bottom))
     }
     #endif
+}
+
+/// Receives the focus script's posts, from the main frame only.
+@MainActor
+final class FocusReceiver: NSObject, WKScriptMessageHandler {
+    var onFocus: ((Bool) -> Void)?
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let focused = message.body as? Bool else { return }
+        onFocus?(focused)
+    }
 }
 
 /// Block-based `NotificationCenter` observers, removed when the bag is
@@ -335,6 +464,21 @@ public final class ObserverTokens: @unchecked Sendable {
 
 /// The keyboard arithmetic, kept pure.
 public enum KeyboardInset {
+    /// WebKit's form bar's height when the shell can't measure it: the
+    /// height of the up, down and Done row on iOS 17 to 27.
+    public static let assumedBarHeight = 44.0
+
+    /// The inset while a field has focus and no keyboard frame came (a
+    /// hardware keyboard). With the form bar gone nothing covers the page,
+    /// so the composer keeps its place over the bottom safe area. With the
+    /// bar kept it docks at the bottom over the safe area, so the page
+    /// reserves the bar and the safe area under it.
+    public static func reserved(formBar: FormBar, barHeight: Double?, safeBottom: Double) -> Double {
+        guard formBar.isKept else { return 0 }
+        let bar = (barHeight ?? 0) > 0 ? barHeight! : assumedBarHeight
+        return bar + max(0, safeBottom)
+    }
+
     /// How much of a view of `viewHeight` the keyboard covers, given the
     /// keyboard's top edge in the view's coordinates. A floating or
     /// undocked keyboard (zero height, or off the bottom) covers nothing.

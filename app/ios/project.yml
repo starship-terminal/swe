@@ -16,6 +16,9 @@ packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     exactVersion: 1.11.2
+  # The session web view's shell (G18), shared with the Mac app (G17).
+  SessionWebShell:
+    path: ../shared/SessionWebShell
 targets:
   SWERemote:
     type: application
@@ -35,6 +38,7 @@ targets:
         product: NIOSSH
       - package: SwiftTerm
         product: SwiftTerm
+      - package: SessionWebShell
       - target: SWEShare
       - target: SWEWidget
     info:
@@ -47,6 +51,10 @@ targets:
         # screen size (black bars top and bottom).
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # One scene, declared: an iOS 27 app with no scene manifest is
+        # stopped at launch (found in G2's proof harness).
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         # The shared Keychain group, read by SharedContainer. The build
         # fills in the signing team, so no team id is in the source.
         SWEKeychainGroup: $(AppIdentifierPrefix)com.swe.remote.shared

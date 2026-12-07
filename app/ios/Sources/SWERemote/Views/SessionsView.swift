@@ -8,6 +8,8 @@ struct SessionsView: View {
     @State private var filter: SessionFilter = .all
     /// The machine chip chosen in the strip; nil lists every machine.
     @State private var machineFilter: String?
+    /// The new session view (G18, `SessionWebFlag`), switched in the hub menu.
+    @AppStorage(SessionWebFlag.defaultsKey) private var sessionWebView = false
     @State private var showDevices = false
     @State private var showConsole = false
     @State private var showNewSession = false
@@ -124,6 +126,10 @@ struct SessionsView: View {
                         Button { showDevices = true } label: { Label("Pair requests and devices", systemImage: "iphone.and.arrow.forward") }
                         Button { showConsole = true } label: { Label("Console", systemImage: "terminal") }
                         Button { Task { await app.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    }
+                    // G18's flag, off by default; G23 makes the new view the only one.
+                    Section("Experimental") {
+                        Toggle(isOn: $sessionWebView) { Label("New session view", systemImage: "flask") }
                     }
                     Button(role: .destructive) { confirmUnpair = true } label: { Label("Unpair from \(app.hubName)", systemImage: "xmark.circle") }
                 } label: {

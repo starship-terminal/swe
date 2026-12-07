@@ -91,7 +91,9 @@ import Testing
     @Test func safeAreaSetsTheCSSVariables() {
         #expect(ShellScript.safeArea(top: 0, bottom: 34)
             == "document.documentElement.style.setProperty('--safe-area-top','0.0px');"
-            + "document.documentElement.style.setProperty('--safe-area-bottom','34.0px');")
+            + "document.documentElement.style.setProperty('--safe-area-bottom','34.0px');"
+            + "document.documentElement.style.setProperty('--safe-top','0.0px');"
+            + "document.documentElement.style.setProperty('--safe-bottom','34.0px');")
         #expect(ShellScript.documentStart(appearance: .light, inset: 0, safeTop: 0, safeBottom: 34)
             .contains("'--safe-area-bottom','34.0px'"))
     }

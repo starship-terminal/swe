@@ -228,15 +228,21 @@
 
 - id: G18
   title: iPhone embed behind a flag (only if G2 passed)
-  status: todo
+  status: done
   depends_on: [G17]
   owns: ["app/ios/Sources/SWERemote/Views/SessionWebView.swift", "app/ios/project.yml"]
-  questions:
-    - "G2 re-runs under heavy machine load stalled: the hub served every request but the page stopped loading, cause unknown. Reproduce or rule out on a quiet Mac and a real iPhone before the iPhone moves (docs/specs/G2-iphone-webview-proof.md)."
-    - "WebKit's form bar (up, down, done) sits between the composer and the keys. Keep it, or remove it with an undocumented runtime workaround?"
-    - "With a hardware keyboard only that bar shows and the app gets no keyboard frame. Decide the layout for that case."
-    - "A first launch with nothing cached shows a blank page. Needs a native error screen."
-  verify: ["iOS XCTest", "screens: phone"]
+  questions: []
+  # Kai answered the four questions on 2026-12-07.
+  decisions:
+    - "The load stall: start G18 now with the flag off. Three quiet-Mac proof re-runs (2026-12-07, 18 of 18 passed) take it as a heavy-load artifact. Kai's own check on a real iPhone (the stall, a one-frame jump when the composer takes focus, scroll and keyboard feel) gates G23, not G18."
+    - "The form bar: remove it with the runtime workaround (inputAccessoryView swap on WKContentView), guarded: if the class or selector is missing, keep the bar and count its height in --keyboard-inset."
+    - "A hardware keyboard: when the composer has focus and no keyboard frame arrives, the composer stays at the bottom safe area and nothing covers it; with the bar kept as the fallback, its height is reserved."
+    - "A first launch with nothing cached: a native screen, \"Can't reach the hub\" / \"Check that Tailscale is on, then try again.\", a Try again button, a retry every few seconds, and an \"Open the classic chat\" link (G23 removes the link)."
+  verify:
+    - "cd app/shared/SessionWebShell && swift test"
+    - "cd app/ios && xcodebuild test -scheme SWERemote (SWERemoteTests, SessionWebUITests)"
+    - "python3 app/ios/script/session_web_check.py --device <simulator udid> --appearance both"
+    - "screens: phone (docs/specs/G18-iphone-embed.md, Verification)"
   tier: implement-hard
   est_runtime: 90m
 
@@ -301,9 +307,9 @@
   status: todo
   depends_on: [G14, G17, G18, G19, G20, G21]
   owns: ["src/swe/webapp/static/pages/chat.js", "FEATURES.md"]
-  questions:
-    - "A session a satellite tailed before G15 loses its older messages from the hub's view when it is continued (docs/specs/G15-satellite-keepers.md, Limits). Fix before the defaults flip, or accept?"
-    - "On a legacy session the new view shows a sent message beside its delivered copy, and if the result is missed it offers a Retry that would send it twice (docs/specs/G12-timeline.md, Limit 10). The hub's legacy transcript message carries no client id. Fix in the hub, or accept because G22 and G24 retire the legacy path?"
+  questions: []
+  decisions:
+    - "(b) legacy double send/Retry: fix before the flip; (a) satellite older-history loss: accepted (2026-12-07)"
   verify: ["full suites", "screens: all"]
   tier: implement-standard
   est_runtime: 90m

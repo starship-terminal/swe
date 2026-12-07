@@ -491,6 +491,8 @@ final class AppModel {
     private func forget(_ current: PairedHub) {
         store.deleteCredential(current.id)
         sshTargets.remove(current.id)
+        // The new session view's saved page and web data for this hub (G18).
+        Task { await PhoneSessionWeb.forget(hubID: current.id) }
         hubs.remove(current.id)
         store.saveIndex(hubs)
         widgets?.hubChanged(dropping: current.id)
