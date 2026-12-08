@@ -348,6 +348,53 @@ class TestJustStartedHub(unittest.TestCase):
         self.assertEqual(json.loads(data)["error"]["code"],
                          "catalog_loading")
 
+    def test_a_write_past_the_wait_is_425_nothing_stored(self):
+        # 425 is "not now, send it again" to the web outbox; a 5xx would
+        # read as "may or may not have been sent".
+        state = self.srv.state
+        real = HubState.fresh_catalog
+        state.fresh_catalog = \
+            lambda *a, **kw: real(state, timeout=0.2)
+        status, data = self.srv.request(
+            "POST", "/v1/sessions/claude:s1/message",
+            body={"text": "hi", "client_id": "c1"}, headers=self.auth)
+        self.assertEqual(status, 425, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+        self.assertEqual(state.waiting.list("claude:s1"), [])
+
+    def test_a_refresh_landing_after_the_wait_is_never_404(self):
+        # The wait ends with the first refresh still running; it lands
+        # between the last lookup and the loading check.
+        state = self.srv.state
+        state.fresh_catalog = lambda *a, **kw: None
+        real_row_for = state.catalog.row_for
+        lookups = []
+
+        def row_for(key):
+            row = real_row_for(key)
+            lookups.append(row)
+            if len(lookups) == 2:
+                state.catalog.refresh()
+            return row
+        state.catalog.row_for = row_for
+        status, data = self._status("/v1/sessions/claude:s1/snapshot")
+        self.assertEqual(lookups[:2], [None, None])
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+
+    def test_start_marks_the_catalog_loop_running_before_it_starts(self):
+        # A request served before the loop thread's first line must
+        # still wait: start() says the loop runs, not the loop itself.
+        state = HubState(temp_dir(self))
+        for loop in ("_catalog_loop", "_tail_loop", "_search_index_loop"):
+            setattr(state, loop, lambda: None)
+        state.start()
+        self.addCleanup(state.stop)
+        self.assertTrue(state._catalog_running)
+        self.assertTrue(state.catalog_loading())
+
     def test_a_hub_without_a_catalog_loop_never_waits(self):
         self.srv.state._catalog_running = False
         started = time.monotonic()

@@ -1458,29 +1458,41 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_error(self, status: int, code: str, message: str) -> None:
         self._send_json(status, protocol.error(code, message))
 
-    def _known_row(self, key: str, waited: bool = False) -> dict | None:
+    def _known_row(self, key: str, waited: bool = False,
+                   write: bool = False) -> dict | None:
         """The catalog row for ``key``, or None once the request has
         been refused for want of one.
 
-        A key the catalog doesn't hold waits once for a fresh catalog
-        (``fresh_catalog``, bounded by its timeout) and is looked up
-        again: a hub that has just started holds no rows until its first
-        refresh lands, and a session made since the last refresh is
-        missing too. Still missing, it is ``404 unknown_session``, or
-        ``503 catalog_loading`` while that first refresh is still
-        running: a client takes 404 as "the session is gone" and stops,
-        and a large catalog's first refresh can outlast the wait.
+        A key the catalog doesn't hold, when the catalog is stale
+        (``fresh_catalog``: older than CATALOG_STALE_S, as on a hub that
+        has just started and holds no rows until its first refresh
+        lands), waits once for a refresh, bounded by its timeout, and is
+        looked up again. Still missing, it is ``404 unknown_session``;
+        but while that first refresh is still running it is
+        ``catalog_loading`` instead, since a client takes 404 as "the
+        session is gone" and stops, and a large catalog's first refresh
+        can outlast the wait. That is 503 for a read, which every client
+        retries, and 425 for a write (``write``): nothing was stored,
+        and a message client reads 425 as "not now, send it again" where
+        a 5xx means "may or may not have been sent".
         ``waited``: the caller has just waited for a fresh catalog
         itself, so this looks once and doesn't wait again."""
         row = self._state.catalog.row_for(key)
-        if row is None and not waited:
-            self._state.fresh_catalog()
-            row = self._state.catalog.row_for(key)
         if row is not None:
             return row
-        if self._state.catalog_loading():
+        if not waited:
+            self._state.fresh_catalog()
+        # Read before the last lookup: a refresh swaps the rows in
+        # before it sets ``refreshed_at``, so "not loading" here means
+        # the lookup below sees the landed rows. Read after, a refresh
+        # landing between the two would turn a held session into 404.
+        loading = self._state.catalog_loading()
+        row = self._state.catalog.row_for(key)
+        if row is not None:
+            return row
+        if loading:
             self._send_error(
-                503, "catalog_loading",
+                425 if write else 503, "catalog_loading",
                 "the hub is still reading its sessions; try again shortly")
         else:
             self._send_error(404, "unknown_session", "no such session")
@@ -3003,7 +3015,7 @@ class _Handler(BaseHTTPRequestHandler):
             stem = path[len("/v1/sessions/"):]
             key_part, _, action = stem.rpartition("/")
             key = unquote(key_part)
-            row = self._known_row(key)
+            row = self._known_row(key, write=True)
             if row is None:
                 return
             if action == "fork":  # hub or satellite: fork.py routes it

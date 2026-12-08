@@ -107,11 +107,13 @@ to phone clients over Tailscale, auth'd by a paired device credential
 replays the journal.
 
 A per-session route (`/v1/sessions/{key}/...` and `GET /v1/sessions?key=`)
-whose key the catalog doesn't hold waits once for a fresh catalog (up to
-5 s) before it answers `404 unknown_session`. A hub that has just started
-holds no rows until its first catalog read lands; while that read is still
-running after the wait, the answer is `503 catalog_loading` (ask again)
-instead of 404, so a client never hears that a session it holds is gone.
+whose key the catalog doesn't hold, when the catalog is stale (older than
+20 s), waits once for a fresh catalog (up to 5 s) before it answers
+`404 unknown_session`. A hub that has just started holds no rows until its
+first catalog read lands; while that read is still running after the
+wait, the answer is `catalog_loading` instead of 404 (`503` for a read,
+`425` for a `POST`: nothing was stored, ask again), so a per-session route
+never tells a client that a session the hub holds is gone.
 
 | Route | Returns |
 |---|---|
