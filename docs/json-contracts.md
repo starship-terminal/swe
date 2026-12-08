@@ -111,9 +111,12 @@ whose key the catalog doesn't hold, when the catalog is stale (older than
 20 s), waits once for a fresh catalog (up to 5 s) before it answers
 `404 unknown_session`. A hub that has just started holds no rows until its
 first catalog read lands; while that read is still running after the
-wait, the answer is `catalog_loading` instead of 404 (`503` for a read,
-`425` for a `POST`: nothing was stored, ask again), so a per-session route
-never tells a client that a session the hub holds is gone.
+wait, or while the key's harness has never been read because its parser
+failed every time, the answer is `catalog_loading` instead of 404 (`503`
+for a read, `425` for a `POST`: nothing was stored, ask again), so a
+per-session route never tells a client that a session the hub holds is
+gone. A harness whose parser fails on a later read keeps its rows from the
+last read that listed them, and a read that fails whole keeps every row.
 
 | Route | Returns |
 |---|---|

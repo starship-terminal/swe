@@ -24,6 +24,7 @@ from typing import Callable
 
 from swe.paths import atomic_write_text, read_json_shared, remote_dir_for
 from swe.remote import fork as fork_mod, protocol, sessionmeta
+from swe.sessions import failures
 from swe.sessions.models import Session, SessionRow
 from swe.sessions.resume import resume_json
 
@@ -672,6 +673,11 @@ def _own_row(row: dict, owned: dict) -> dict:
     return row
 
 
+def _ident(session: Session) -> str:
+    return protocol.session_key(session.tool_name, session.session_id,
+                                session.path)
+
+
 def overlay_owned(
     rows: list[tuple[str, Session | None, dict, str]],
     owned: list[dict],
@@ -808,14 +814,34 @@ class Catalog:
         # is when the current rows' statuses were read.
         self._fresh: dict[str, tuple[str, float]] = {}
         self._status_as_of = 0.0
+        # The sessions the newest read found, by harness. A harness
+        # whose parser fails (or a read that fails whole) keeps these
+        # rather than drop every row of it: a client reads a missing row
+        # as "this session no longer exists".
+        self._last_read: dict[str, list[Session]] = {}
+        # Harnesses no read has listed yet because their parser failed
+        # every time; None until a read has finished at all. A key of
+        # one of these that the rows lack says nothing about whether the
+        # session exists (``unread``).
+        self._never_read: set[str] | None = None
 
     def refresh(self) -> list[dict]:
         """Re-list sessions, reclassify statuses, rebuild rows."""
         started = time.time()
+        mark = failures.generation()
+        failed: set[str] | None
         try:
             sessions = self._fetch()
+            failed = set(failures.failed_since(mark))
         except Exception:
-            sessions = []
+            sessions, failed = [], None
+        sessions = self._keep_last_read(sessions, failed)
+        if failed is None:
+            never_read = self._never_read
+        elif self._never_read is None:
+            never_read = failed
+        else:
+            never_read = self._never_read & failed
         try:
             statuses = self._status_of(sessions)
         except Exception:
@@ -883,8 +909,44 @@ class Catalog:
                     row["status"] = fresh[0] or None
                     rows[i] = (key, session, row, fresh[0])
             self._table = (rows, _index_of(rows))
+            # After the rows: a reader that sees a harness read sees
+            # its rows too (``unread`` is checked before ``row_for``).
+            self._never_read = never_read
             self._status_as_of = started
         return [row for _key, _s, row, _st in rows]
+
+    def _keep_last_read(self, sessions: list[Session],
+                        failed: set[str] | None) -> list[Session]:
+        """``sessions`` plus the last read's sessions of each harness in
+        ``failed`` (every harness when None: the whole read failed) that
+        this read lacks; remembers the result as the last read."""
+        by_tool: dict[str, list[Session]] = {}
+        for session in sessions:
+            by_tool.setdefault(session.tool_name, []).append(session)
+        kept: list[Session] = []
+        for tool, last in self._last_read.items():
+            if failed is not None and tool not in failed:
+                continue
+            got = {_ident(s) for s in by_tool.get(tool, [])}
+            extra = [s for s in last if _ident(s) not in got]
+            if extra:
+                by_tool.setdefault(tool, []).extend(extra)
+                kept += extra
+        self._last_read = by_tool
+        if not kept:
+            return sessions
+        return sorted(sessions + kept, key=lambda s: s.timestamp,
+                      reverse=True)
+
+    def unread(self, key: str) -> bool:
+        """True when a missing ``key`` proves nothing: no read has
+        finished yet, or its harness's parser has failed on every read so
+        far. False once its harness has been read, so a key the rows lack
+        is a session that isn't there."""
+        never_read = self._never_read
+        if never_read is None:
+            return True
+        return key.partition(":")[0] in never_read
 
     def note_status(self, key: str, status: str, at: float) -> None:
         """A tailer probed ``key`` at ``at``; patch its row now.
