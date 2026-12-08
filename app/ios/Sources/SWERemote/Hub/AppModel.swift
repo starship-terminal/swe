@@ -112,6 +112,11 @@ final class AppModel {
         } catch let error as HubError {
             guard hub == pairedAtStart, !Task.isCancelled else { return }
             if error.isUnauthorized { unpair(from: client); return }
+            // A hub that has just started and hasn't read its sessions
+            // yet (503 catalog_loading): it is up, and what it listed
+            // before still stands. Nothing changes; the next poll asks
+            // again, and a first load keeps saying it is loading.
+            if error.code == "catalog_loading" { return }
             if connection != .offline { connection = .offline }
             if loadError != error.message { loadError = error.message }
         } catch {

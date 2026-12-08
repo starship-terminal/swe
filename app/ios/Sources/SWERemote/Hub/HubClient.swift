@@ -167,6 +167,7 @@ struct HubClient: Sendable {
         case "fork_unsupported": "This session can't be forked: its harness has no fork command, or the session has no id yet."
         case "not_installed": "That harness isn't installed on the machine any more."
         case "unknown_session": "The hub doesn't know this session any more. Pull to refresh."
+        case "catalog_loading": "The hub is still reading its sessions. Try again shortly."
         case "not_pinned": "That repo isn't pinned on this hub. Pin it with `swe gh repo add`."
         case "gh_unavailable": "GitHub's gh isn't signed in on the hub."
         case "open_pending": "An agent for this pull request is still starting in its worktree."

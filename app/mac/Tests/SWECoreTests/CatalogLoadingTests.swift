@@ -85,6 +85,16 @@ extension HubStubbed {
         #expect(rowAsks().count == 3)
     }
 
+    @Test func aChatStoppedWhileWaitingAsksNoMore() async throws {
+        answer { _ in Self.loading }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        chat.catalogSleep = { _ in await chat.stop() }
+        await chat.start()
+        #expect(rowAsks().count == 1)
+        #expect(!chat.missing)
+        #expect(chat.loadError == nil)
+    }
+
     @Test func aRowTheHubDoesntHoldIsMissing() async throws {
         answer { _ in (404, Data(#"{"error": {"code": "unknown_session", "message": "no such session"}}"#.utf8)) }
         let chat = SessionChatModel(key: "claude:s1", hub: try local())
@@ -118,6 +128,21 @@ extension HubStubbed {
         #expect(hub.keys == .known(["claude:a", "codex:b"]))
         #expect(waits.withLock { $0 } == [.seconds(1)])
         #expect(hub.catalogRetry == nil)
+    }
+
+    @Test func anyOtherAnswerStartsTheWaitsAfresh() async throws {
+        let hub = try local()
+        let answers = Mutex<[(Int, Data)]>([Self.loading, (500, Data()), Self.loading])
+        HubStub.requests = []
+        HubStub.handler = { _ in answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+        let waits = Mutex<[Duration]>([])
+        // Each wait records itself; the ask after it is the test's.
+        hub.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await hub.refreshKeys()             // 503: waits 1 s, then asks
+        await hub.catalogRetry?.value       // 500: the run of 503s ends
+        await hub.refreshKeys()             // 503 again: from 1 s
+        await hub.catalogRetry?.value
+        #expect(Array(waits.withLock { $0 }.prefix(2)) == [.seconds(1), .seconds(1)])
     }
 
     @Test func theSessionsPageStopsAskingAfterEveryWait() async throws {

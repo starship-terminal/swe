@@ -362,6 +362,8 @@ public final class SessionChatModel {
                 guard gen == generation, let delay = later.popFirst() else { throw error }
                 await catalogSleep(delay)
                 try Task.checkCancellation()
+                // Stopped or opened again while waiting: no more asks.
+                guard gen == generation else { throw CancellationError() }
             }
         }
     }

@@ -269,6 +269,7 @@ public final class LocalHub {
         let metaMark = metaClock
         do {
             let (rows, machines) = try await client.sessionsAndMachines()
+            catalogRetriesLeft = nil
             hubRows = rows
             hubMachines = machines
             keys = .known(Set(rows.map(\.key)))
@@ -291,7 +292,6 @@ public final class LocalHub {
             metaLog.removeAll { $0.at <= metaMark }
             unread.reconcile(rows)
             overlay = read
-            catalogRetriesLeft = nil
         } catch let error as HubError where error.isCatalogLoading {
             // A hub that has just started and hasn't read its sessions
             // yet: what it listed before still stands, so the rows, pins
@@ -300,11 +300,13 @@ public final class LocalHub {
         } catch let error as HubError where error.isUnauthorized {
             // Only this client's credential: another call may have paired
             // again meanwhile.
+            catalogRetriesLeft = nil
             refused(client)
             keys = .unknown
             forgetRows()
         } catch let error as HubError where error.code == "network" {
             // A hub that stopped since: forget the address with the client.
+            catalogRetriesLeft = nil
             if current?.credential == client.credential { current = nil }
             keys = .unavailable
             forgetRows()
@@ -312,6 +314,7 @@ public final class LocalHub {
             // The page that asked went away: the hub didn't change.
             return
         } catch {
+            catalogRetriesLeft = nil
             keys = .unknown
             forgetRows()
         }
