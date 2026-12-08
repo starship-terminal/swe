@@ -57,8 +57,10 @@ def _agent_matches(agent_filter: str | None, keys: tuple[str, ...]) -> bool:
     return needle in keys
 
 
-def _load_cached_sessions() -> list[Session] | None:
-    """Load sessions from disk cache if fresh enough."""
+def _load_cached_sessions(agent: str | None = None) -> list[Session] | None:
+    """Load sessions from disk cache if fresh enough. Failures the scan
+    cached are recorded again, those of ``agent``'s parsers only when
+    given."""
     try:
         if not SESSION_CACHE_FILE.exists():
             return None
@@ -87,8 +89,13 @@ def _load_cached_sessions() -> list[Session] | None:
         # names them, and the hub keeps that harness's last rows.
         failed = data.get("failed") or {}
         if isinstance(failed, dict):
+            wanted = None if not agent else {
+                name for name, _p, keys in PARSER_REGISTRY
+                if _agent_matches(agent, keys)
+            }
             for tool, message in failed.items():
-                failures.record_message(str(tool), str(message))
+                if wanted is None or tool in wanted:
+                    failures.record_message(str(tool), str(message))
         return sessions
     except Exception:
         return None
@@ -164,7 +171,7 @@ def get_all_sessions(limit=10, agent=None, cwd=None, use_cache=False) -> list[Se
     When use_cache=True, reads from disk cache if fresh (within _CACHE_TTL).
     """
     if use_cache:
-        cached = _load_cached_sessions()
+        cached = _load_cached_sessions(agent)
         if cached is not None:
             sessions = cached
         else:
