@@ -59,8 +59,11 @@
           # The suite runs under unittest, not pytest: tests/conftest.py is a
           # pytest-only fixture and is never imported here. Every command
           # reads ~/.swe, so the check gets a throwaway HOME like CI does.
-          # One test inits a git repo to find a project root.
-          nativeCheckInputs = [ pkgs.git ];
+          # One test inits a git repo to find a project root. The folder-
+          # writer and Continue-in-SWE tests read the process table with
+          # `ps` and open files with `lsof`; the macOS build sandbox has
+          # neither on PATH (CI's Nix job runs on Linux and never saw it).
+          nativeCheckInputs = [ pkgs.git pkgs.ps pkgs.lsof ];
           checkPhase = ''
             runHook preCheck
             HOME="$(mktemp -d)" python -m unittest discover -s tests -p 'test_*.py'
