@@ -110,6 +110,19 @@ public struct HubClient: Sendable {
         return (reply.sessions, reply.machines ?? [])
     }
 
+    /// `GET /v1/sessions?key=`: one session's row, without the whole
+    /// list. Nil when the hub doesn't hold it (404 `unknown_session`);
+    /// a hub that hasn't read its sessions yet throws `catalog_loading`.
+    public func session(_ key: String) async throws -> HubSessionRow? {
+        do {
+            let reply = try await send(request("GET", "/v1/sessions", query: ["key": key]),
+                                       as: HubSessionsResponse.self)
+            return reply.sessions.first { $0.key == key }
+        } catch let error as HubError where error.status == 404 && error.code == "unknown_session" {
+            return nil
+        }
+    }
+
     /// The request id of the approval the hub still waits on for `key`.
     public func pendingApproval(_ key: String) async throws -> String? {
         let inbox = try await send(request("GET", "/v1/inbox"), as: HubInboxResponse.self)

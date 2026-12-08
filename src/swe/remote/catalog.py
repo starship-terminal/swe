@@ -938,6 +938,13 @@ class Catalog:
         return sorted(sessions + kept, key=lambda s: s.timestamp,
                       reverse=True)
 
+    @property
+    def read_once(self) -> bool:
+        """Whether any read has finished, so the rows list sessions at
+        all: False before the first refresh, and while every refresh's
+        read has failed whole."""
+        return self._never_read is not None
+
     def unread(self, key: str) -> bool:
         """True when a missing ``key`` proves nothing: no read has
         finished yet, or its harness's parser has failed on every read so

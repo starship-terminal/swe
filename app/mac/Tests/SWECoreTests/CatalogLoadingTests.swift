@@ -1,0 +1,137 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import SWECore
+
+/// A hub that has just started answers 503 `catalog_loading` until it has
+/// read its sessions. That is never proof a session is gone: the chat
+/// waits it out instead of closing, and the Sessions page keeps what the
+/// hub listed before.
+extension HubStubbed {
+@MainActor
+@Suite struct CatalogLoadingTests {
+    let scratch: TempDir
+    init() throws { scratch = try TempDir() }
+    var dir: URL { scratch.url }
+
+    nonisolated static let loading = (503, Data(#"{"error": {"code": "catalog_loading", "message": "the hub is still reading its sessions; try again shortly"}}"#.utf8))
+
+    func local() throws -> LocalHub {
+        let store = HubDeviceStore(url: dir.appending(path: "app-device.json"))
+        try store.save(HubCredential(deviceId: "d1", credential: "secret"), for: "127.0.0.1:8477")
+        return LocalHub(locator: FakeLocator(address: "127.0.0.1:8477"), store: store) {
+            HubClient(baseURL: $0, credential: $1, session: HubStub.session(), streamSession: HubStub.session())
+        }
+    }
+
+    /// Answers the chat's other reads; `row` answers `GET /v1/sessions`.
+    func answer(row: @escaping @Sendable (URLRequest) -> (Int, Data)) {
+        HubStub.requests = []
+        HubStub.handler = { req in
+            switch req.url?.path {
+            case "/v1/sessions": return row(req)
+            case "/v1/inbox": return (200, Data(#"{"items": []}"#.utf8))
+            case "/v1/sessions/claude:s1/messages":
+                return (200, Data(#"{"messages": [{"type": "message.appended", "seq": 1, "data": {"kind": "user", "text": "go"}}], "has_more": false}"#.utf8))
+            default: return (404, Data())
+            }
+        }
+    }
+
+    func open(_ chat: SessionChatModel) async {
+        await chat.start()
+        chat.stop()
+        await chat.settleReads()
+    }
+
+    func rowAsks() -> [URLRequest] {
+        HubStub.requests.filter { $0.url?.path == "/v1/sessions" }
+    }
+
+    @Test func theChatReadsOnlyItsOwnRow() async throws {
+        answer { _ in (200, Data(#"{"sessions": [{"key": "claude:s1"}]}"#.utf8)) }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        await open(chat)
+        #expect(!chat.missing)
+        #expect(chat.row?.key == "claude:s1")
+        #expect(rowAsks().map { HubStub.query($0)["key"] } == ["claude:s1"])
+    }
+
+    @Test func theChatWaitsOutAHubStillReadingItsSessions() async throws {
+        let asks = Mutex(0)
+        answer { _ in
+            asks.withLock { $0 += 1 }
+            return asks.withLock { $0 } <= 2 ? Self.loading
+                : (200, Data(#"{"sessions": [{"key": "claude:s1"}]}"#.utf8))
+        }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        let waits = Mutex<[Duration]>([])
+        chat.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await open(chat)
+        #expect(!chat.missing)
+        #expect(chat.loadError == nil)
+        #expect(chat.items.map(\.id) == ["m1"])
+        #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2)])
+    }
+
+    @Test func aHubStillReadingAfterEveryWaitIsAnErrorNotAMissingSession() async throws {
+        answer { _ in Self.loading }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        chat.catalogRetryDelays = [.zero, .zero]
+        chat.catalogSleep = { _ in }
+        await open(chat)
+        #expect(!chat.missing)
+        #expect(chat.loadError == "The hub is still reading its sessions. Try again shortly.")
+        #expect(rowAsks().count == 3)
+    }
+
+    @Test func aRowTheHubDoesntHoldIsMissing() async throws {
+        answer { _ in (404, Data(#"{"error": {"code": "unknown_session", "message": "no such session"}}"#.utf8)) }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        await open(chat)
+        #expect(chat.missing)
+        #expect(chat.loadError == "The hub doesn't list this session.")
+    }
+
+    @Test func theSessionsPageKeepsWhatTheHubListedWhileItReads() async throws {
+        let hub = try local()
+        let answers = Mutex<[(Int, Data)]>([
+            (200, Data(#"{"sessions": [{"key": "claude:a", "model": "claude-opus-4-5", "pinned": true, "pinned_at": 1}]}"#.utf8)),
+            Self.loading,
+            (200, Data(#"{"sessions": [{"key": "claude:a"}, {"key": "codex:b"}]}"#.utf8)),
+        ])
+        HubStub.requests = []
+        HubStub.handler = { _ in answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+        let waits = Mutex<[Duration]>([])
+        hub.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await hub.refreshKeys()
+        #expect(hub.keys == .known(["claude:a"]))
+        // The hub restarted: rows, model and pin stay; the list is asked
+        // for again.
+        await hub.refreshKeys()
+        #expect(hub.keys == .known(["claude:a"]))
+        #expect(hub.hubRows.map(\.key) == ["claude:a"])
+        #expect(hub.model(for: "claude:a") == "claude-opus-4-5")
+        #expect(hub.overlay["claude:a"]?.pinned == true)
+        let retry = try #require(hub.catalogRetry)
+        await retry.value
+        #expect(hub.keys == .known(["claude:a", "codex:b"]))
+        #expect(waits.withLock { $0 } == [.seconds(1)])
+        #expect(hub.catalogRetry == nil)
+    }
+
+    @Test func theSessionsPageStopsAskingAfterEveryWait() async throws {
+        let hub = try local()
+        HubStub.requests = []
+        HubStub.handler = { _ in Self.loading }
+        hub.catalogRetryDelays = [.zero]
+        hub.catalogSleep = { _ in }
+        await hub.refreshKeys()
+        await hub.catalogRetry?.value
+        // One ask, one more after the only wait, then no more.
+        #expect(HubStub.requests.count == 2)
+        #expect(hub.catalogRetry == nil)
+        #expect(hub.keys == .unknown)
+    }
+}
+}
