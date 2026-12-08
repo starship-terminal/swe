@@ -289,7 +289,7 @@ answer with (`hub.py` `_send_message`, `_kept`, `_forward`;
 | 409 | `not_kept` | a `require_keeper` post (G31) reached a session no keeper holds; nothing was stored or queued | a first post: `waiting`, tried again; a repeat: `failed`, may or may not have been sent |
 | 422 | `bad_command`, `bad_attachment` | the command or an attachment is invalid | `failed`, the hub's message |
 | 429 | `backlog_full` | too many waiting, before this one was queued | retried, any path |
-| 425 | `catalog_loading` | a hub that has just started has not read its sessions yet, before anything was read or stored (`hub.py` `_known_row`) | retried, any path |
+| 425 | `catalog_loading` | the hub has not read the session's harness yet (it has just started, or that harness's parser has failed on every read, for up to 10 minutes), before anything was read or stored (`hub.py` `_known_row`) | retried, any path |
 | 503 | `store_failed` | the hub's store could not record it. Not always "nothing was applied": a satellite's keeper route answers it from `get_command` after `record_command` stored the command, and its `_flush` may have delivered it (`agent.py`) | `failed`, may or may not have been sent |
 | 503 | `keeper_failed` | the keeper did not answer, possibly after the request reached it ("not known to have been applied") | `failed`, may or may not have been sent |
 | 503 | any other code | not known | `failed`, the same |
@@ -305,7 +305,7 @@ earlier post of it that may have been applied carried that too:
 | Answer | Why nothing was stored | Then |
 |---|---|---|
 | 429 `backlog_full` (local legacy route, a satellite's forwarded post) | refused before the send was queued (`hub.py` `_send_message` checks `MAX_SEND_BACKLOG` first; `queue_command` returned nothing) | tried again with backoff |
-| 425 `catalog_loading` | a hub that has just started answers it before its first catalog read lands, before the route reads the body (`hub.py` `_known_row`) | tried again with backoff |
+| 425 `catalog_loading` | answered before the route reads the body while the hub has not read the session's harness: before its first catalog read lands, or while that harness's parser has failed on every read (at most 10 minutes, `catalog.KEEP_FAILED_S`) (`hub.py` `_known_row`) | tried again with backoff |
 | 401, 403 | the credential is checked before the body is read | paused until `wake()`, then tried again |
 | 409 `not_kept` to a keeper-only post | the legacy routes refuse a `require_keeper` body before they queue anything | tried again with backoff; the next claim reads the row again |
 

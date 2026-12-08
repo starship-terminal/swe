@@ -200,6 +200,29 @@ class SessionsAggregatorTest(unittest.TestCase):
                     {"codex": "RuntimeError: bad transcript"})
                 self.assertIn("codex", failures.snapshot())
 
+    def test_a_cache_read_for_one_agent_reports_only_its_failures(self):
+        from swe.sessions import failures
+
+        def broken():
+            raise RuntimeError("bad transcript")
+        registry = [("claude", lambda: [], ("claude",)),
+                    ("codex", broken, ("codex",))]
+        failures.clear()
+        self.addCleanup(failures.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "session_cache.json"
+            with patch("swe.sessions.aggregator.SESSION_CACHE_FILE",
+                       cache_file), \
+                    patch("swe.sessions.aggregator.PARSER_REGISTRY",
+                          registry):
+                get_all_sessions(limit=None, use_cache=True)
+                mark = failures.generation()
+                get_all_sessions(limit=None, use_cache=True, agent="claude")
+                self.assertEqual(failures.failed_since(mark), {})
+                get_all_sessions(limit=None, use_cache=True, agent="codex")
+                self.assertEqual(set(failures.failed_since(mark)),
+                                 {"codex"})
+
     def test_a_clean_scan_caches_no_failures(self):
         import json
         from swe.sessions import failures
@@ -238,8 +261,11 @@ class FailuresSinceTest(unittest.TestCase):
         f.record("cursor", NameError("enc_dir"))
         self.assertEqual(f.failed_since(mark), {
             "codex": "ValueError: x", "cursor": "NameError: enc_dir"})
+        # A clear on another thread mid-scan (usage.session_counts) must
+        # not hide this scan's failures; it empties the footer only.
         f.clear()
-        self.assertEqual(f.failed_since(mark), {})
+        self.assertEqual(f.snapshot(), {})
+        self.assertEqual(set(f.failed_since(mark)), {"codex", "cursor"})
 
 
 if __name__ == "__main__":
