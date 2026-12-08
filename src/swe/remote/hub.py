@@ -952,6 +952,10 @@ class HubState:
             # bus with no listener and never reach the phone.
             notifier.subscribe()
             targets.append((notifier.run, "remote-notify"))
+        # Before the thread starts, not in it: a request served before
+        # the loop's first line would otherwise skip the catalog wait
+        # and answer from the empty, never-refreshed catalog.
+        self._catalog_running = True
         for target, name in targets:
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
@@ -1236,6 +1240,12 @@ class HubState:
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
 
+    def catalog_loading(self) -> bool:
+        """True while the catalog loop runs but its first refresh has
+        not landed: the catalog holds no rows yet, so a key missing from
+        it says nothing about whether the session exists."""
+        return self._catalog_running and self.catalog.refreshed_at == 0
+
     def _catalog_refreshed(self) -> None:
         with self._catalog_done:
             self._catalog_done.notify_all()
@@ -1447,6 +1457,46 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_error(self, status: int, code: str, message: str) -> None:
         self._send_json(status, protocol.error(code, message))
+
+    def _known_row(self, key: str, waited: bool = False,
+                   write: bool = False) -> dict | None:
+        """The catalog row for ``key``, or None once the request has
+        been refused for want of one.
+
+        A key the catalog doesn't hold, when the catalog is stale
+        (``fresh_catalog``: older than CATALOG_STALE_S, as on a hub that
+        has just started and holds no rows until its first refresh
+        lands), waits once for a refresh, bounded by its timeout, and is
+        looked up again. Still missing, it is ``404 unknown_session``;
+        but while that first refresh is still running it is
+        ``catalog_loading`` instead, since a client takes 404 as "the
+        session is gone" and stops, and a large catalog's first refresh
+        can outlast the wait. That is 503 for a read, which every client
+        retries, and 425 for a write (``write``): nothing was stored,
+        and a message client reads 425 as "not now, send it again" where
+        a 5xx means "may or may not have been sent".
+        ``waited``: the caller has just waited for a fresh catalog
+        itself, so this looks once and doesn't wait again."""
+        row = self._state.catalog.row_for(key)
+        if row is not None:
+            return row
+        if not waited:
+            self._state.fresh_catalog()
+        # Read before the last lookup: a refresh swaps the rows in
+        # before it sets ``refreshed_at``, so "not loading" here means
+        # the lookup below sees the landed rows. Read after, a refresh
+        # landing between the two would turn a held session into 404.
+        loading = self._state.catalog_loading()
+        row = self._state.catalog.row_for(key)
+        if row is not None:
+            return row
+        if loading:
+            self._send_error(
+                425 if write else 503, "catalog_loading",
+                "the hub is still reading its sessions; try again shortly")
+        else:
+            self._send_error(404, "unknown_session", "no such session")
+        return None
 
     def _refuse_unless_kept(self, body: dict) -> bool:
         """Answer 409 ``not_kept`` for a message whose body says
@@ -2654,15 +2704,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._slash_commands(key)
                 return
             if sep and action in {"events", "messages", "snapshot"}:
-                if self._state.catalog.row_for(key) is None:
-                    self._send_error(
-                        404, "unknown_session", "no such session"
-                    )
+                row = self._known_row(key)
+                if row is None:
                     return
                 # Sessions past the background tail cap get a tailer on
                 # demand so an opened chat isn't an empty journal.
                 session = self._state.catalog.session_for(key)
-                row = self._state.catalog.row_for(key) or {}
                 if session is not None:
                     self._state.tail_manager.ensure(
                         key, session, str(row.get("status") or "")
@@ -2701,10 +2748,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._preview(key, args)
                 return
             if sep and action == "queue":
-                if self._state.catalog.row_for(key) is None:
-                    self._send_error(
-                        404, "unknown_session", "no such session"
-                    )
+                if self._known_row(key) is None:
                     return
                 # A satellite session's sends never wait on the hub, so
                 # its list is honestly empty.
@@ -2971,9 +3015,8 @@ class _Handler(BaseHTTPRequestHandler):
             stem = path[len("/v1/sessions/"):]
             key_part, _, action = stem.rpartition("/")
             key = unquote(key_part)
-            row = self._state.catalog.row_for(key)
+            row = self._known_row(key, write=True)
             if row is None:
-                self._send_error(404, "unknown_session", "no such session")
                 return
             if action == "fork":  # hub or satellite: fork.py routes it
                 self._send_json(*fork_mod.request(
@@ -3099,9 +3142,8 @@ class _Handler(BaseHTTPRequestHandler):
         """``GET /v1/sessions/{id}/files?q=&limit=``: paths under the
         session's working folder for the prompt box's ``@`` menu
         (``files.py``)."""
-        row = self._state.catalog.row_for(key)
+        row = self._known_row(key)
         if row is None:
-            self._send_error(404, "unknown_session", "no such session")
             return
         try:
             body = files_mod.for_session(
@@ -3121,9 +3163,8 @@ class _Handler(BaseHTTPRequestHandler):
         ``.htm`` or ``.svg`` file from the session's working folder, as
         it is on disk now, for the phone's Preview sheet
         (``preview.py``)."""
-        row = self._state.catalog.row_for(key)
+        row = self._known_row(key)
         if row is None:
-            self._send_error(404, "unknown_session", "no such session")
             return
         try:
             got = preview_mod.for_session(
@@ -4525,9 +4566,8 @@ class _Handler(BaseHTTPRequestHandler):
         for that was most of the cost."""
         # The same freshness wait as the whole list after low power.
         self._state.fresh_catalog()
-        row = self._state.catalog.row_for(key)
+        row = self._known_row(key, waited=True)
         if row is None:
-            self._send_error(404, "unknown_session", "no such session")
             return
         machine_id = row.get("machine_id")
         machines = catalog_mod.peek_machines(self._state.home)
@@ -4539,9 +4579,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _slash_commands(self, key: str) -> None:
         """``GET /v1/sessions/{key}/commands``: the "/" menu (``slash.py``)."""
-        row = self._state.catalog.row_for(key)
+        row = self._known_row(key)
         if row is None:
-            self._send_error(404, "unknown_session", "no such session")
             return
         if row.get("remote"):
             body = slash.for_remote_row(self._state.home, key, row)

@@ -30,10 +30,11 @@ def _session(sid="s1", tool="claude", path="/tmp/proj", ts=0):
 
 class _Server:
     def __init__(self, sessions=None, statuses=None, home=None,
-                 runtime=None):
+                 runtime=None, refreshed=True):
         """``home`` is a folder the caller owns (a second hub over the
         same state); ``runtime`` goes to ``HubState`` (the session
-        runtime's options)."""
+        runtime's options). ``refreshed=False`` serves before the
+        catalog's first refresh, as a hub that has just started."""
         # Removed by stop(), or when the object goes if a test never stops it.
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True) \
             if home is None else None
@@ -48,8 +49,9 @@ class _Server:
         # Nor the network: pages price from the bundled LiteLLM snapshot
         # instead of downloading the live list on the first ledger read.
         self.state.webapp.download_prices = False
-        self.state.catalog.refresh()
-        self.state.tail_manager.sync(self.state.catalog.tail_rows())
+        if refreshed:
+            self.state.catalog.refresh()
+            self.state.tail_manager.sync(self.state.catalog.tail_rows())
         self.server = make_server(self.state, "127.0.0.1", 0)
         self.port = self.server.server_address[1]
         # shutdown() waits for the next poll; the default 0.5 s is paid by
@@ -228,6 +230,177 @@ class TestEndpoints(HubBase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(data)["items"], [])
+
+
+class TestJustStartedHub(unittest.TestCase):
+    """A hub that has just started serves before its catalog's first
+    refresh lands, and until then holds no rows. A session it holds
+    must not be answered ``404 unknown_session`` in that window: the
+    web session view reads 404 as "This session no longer exists" and
+    never retries."""
+
+    def setUp(self):
+        self.srv = _Server(sessions=[_session()], refreshed=False)
+        self.addCleanup(self.srv.stop)
+        cred = self.srv.pair()
+        self.auth = {"Authorization": f"Bearer {cred['credential']}"}
+        state = self.srv.state
+        # The catalog loop runs; its first refresh has not landed.
+        state._catalog_running = True
+        self.assertIsNone(state.catalog.row_for("claude:s1"))
+        # Counts requests that reached the catalog wait.
+        self.waiting = threading.Semaphore(0)
+        real = state.fresh_catalog
+
+        def fresh_catalog(*args, **kwargs):
+            self.waiting.release()
+            return real(*args, **kwargs)
+        state.fresh_catalog = fresh_catalog
+
+    def _first_refresh_once_waited_on(self, requests):
+        """The catalog loop: the first refresh lands once ``requests``
+        requests are waiting for it (or after a few seconds)."""
+        state = self.srv.state
+
+        def loop():
+            for _ in range(requests):
+                self.waiting.acquire(timeout=3)
+            state.catalog.refresh()
+            state._catalog_refreshed()
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+
+    def _status(self, path, headers=None, out=None):
+        """GET ``path``; the status only (a stream is closed at once)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port,
+                                          timeout=8)
+        try:
+            conn.request("GET", path, headers={**self.auth,
+                                               **(headers or {})})
+            resp = conn.getresponse()
+            body = b"" if resp.status == 200 and "events" in path \
+                else resp.read()
+            if out is not None:
+                out[path] = (resp.status, body)
+            return resp.status, body
+        finally:
+            conn.close()
+
+    def test_snapshot_and_v2_events_wait_for_the_first_refresh(self):
+        self._first_refresh_once_waited_on(2)
+        got = {}
+        paths = ("/v1/sessions/claude:s1/snapshot",
+                 "/v1/sessions/claude:s1/events?v=2")
+        threads = [threading.Thread(target=self._status, args=(p,),
+                                    kwargs={"out": got}, daemon=True)
+                   for p in paths]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual({p: got[p][0] for p in paths},
+                         {p: 200 for p in paths}, got)
+
+    def test_every_per_session_read_waits_for_the_first_refresh(self):
+        for action in ("messages", "messages?v=2", "queue", "commands",
+                       "files?q=", "preview?path=x.html"):
+            with self.subTest(action=action):
+                self.srv.state.catalog._table = ([], {})
+                self.srv.state.catalog._status_as_of = 0.0
+                self._first_refresh_once_waited_on(1)
+                status, body = self._status(
+                    f"/v1/sessions/claude:s1/{action}")
+                # A missing preview file is its own 404 (not_found).
+                self.assertNotIn(b"unknown_session", body)
+                self.assertNotIn(status, (503,), body)
+
+    def test_a_write_waits_for_the_first_refresh(self):
+        self._first_refresh_once_waited_on(1)
+        status, data = self.srv.request(
+            "POST", "/v1/sessions/claude:s1/message", body={"text": "hi"},
+            headers=self.auth)
+        # The session is known: refused because no keeper drives it.
+        self.assertEqual(status, 409, data)
+        self.assertEqual(json.loads(data)["error"]["code"], "not_attached")
+
+    def test_unknown_key_is_still_404_once_the_catalog_has_landed(self):
+        self._first_refresh_once_waited_on(1)
+        status, data = self._status("/v1/sessions/claude:nope/snapshot")
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "unknown_session")
+        # A fresh catalog: an unknown key is answered at once.
+        started = time.monotonic()
+        status, _ = self._status("/v1/sessions/claude:nope/events?v=2")
+        self.assertEqual(status, 404)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_first_refresh_past_the_wait_is_503_not_404(self):
+        # The first refresh of a large catalog can outlast the wait;
+        # "not loaded yet" is worth retrying, unlike "no such session".
+        state = self.srv.state
+        real = HubState.fresh_catalog
+        state.fresh_catalog = \
+            lambda *a, **kw: real(state, timeout=0.2)
+        status, data = self._status("/v1/sessions/claude:s1/snapshot")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+
+    def test_a_write_past_the_wait_is_425_nothing_stored(self):
+        # 425 is "not now, send it again" to the web outbox; a 5xx would
+        # read as "may or may not have been sent".
+        state = self.srv.state
+        real = HubState.fresh_catalog
+        state.fresh_catalog = \
+            lambda *a, **kw: real(state, timeout=0.2)
+        status, data = self.srv.request(
+            "POST", "/v1/sessions/claude:s1/message",
+            body={"text": "hi", "client_id": "c1"}, headers=self.auth)
+        self.assertEqual(status, 425, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+        self.assertEqual(state.waiting.list("claude:s1"), [])
+
+    def test_a_refresh_landing_after_the_wait_is_never_404(self):
+        # The wait ends with the first refresh still running; it lands
+        # between the last lookup and the loading check.
+        state = self.srv.state
+        state.fresh_catalog = lambda *a, **kw: None
+        real_row_for = state.catalog.row_for
+        lookups = []
+
+        def row_for(key):
+            row = real_row_for(key)
+            lookups.append(row)
+            if len(lookups) == 2:
+                state.catalog.refresh()
+            return row
+        state.catalog.row_for = row_for
+        status, data = self._status("/v1/sessions/claude:s1/snapshot")
+        self.assertEqual(lookups[:2], [None, None])
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+
+    def test_start_marks_the_catalog_loop_running_before_it_starts(self):
+        # A request served before the loop thread's first line must
+        # still wait: start() says the loop runs, not the loop itself.
+        state = HubState(temp_dir(self))
+        for loop in ("_catalog_loop", "_tail_loop", "_search_index_loop"):
+            setattr(state, loop, lambda: None)
+        state.start()
+        self.addCleanup(state.stop)
+        self.assertTrue(state._catalog_running)
+        self.assertTrue(state.catalog_loading())
+
+    def test_a_hub_without_a_catalog_loop_never_waits(self):
+        self.srv.state._catalog_running = False
+        started = time.monotonic()
+        status, _ = self._status("/v1/sessions/claude:s1/snapshot")
+        self.assertEqual(status, 404)
+        self.assertLess(time.monotonic() - started, 2)
 
 
 class _AttachedServer(_Server):
