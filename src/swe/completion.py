@@ -151,6 +151,9 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
         ("--yes", "Purge without a prompt"),
         ("--account=", "The home the purged id is in: an account id or default"),
         ("--sweep-tmp", "Remove temp files a crashed copy or restore left"),
+        ("--dry-run", "Run a pass but hand nothing over; show what would go"),
+        ("--handover=", "Hand stale transcripts over to swe's copy: on or off"),
+        ("--handover-days=", "Days without a write before handover (0 is off)"),
         ("--json", "Print the mirror status as JSON"),
     ],
     "session restore": [

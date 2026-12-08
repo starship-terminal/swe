@@ -74,6 +74,9 @@ class LedgerMirrorCase(unittest.TestCase):
         patch = mock.patch.object(mirror, "_clone", side_effect=OSError(95, "no clone"))
         patch.start()
         self.addCleanup(patch.stop)
+        # Dated fixtures: keep handover (which removes a source untouched
+        # for 30 days) off, as test_transcript_mirror's MirrorCase does.
+        mirror.set_handover(self.home, enabled=False)
 
     # -- transcripts -------------------------------------------------------
 

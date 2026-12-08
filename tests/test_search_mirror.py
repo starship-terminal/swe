@@ -84,6 +84,9 @@ class MirrorSearchCase(unittest.TestCase):
         patch = mock.patch.object(mirror, "_clone", side_effect=OSError(95, "no clone"))
         patch.start()
         self.addCleanup(patch.stop)
+        # Dated fixtures: keep handover (which removes a source untouched
+        # for 30 days) off, as test_transcript_mirror's MirrorCase does.
+        mirror.set_handover(self.home, enabled=False)
 
     # -- transcripts -------------------------------------------------------
 
@@ -351,6 +354,7 @@ class LiveSessionsTests(MirrorSearchCase):
         baseline = self.view(live)
         self.assertTrue(baseline[0] and baseline[1])
         shutil.rmtree(self.mirror_root)  # no mirror at all, not even its switch
+        mirror.set_handover(self.home, enabled=False)  # but no handover of the dated fixtures
 
         # A pruned session beside the live ones, so the copy step has work.
         gone = self.claude(GONE_ID, "gone work", folder="-work-c")
@@ -957,6 +961,7 @@ class CostTests(MirrorSearchCase):
         def listings(n):
             self.home = temp_dir(self).resolve()
             self.mirror_root = transcripts_dir_for(self.home)
+            mirror.set_handover(self.home, enabled=False)
             self.prune(n)
             self.index()
             calls = []

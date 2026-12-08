@@ -259,6 +259,14 @@ def mirror_lines(audit: dict | None) -> list[tuple[str, str]]:
             ("orphans", f"{_count(_num(audit.get('orphaned')), 'orphan')} "
                         f"({_size(_num(audit.get('orphaned_bytes')))}), kept after "
                         "the harness deleted the source")]
+    handover = audit.get("handover") if isinstance(audit.get("handover"), dict) else {}
+    if handover.get("enabled"):
+        state = f"on, after {_num(handover.get('days')):,} days without a write"
+    else:
+        state = "off"
+    rows.append(("handover", f"{state} · {_count(_num(audit.get('handed_over')), 'transcript')} "
+                             f"handed over ({_size(_num(audit.get('handed_over_bytes')))}), "
+                             "swe's copy the only one"))
     last = audit.get("last_pass")
     if isinstance(last, dict) and last:
         import time
@@ -267,8 +275,10 @@ def mirror_lines(audit: dict | None) -> list[tuple[str, str]]:
         when = (time.strftime("%Y-%m-%d %H:%M", time.localtime(finished)) if finished > 0
                 else "at an unknown time")
         made = _num(last.get("copied")) + _num(last.get("cloned"))
+        handed = _num(last.get("handed_over"))
         rows.append(("last pass", f"{when} · {_count(_num(last.get('files')), 'file')}, "
-                                  f"{made:,} copied, {_num(last.get('failed')):,} failed"))
+                                  f"{made:,} copied, {_num(last.get('failed')):,} failed"
+                                  + (f", {handed:,} handed over" if handed else "")))
     else:
         rows.append(("last pass", "none yet"))
     return rows
