@@ -291,6 +291,7 @@ answer with (`hub.py` `_send_message`, `_kept`, `_forward`;
 | 429 | `backlog_full` | too many waiting, before this one was queued | retried, any path |
 | 503 | `store_failed` | the hub's store could not record it. Not always "nothing was applied": a satellite's keeper route answers it from `get_command` after `record_command` stored the command, and its `_flush` may have delivered it (`agent.py`) | `failed`, may or may not have been sent |
 | 503 | `keeper_failed` | the keeper did not answer, possibly after the request reached it ("not known to have been applied") | `failed`, may or may not have been sent |
+| 503 | `catalog_loading` | a hub that has just started has not read its sessions yet; nothing was stored or queued | `failed`, as any other 503 code |
 | 503 | any other code | not known | `failed`, the same |
 | 408, 500, 502, 504, other 5xx, no answer | | a proxy, a crash, a timeout, a lost connection | `failed`, the same |
 

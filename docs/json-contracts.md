@@ -106,6 +106,13 @@ to phone clients over Tailscale, auth'd by a paired device credential
 "machine", "seq", "ts", "data"}`; `seq` is per-session and `?last=seq`
 replays the journal.
 
+A per-session route (`/v1/sessions/{key}/...` and `GET /v1/sessions?key=`)
+whose key the catalog doesn't hold waits once for a fresh catalog (up to
+5 s) before it answers `404 unknown_session`. A hub that has just started
+holds no rows until its first catalog read lands; while that read is still
+running after the wait, the answer is `503 catalog_loading` (ask again)
+instead of 404, so a client never hears that a session it holds is gone.
+
 | Route | Returns |
 |---|---|
 | `GET /v1/status` | `{ok, v, protocols, features, boot_id, session_view}` (unauthenticated reachability check). `v` is 1; `protocols` is `[1, 2]`; `features` lists `sync_v2`, `snapshot`, `live_resume`, `delta_offset`, `ping`, `command_id`, and, when the hub runs sessions through keepers (its session runtime's store is open), `require_keeper`, `command_lookup` and `session_runtime`; `boot_id` is a random id that is new for every hub process. `session_view` (G14) is `true` when `remote.session_view` was on at the hub's start and its runtime opened, which is when the web app opens its React session view; a hub from before G14 leaves it out, which reads as off. Nothing names the machine. Schema: `Status` in `src/swe/remote/schema/session_v2.json` |
