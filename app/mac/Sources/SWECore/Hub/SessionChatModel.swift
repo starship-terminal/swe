@@ -144,6 +144,12 @@ public final class SessionChatModel {
     /// returns at once.
     var modelRetryDelays: [Duration] = [.seconds(6), .seconds(6)]
     var modelSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// How long opening the chat waits, in turn, while a hub that has
+    /// just started is still reading its sessions (503
+    /// `catalog_loading`): about half a minute in all, longer than a
+    /// first read takes. Tests pass a sleeper that returns at once.
+    var catalogRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
+    var catalogSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// How long a read waits after a live message, so a burst of them
     /// posts one `POST .../read` (`UnreadDots.swift`).
     static let readDebounce: Duration = .seconds(3)
@@ -263,9 +269,9 @@ public final class SessionChatModel {
         commands.warm()
         loading = items.isEmpty
         do {
-            let rows = try await hub.withClient { try await $0.sessions() }
+            let found = try await openingRow(gen)
             guard gen == generation else { return }
-            guard let row = rows.first(where: { $0.key == key }) else {
+            guard let row = found else {
                 missing = true
                 throw HubError(status: 404, code: "unknown_session", message: HubError.friendly(
                     code: "unknown_session", fallback: nil, status: 404))
@@ -340,6 +346,26 @@ public final class SessionChatModel {
         // the kept list fills it again at once on the next open.
         commands.reset()
         mentions.reset()
+    }
+
+    /// The session's row as the hub holds it (`GET /v1/sessions?key=`),
+    /// nil when it doesn't. A hub that has just started answers
+    /// `catalog_loading` until it has read its sessions; that is asked
+    /// again after each of `catalogRetryDelays`, since a missing row
+    /// closes the chat.
+    private func openingRow(_ gen: Int) async throws -> HubSessionRow? {
+        var later = catalogRetryDelays[...]
+        while true {
+            do {
+                return try await hub.withClient { [key] in try await $0.session(key) }
+            } catch let error as HubError where error.isCatalogLoading {
+                guard gen == generation, let delay = later.popFirst() else { throw error }
+                await catalogSleep(delay)
+                try Task.checkCancellation()
+                // Stopped or opened again while waiting: no more asks.
+                guard gen == generation else { throw CancellationError() }
+            }
+        }
     }
 
     /// Reads the hub's row again for the model alone. The chat reads its

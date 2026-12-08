@@ -417,6 +417,9 @@ public struct HubError: LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? { message }
     public var isUnauthorized: Bool { status == 401 }
+    /// The hub has just started and hasn't read its sessions yet: ask
+    /// again shortly. Never proof that a session is gone.
+    public var isCatalogLoading: Bool { code == "catalog_loading" }
 
     static let unreachable = HubError(status: 0, code: "network",
                                       message: "Can't reach this Mac's hub. Check Settings › Remote.")
@@ -433,6 +436,7 @@ public struct HubError: LocalizedError, Equatable, Sendable {
         switch code {
         case "unauthorized": "The hub no longer knows this app. Open the session again to reconnect."
         case "unknown_session": "The hub doesn't list this session."
+        case "catalog_loading": "The hub is still reading its sessions. Try again shortly."
         case "pair_failed": "The hub refused the pairing token. Try again."
         case "not_attached": "This session is read-only until you attach it."
         case "not_idle": "The session is mid-turn. Attach once it's idle."

@@ -1240,6 +1240,12 @@ class HubState:
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
 
+    def catalog_unlisted(self) -> bool:
+        """True while the catalog loop runs but no read has finished:
+        the rows are empty, so a whole list now would tell a client
+        every session it holds is gone."""
+        return self._catalog_running and not self.catalog.read_once
+
     def catalog_loading(self, key: str) -> bool:
         """True while the catalog loop runs but hasn't read ``key``'s
         harness yet: before its first refresh lands, or while that
@@ -2486,6 +2492,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/sessions":
             self._state.fresh_catalog()
+            if self._state.catalog_unlisted():
+                # An empty list would read as "every session is gone":
+                # clients drop open chats, staged files and read marks
+                # for rows it lacks. 503 keeps what they have.
+                self._send_error(
+                    503, "catalog_loading",
+                    "the hub is still reading its sessions; try again "
+                    "shortly")
+                return
             self._send_json(200, {
                 "sessions": readstate.annotate(
                     self._state.home, device_id, self._state.catalog.rows()),

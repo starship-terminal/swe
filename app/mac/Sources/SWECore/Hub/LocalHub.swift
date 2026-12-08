@@ -125,6 +125,15 @@ public final class LocalHub {
     /// answer the way `pins` does for unconfirmed pin choices.
     var metaLog: [(at: Int, key: String, reply: HubMetaReply)] = []
     var metaClock = 0
+    /// How long `refreshKeys` waits, in turn, before it asks a hub that
+    /// has just started again (503 `catalog_loading`): about half a
+    /// minute in all. Tests pass a sleeper that returns at once.
+    var catalogRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
+    var catalogSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The waits left for this run of `catalog_loading` answers, and the
+    /// ask waiting on the next one.
+    private var catalogRetriesLeft: ArraySlice<Duration>?
+    private(set) var catalogRetry: Task<Void, Never>?
 
     /// The hub's base once a client exists — scopes kept command lists,
     /// so a repointed hub never shows the last hub's answers.
@@ -260,6 +269,7 @@ public final class LocalHub {
         let metaMark = metaClock
         do {
             let (rows, machines) = try await client.sessionsAndMachines()
+            catalogRetriesLeft = nil
             hubRows = rows
             hubMachines = machines
             keys = .known(Set(rows.map(\.key)))
@@ -282,14 +292,21 @@ public final class LocalHub {
             metaLog.removeAll { $0.at <= metaMark }
             unread.reconcile(rows)
             overlay = read
+        } catch let error as HubError where error.isCatalogLoading {
+            // A hub that has just started and hasn't read its sessions
+            // yet: what it listed before still stands, so the rows, pins
+            // and read marks stay, and the list is asked for again.
+            askAgainWhileLoading()
         } catch let error as HubError where error.isUnauthorized {
             // Only this client's credential: another call may have paired
             // again meanwhile.
+            catalogRetriesLeft = nil
             refused(client)
             keys = .unknown
             forgetRows()
         } catch let error as HubError where error.code == "network" {
             // A hub that stopped since: forget the address with the client.
+            catalogRetriesLeft = nil
             if current?.credential == client.credential { current = nil }
             keys = .unavailable
             forgetRows()
@@ -297,8 +314,28 @@ public final class LocalHub {
             // The page that asked went away: the hub didn't change.
             return
         } catch {
+            catalogRetriesLeft = nil
             keys = .unknown
             forgetRows()
+        }
+    }
+
+    /// Asks for the list again after the next of `catalogRetryDelays`,
+    /// unless an ask already waits or the delays are used up.
+    private func askAgainWhileLoading() {
+        guard catalogRetry == nil else { return }
+        var left = catalogRetriesLeft ?? catalogRetryDelays[...]
+        guard let delay = left.popFirst() else {
+            catalogRetriesLeft = nil
+            return
+        }
+        catalogRetriesLeft = left
+        let sleep = catalogSleep
+        catalogRetry = Task { [weak self] in
+            await sleep(delay)
+            guard let self, !Task.isCancelled else { return }
+            self.catalogRetry = nil
+            await self.refreshKeys()
         }
     }
 

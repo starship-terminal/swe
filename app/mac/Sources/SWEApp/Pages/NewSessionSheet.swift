@@ -481,7 +481,16 @@ struct NewSessionSheet: View {
         localMachineId = await offMain { IssueResolve.localMachineId(home: home) }
         do {
             async let machinesCall = app.hub.withClient { try await $0.machines() }
-            async let sessionsCall = app.hub.withClient { try await $0.sessions() }
+            // The rows only suggest a folder and harness: a hub still
+            // reading its sessions after a start (503 catalog_loading)
+            // offers none rather than block the sheet.
+            async let sessionsCall = app.hub.withClient { client -> [HubSessionRow] in
+                do {
+                    return try await client.sessions()
+                } catch let error as HubError where error.isCatalogLoading {
+                    return []
+                }
+            }
             let (listed, rows) = try await (machinesCall, sessionsCall)
             listedMachines = listed
             machines = NewSessionOptions.machines(listed)

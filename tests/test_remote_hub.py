@@ -348,6 +348,38 @@ class TestJustStartedHub(unittest.TestCase):
         self.assertEqual(json.loads(data)["error"]["code"],
                          "catalog_loading")
 
+    def test_the_whole_list_waits_for_the_first_refresh(self):
+        self._first_refresh_once_waited_on(1)
+        status, data = self._status("/v1/sessions")
+        self.assertEqual(status, 200, data)
+        self.assertEqual([r["key"] for r in json.loads(data)["sessions"]],
+                         ["claude:s1"])
+
+    def test_the_whole_list_past_the_wait_is_503_not_empty(self):
+        # An empty list reads as "every session is gone": clients drop
+        # open chats, staged files and read marks for rows it lacks.
+        state = self.srv.state
+        real = HubState.fresh_catalog
+        state.fresh_catalog = \
+            lambda *a, **kw: real(state, timeout=0.2)
+        status, data = self._status("/v1/sessions")
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+        # A read that fails whole lists nothing either.
+        state.catalog._fetch = lambda: (_ for _ in ()).throw(OSError("x"))
+        state.catalog.refresh()
+        self.assertEqual(self._status("/v1/sessions")[0], 503)
+        state.catalog._fetch = lambda: [_session()]
+        state.catalog.refresh()
+        self.assertEqual(self._status("/v1/sessions")[0], 200)
+
+    def test_a_hub_without_a_catalog_loop_lists_at_once(self):
+        self.srv.state._catalog_running = False
+        status, data = self._status("/v1/sessions")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["sessions"], [])
+
     def test_a_write_past_the_wait_is_425_nothing_stored(self):
         # 425 is "not now, send it again" to the web outbox; a 5xx would
         # read as "may or may not have been sent".
