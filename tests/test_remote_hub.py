@@ -393,7 +393,7 @@ class TestJustStartedHub(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
         self.assertTrue(state._catalog_running)
-        self.assertTrue(state.catalog_loading())
+        self.assertTrue(state.catalog_loading("claude:s1"))
 
     def test_a_hub_without_a_catalog_loop_never_waits(self):
         self.srv.state._catalog_running = False
@@ -401,6 +401,193 @@ class TestJustStartedHub(unittest.TestCase):
         status, _ = self._status("/v1/sessions/claude:s1/snapshot")
         self.assertEqual(status, 404)
         self.assertLess(time.monotonic() - started, 2)
+
+
+class TestCatalogFailedReads(unittest.TestCase):
+    """A read that fails, whole or for one harness, must not make the
+    catalog drop sessions it can't see: a client takes the missing row
+    as "this session no longer exists"."""
+
+    def setUp(self):
+        from swe.sessions import failures
+        self.failures = failures
+        failures.clear()
+        self.addCleanup(failures.clear)
+        self.claude = [_session("c1"), _session("c2")]
+        self.codex = [_session("x1", tool="codex")]
+        self.broken: set[str] = set()   # harnesses whose parser fails
+        self.raise_all = False
+        self.srv = _Server(refreshed=False)
+        self.addCleanup(self.srv.stop)
+        self.srv.state.catalog._fetch = self._fetch
+        self.cat = self.srv.state.catalog
+        cred = self.srv.pair()
+        self.auth = {"Authorization": f"Bearer {cred['credential']}"}
+
+    def _fetch(self):
+        if self.raise_all:
+            raise OSError("disk went away")
+        out = []
+        for tool, sessions in (("claude", self.claude),
+                               ("codex", self.codex)):
+            if tool in self.broken:
+                self.failures.record(tool, RuntimeError("bad transcript"))
+                continue
+            out += sessions
+        return out
+
+    def keys(self):
+        return sorted(row["key"] for row in self.cat.rows())
+
+    def test_a_failing_parser_keeps_its_harness_rows(self):
+        self.cat.refresh()
+        self.assertEqual(self.keys(),
+                         ["claude:c1", "claude:c2", "codex:x1"])
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertEqual(self.keys(),
+                         ["claude:c1", "claude:c2", "codex:x1"])
+        # Read again: a session gone from disk goes from the rows.
+        self.broken = set()
+        self.claude = [_session("c1")]
+        self.cat.refresh()
+        self.assertEqual(self.keys(), ["claude:c1", "codex:x1"])
+
+    def test_a_failing_parser_keeps_what_it_did_read(self):
+        # An engine that fails part way returns what it read so far.
+        self.cat.refresh()
+        self.claude = [_session("c1"), _session("c2"), _session("c3")]
+
+        def partial():
+            self.failures.record("claude", RuntimeError("bad file"))
+            return [_session("c3")] + self.codex
+        self.cat._fetch = partial
+        self.cat.refresh()
+        self.assertEqual(self.keys(), ["claude:c1", "claude:c2",
+                                       "claude:c3", "codex:x1"])
+
+    def test_a_failed_read_keeps_every_row(self):
+        self.cat.refresh()
+        self.raise_all = True
+        self.cat.refresh()
+        self.assertEqual(self.keys(),
+                         ["claude:c1", "claude:c2", "codex:x1"])
+        self.assertFalse(self.cat.unread("claude:nope"))
+
+    def test_unread_until_a_harness_is_read(self):
+        self.assertTrue(self.cat.unread("claude:c1"))
+        self.raise_all = True
+        self.cat.refresh()
+        # The refresh ran, but nothing was read.
+        self.assertGreater(self.cat.refreshed_at, 0)
+        self.assertTrue(self.cat.unread("codex:x1"))
+        self.raise_all = False
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertTrue(self.cat.unread("claude:c1"))
+        self.assertFalse(self.cat.unread("codex:nope"))
+        self.broken = set()
+        self.cat.refresh()
+        self.assertFalse(self.cat.unread("claude:nope"))
+        # Read once, a later failure doesn't make it unread again.
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertFalse(self.cat.unread("claude:nope"))
+
+    def _fail_for(self, name, seconds):
+        """``name`` (a harness, or ``*``) began failing that long ago."""
+        self.cat._failing_since[name] = time.time() - seconds
+
+    def test_a_harness_failing_too_long_lets_its_rows_go(self):
+        self.cat.refresh()
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.claude = [_session("c1")]      # c2 deleted meanwhile
+        self.cat.refresh()
+        self.assertIn("claude:c2", self.keys())
+        self._fail_for("claude", catalog_mod.KEEP_FAILED_S + 1)
+        self.cat.refresh()
+        self.assertEqual(self.keys(), ["codex:x1"])
+        # Read again, it counts afresh.
+        self.broken = set()
+        self.cat.refresh()
+        self.assertNotIn("claude", self.cat._failing_since)
+        self.assertEqual(self.keys(), ["claude:c1", "codex:x1"])
+
+    def test_a_harness_never_read_for_too_long_counts_as_read(self):
+        # A parser broken since the hub started: a gone key must not
+        # answer catalog_loading (and a message retry) forever.
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertTrue(self.cat.unread("claude:gone"))
+        self._fail_for("claude", catalog_mod.KEEP_FAILED_S + 1)
+        self.cat.refresh()
+        self.assertFalse(self.cat.unread("claude:gone"))
+
+    def test_a_read_failing_whole_for_too_long_gives_up(self):
+        self.cat.refresh()
+        self.raise_all = True
+        self.cat.refresh()
+        self.assertEqual(len(self.keys()), 3)
+        self._fail_for("*", catalog_mod.KEEP_FAILED_S + 1)
+        self.cat.refresh()
+        self.assertEqual(self.keys(), [])
+        self.assertFalse(self.cat.unread("claude:c1"))
+        # Never read and failing whole too long: give up waiting too.
+        cat = catalog_mod.Catalog(self.srv.home,
+                                  fetch_sessions=self._fetch)
+        cat.refresh()
+        self.assertTrue(cat.unread("claude:c1"))
+        cat._failing_since["*"] = time.time() - catalog_mod.KEEP_FAILED_S - 1
+        cat.refresh()
+        self.assertFalse(cat.unread("claude:c1"))
+
+    def test_a_satellite_key_is_not_judged_by_local_parsers(self):
+        self.assertTrue(self.cat.unread("claude:s9@sat1"))
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertTrue(self.cat.unread("claude:gone"))
+        # Satellite rows come from the satellite's push, which landed.
+        self.assertFalse(self.cat.unread("claude:gone@sat1"))
+
+    def test_a_clear_on_another_thread_keeps_the_rows(self):
+        # usage.session_counts clears failures from a request thread.
+        self.cat.refresh()
+        real = self._fetch
+
+        def fetch_then_clear():
+            got = real()
+            self.failures.clear()
+            return got
+        self.cat._fetch = fetch_then_clear
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertEqual(self.keys(),
+                         ["claude:c1", "claude:c2", "codex:x1"])
+
+    def _snapshot(self, key):
+        return self.srv.request("GET", f"/v1/sessions/{key}/snapshot",
+                                headers=self.auth)
+
+    def test_hub_answers_catalog_loading_for_a_harness_never_read(self):
+        state = self.srv.state
+        state._catalog_running = True
+        self.raise_all = True
+        self.cat.refresh()
+        status, data = self._snapshot("claude:c1")
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"],
+                         "catalog_loading")
+        self.raise_all = False
+        self.broken = {"claude"}
+        self.cat.refresh()
+        self.assertEqual(self._snapshot("codex:x1")[0], 200)
+        self.assertEqual(self._snapshot("codex:nope")[0], 404)
+        self.assertEqual(self._snapshot("claude:c1")[0], 503)
+        self.broken = set()
+        self.cat.refresh()
+        self.assertEqual(self._snapshot("claude:c1")[0], 200)
+        self.assertEqual(self._snapshot("claude:nope")[0], 404)
 
 
 class _AttachedServer(_Server):

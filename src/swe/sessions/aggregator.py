@@ -57,8 +57,10 @@ def _agent_matches(agent_filter: str | None, keys: tuple[str, ...]) -> bool:
     return needle in keys
 
 
-def _load_cached_sessions() -> list[Session] | None:
-    """Load sessions from disk cache if fresh enough."""
+def _load_cached_sessions(agent: str | None = None) -> list[Session] | None:
+    """Load sessions from disk cache if fresh enough. Failures the scan
+    cached are recorded again, those of ``agent``'s parsers only when
+    given."""
     try:
         if not SESSION_CACHE_FILE.exists():
             return None
@@ -68,7 +70,7 @@ def _load_cached_sessions() -> list[Session] | None:
         if time.time() - cached_at > _CACHE_TTL:
             return None
         raw = data.get("sessions", [])
-        return [
+        sessions = [
             Session(
                 timestamp=s["timestamp"],
                 agent=s["agent"],
@@ -82,16 +84,32 @@ def _load_cached_sessions() -> list[Session] | None:
             )
             for s in raw
         ]
+        # A scan with a failing parser is cached with its failures, so a
+        # read from the cache reports them as the scan did: the footer
+        # names them, and the hub keeps that harness's last rows.
+        failed = data.get("failed") or {}
+        if isinstance(failed, dict):
+            wanted = None if not agent else {
+                name for name, _p, keys in PARSER_REGISTRY
+                if _agent_matches(agent, keys)
+            }
+            for tool, message in failed.items():
+                if wanted is None or tool in wanted:
+                    failures.record_message(str(tool), str(message))
+        return sessions
     except Exception:
         return None
 
 
-def _save_cached_sessions(sessions: list[Session]) -> None:
-    """Persist sessions to disk cache."""
+def _save_cached_sessions(sessions: list[Session],
+                          failed: dict[str, str] | None = None) -> None:
+    """Persist sessions to disk cache, with the parsers that failed in
+    the scan (tool -> message)."""
     try:
         SESSION_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "cached_at": time.time(),
+            "failed": dict(failed or {}),
             "sessions": [
                 {
                     "timestamp": s.timestamp,
@@ -153,12 +171,13 @@ def get_all_sessions(limit=10, agent=None, cwd=None, use_cache=False) -> list[Se
     When use_cache=True, reads from disk cache if fresh (within _CACHE_TTL).
     """
     if use_cache:
-        cached = _load_cached_sessions()
+        cached = _load_cached_sessions(agent)
         if cached is not None:
             sessions = cached
         else:
+            mark = failures.generation()
             sessions = _run_all_parsers()
-            _save_cached_sessions(sessions)
+            _save_cached_sessions(sessions, failures.failed_since(mark))
         # Apply agent filter post-hoc on cached sessions
         if agent:
             valid_names = {

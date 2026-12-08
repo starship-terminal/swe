@@ -163,6 +163,110 @@ class SessionsAggregatorTest(unittest.TestCase):
                 loaded = _load_cached_sessions()
                 self.assertIsNone(loaded)
 
+    def test_a_scan_with_a_failing_parser_caches_the_failure(self):
+        # A cache read must report the failure as the scan did: the
+        # footer names it, and the hub keeps that harness's last rows
+        # rather than drop them for the cache's whole minute.
+        from swe.sessions import failures
+
+        def broken():
+            raise RuntimeError("bad transcript")
+        registry = [
+            ("claude", lambda: [Session(timestamp=1, agent="a", path="/a",
+                                        session_id="s1",
+                                        tool_name="claude")], ("claude",)),
+            ("codex", broken, ("codex",)),
+        ]
+        failures.clear()
+        self.addCleanup(failures.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "session_cache.json"
+            with patch("swe.sessions.aggregator.SESSION_CACHE_FILE",
+                       cache_file), \
+                    patch("swe.sessions.aggregator.PARSER_REGISTRY",
+                          registry):
+                mark = failures.generation()
+                got = get_all_sessions(limit=None, use_cache=True)
+                self.assertEqual([s.session_id for s in got], ["s1"])
+                self.assertEqual(set(failures.failed_since(mark)),
+                                 {"codex"})
+                failures.clear()
+                mark = failures.generation()
+                # From the cache: no parser runs, the failure comes back.
+                again = get_all_sessions(limit=None, use_cache=True)
+                self.assertEqual([s.session_id for s in again], ["s1"])
+                self.assertEqual(
+                    failures.failed_since(mark),
+                    {"codex": "RuntimeError: bad transcript"})
+                self.assertIn("codex", failures.snapshot())
+
+    def test_a_cache_read_for_one_agent_reports_only_its_failures(self):
+        from swe.sessions import failures
+
+        def broken():
+            raise RuntimeError("bad transcript")
+        registry = [("claude", lambda: [], ("claude",)),
+                    ("codex", broken, ("codex",))]
+        failures.clear()
+        self.addCleanup(failures.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "session_cache.json"
+            with patch("swe.sessions.aggregator.SESSION_CACHE_FILE",
+                       cache_file), \
+                    patch("swe.sessions.aggregator.PARSER_REGISTRY",
+                          registry):
+                get_all_sessions(limit=None, use_cache=True)
+                mark = failures.generation()
+                get_all_sessions(limit=None, use_cache=True, agent="claude")
+                self.assertEqual(failures.failed_since(mark), {})
+                get_all_sessions(limit=None, use_cache=True, agent="codex")
+                self.assertEqual(set(failures.failed_since(mark)),
+                                 {"codex"})
+
+    def test_a_clean_scan_caches_no_failures(self):
+        import json
+        from swe.sessions import failures
+
+        registry = [("claude", lambda: [], ("claude",))]
+        failures.clear()
+        self.addCleanup(failures.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "session_cache.json"
+            with patch("swe.sessions.aggregator.SESSION_CACHE_FILE",
+                       cache_file), \
+                    patch("swe.sessions.aggregator.PARSER_REGISTRY",
+                          registry):
+                get_all_sessions(limit=None, use_cache=True)
+                self.assertEqual(
+                    json.loads(cache_file.read_text())["failed"], {})
+                mark = failures.generation()
+                get_all_sessions(limit=None, use_cache=True)
+                self.assertEqual(failures.failed_since(mark), {})
+
+
+class FailuresSinceTest(unittest.TestCase):
+    def setUp(self):
+        from swe.sessions import failures
+        self.failures = failures
+        failures.clear()
+        self.addCleanup(failures.clear)
+
+    def test_failed_since_names_only_newer_failures(self):
+        f = self.failures
+        f.record("cursor", NameError("uuid_dir"))
+        mark = f.generation()
+        self.assertEqual(f.failed_since(mark), {})
+        f.record("codex", ValueError("x"))
+        # The same tool failing again counts again.
+        f.record("cursor", NameError("enc_dir"))
+        self.assertEqual(f.failed_since(mark), {
+            "codex": "ValueError: x", "cursor": "NameError: enc_dir"})
+        # A clear on another thread mid-scan (usage.session_counts) must
+        # not hide this scan's failures; it empties the footer only.
+        f.clear()
+        self.assertEqual(f.snapshot(), {})
+        self.assertEqual(set(f.failed_since(mark)), {"codex", "cursor"})
+
 
 if __name__ == "__main__":
     unittest.main()

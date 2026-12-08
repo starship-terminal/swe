@@ -1240,11 +1240,12 @@ class HubState:
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
 
-    def catalog_loading(self) -> bool:
-        """True while the catalog loop runs but its first refresh has
-        not landed: the catalog holds no rows yet, so a key missing from
-        it says nothing about whether the session exists."""
-        return self._catalog_running and self.catalog.refreshed_at == 0
+    def catalog_loading(self, key: str) -> bool:
+        """True while the catalog loop runs but hasn't read ``key``'s
+        harness yet: before its first refresh lands, or while that
+        harness's parser has failed on every read. A key missing from
+        the catalog then says nothing about whether the session exists."""
+        return self._catalog_running and self.catalog.unread(key)
 
     def _catalog_refreshed(self) -> None:
         with self._catalog_done:
@@ -1468,10 +1469,12 @@ class _Handler(BaseHTTPRequestHandler):
         has just started and holds no rows until its first refresh
         lands), waits once for a refresh, bounded by its timeout, and is
         looked up again. Still missing, it is ``404 unknown_session``;
-        but while that first refresh is still running it is
-        ``catalog_loading`` instead, since a client takes 404 as "the
-        session is gone" and stops, and a large catalog's first refresh
-        can outlast the wait. That is 503 for a read, which every client
+        but while the catalog hasn't read the key's harness yet (its
+        first refresh is still running, or that harness's parser has
+        failed on every read) it is ``catalog_loading`` instead, since a
+        client takes 404 as "the session is gone" and stops, and a large
+        catalog's first refresh can outlast the wait. That is 503 for a
+        read, which every client
         retries, and 425 for a write (``write``): nothing was stored,
         and a message client reads 425 as "not now, send it again" where
         a 5xx means "may or may not have been sent".
@@ -1483,10 +1486,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not waited:
             self._state.fresh_catalog()
         # Read before the last lookup: a refresh swaps the rows in
-        # before it sets ``refreshed_at``, so "not loading" here means
+        # before it marks a harness read, so "not loading" here means
         # the lookup below sees the landed rows. Read after, a refresh
         # landing between the two would turn a held session into 404.
-        loading = self._state.catalog_loading()
+        loading = self._state.catalog_loading(key)
         row = self._state.catalog.row_for(key)
         if row is not None:
             return row
