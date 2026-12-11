@@ -412,12 +412,19 @@ class ScopedMatrixTest(unittest.TestCase):
        reaches it.
     6. The full sync after it changes exactly what the preview's
        catch-up listed.
+    7. While the gateway serves the server in ``per_server`` mode,
+       whatever the run writes for it is its ``/mcp/<name>`` URL.
+
+    The shared server is a stdio server in half the runs and a hosted
+    service reached at a URL in the other half: the gateway serves both.
 
     In process, one harness (Cursor).
     """
 
     OWN = {"command": "node", "args": ["/srv/api.js"]}
     CHANGED = {"command": "node", "args": ["/srv/api-mine.js"]}
+    OWN_URL = {"url": "https://mcp.vendor.example/mcp"}
+    CHANGED_URL = {"url": "https://mcp.vendor.example/mcp-mine"}
     FOREIGN = {"command": "node", "args": ["/srv/my-gate.js"]}
     MINE = {"command": "node", "args": ["/srv/mine.js"]}
     API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
@@ -473,13 +480,19 @@ class ScopedMatrixTest(unittest.TestCase):
         selections = {"all": (), "only api": ("--only=api",)}
         broken = []
         runs = 0
-        for keyed, gate, api, enabled, mode, off, change, picked in itertools.product(
-                (True, False), ("none", "ours", "foreign"), ("none", "url", "same", "changed"),
-                (False, True), ("per_server", "single"), (False, True), self.CHANGES, selections):
+        for kind, keyed, gate, api, enabled, mode, off, change, picked in itertools.product(
+                ("stdio", "url"), (True, False), ("none", "ours", "foreign"),
+                ("none", "url", "same", "changed"), (False, True), ("per_server", "single"),
+                (False, True), self.CHANGES, selections):
             runs += 1
-            case = (f"key={'stored' if keyed else 'missing'} entry={gate} api={api} "
-                    f"enabled={enabled} mode={mode} off={off} change={change} run={picked}")
-            hub_api = dict(self.OWN) if keyed else {**self.OWN, "env": {"K": "${MCP_API_KEY}"}}
+            case = (f"kind={kind} key={'stored' if keyed else 'missing'} entry={gate} "
+                    f"api={api} enabled={enabled} mode={mode} off={off} change={change} "
+                    f"run={picked}")
+            own, changed_def = ((self.OWN, self.CHANGED) if kind == "stdio"
+                                else (self.OWN_URL, self.CHANGED_URL))
+            hub_api = (dict(own) if keyed else
+                       {**own, "env": {"K": "${MCP_API_KEY}"}} if kind == "stdio" else
+                       {**own, "headers": {"Authorization": "Bearer ${MCP_API_KEY}"}})
             if change != "share api":
                 hub_api["shared"] = True
             hub = {"gateway": {"enabled": enabled, "port": PORT, "mode": mode},
@@ -491,8 +504,8 @@ class ScopedMatrixTest(unittest.TestCase):
             if gate != "none":
                 held["warp-gate"] = dict(GATE if gate == "ours" else self.FOREIGN)
             if api != "none":
-                held["api"] = dict({"url": self.API_URL, "same": self.OWN,
-                                    "changed": self.CHANGED}[api])
+                held["api"] = dict({"url": self.API_URL, "same": own,
+                                    "changed": changed_def}[api])
             flag, apply = self.CHANGES[change]
             flags = ["--gateway-only", "--no-adopt", *selections[picked]]
 
@@ -523,7 +536,7 @@ class ScopedMatrixTest(unittest.TestCase):
             # 2. only the gateway's entries
             if after.get("mine") != self.MINE or after.get("other") is not None:
                 broken.append(f"not the gateway's: {case} -> {after}")
-            if api == "changed" and after.get("api") != self.CHANGED:
+            if api == "changed" and after.get("api") != changed_def:
                 broken.append(f"changed definition touched: {case} -> {after.get('api')}")
             if gate == "foreign" and after.get("warp-gate") != self.FOREIGN:
                 broken.append(f"own warp-gate touched: {case}")
@@ -537,6 +550,13 @@ class ScopedMatrixTest(unittest.TestCase):
             if (after.get("api") != held.get("api") and "api" in after
                     and self.reaches({k: v for k, v in after.items() if k != "api"}, changed)):
                 broken.append(f"two roads: {case} -> {after}")
+            # 7. per_server: what is written for a served server is its URL
+            per_server = (changed["gateway"]["enabled"]
+                          and changed["gateway"]["mode"] == "per_server"
+                          and changed["mcpServers"]["api"].get("shared") is True)
+            if (per_server and "api" in after and after["api"] != held.get("api")
+                    and after["api"] != self.API_URL):
+                broken.append(f"not its gateway URL: {case} -> {after['api']}")
             # 6. the full sync after it is the catch-up
             catch_up = previewed[3]
             if catch_up is not None and catch_up["error"] is None:
@@ -548,5 +568,5 @@ class ScopedMatrixTest(unittest.TestCase):
                 left = next(iter(catch_up["targets"]), {"added": [], "updated": [], "removed": []})
                 if done != {k: sorted(left[k]) for k in done}:
                     broken.append(f"catch-up differs: {case}\n  listed {left}\n  full   {done}")
-        self.assertEqual(runs, 2304)
+        self.assertEqual(runs, 4608)
         self.assertEqual(broken[:8], [], f"{len(broken)} of {runs} combinations broke a rule")

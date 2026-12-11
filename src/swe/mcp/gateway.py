@@ -11,8 +11,12 @@ server once and serves it as streamable HTTP on 127.0.0.1 — and
 
 A server is shared only when its hub entry says ``"shared": true``
 (``swe mcp gateway share``); a browser or REPL server keeps state per
-session and stays stdio. The gateway's own settings sit beside the
-servers in mcp.json:
+session and stays stdio. warp-gate also serves a shared entry reached at
+a URL (a hosted service its ``add`` writes as ``{"url": ...,
+"shared": true}``): it holds the one upstream session, and for a service
+it signs in to (``gateway.services.<name>.auth: "oauth"``) the only
+token, so a harness can reach that service through the gateway alone.
+The gateway's own settings sit beside the servers in mcp.json:
 
     {"gateway": {"enabled": true, "port": 8478, "mode": "per_server"},
      "mcpServers": {...}}
@@ -25,8 +29,9 @@ named ``warp-gate`` at ``/mcp``. ``token: true`` means warp-gate wants
 ``Authorization: Bearer <token>`` on every request, the token being the
 contents of warp-gate's token file, so sync writes that header into
 every gateway entry. warp-gate keeps more keys there (``idle_minutes``,
-``services``); swe reads only these four and must never drop the rest
-when it saves. Logic only: callers print.
+``services``); swe reads only these four and each service's ``auth``
+marker, and must never drop the rest when it saves. Logic only: callers
+print.
 
 Hub entries carry a second swe-side flag, ``type``: a free-form label
 (``swe mcp set-type``) grouping servers ("dev", "research", ...). It is
@@ -65,6 +70,11 @@ MODES = (DEFAULT_MODE, "single")
 GATE_NAME = "warp-gate"
 SINGLE_PATH = "/mcp"
 TOKEN_KEY = "token"
+# ``gateway.services.<name>.auth: "oauth"``: warp-gate runs that URL
+# service's sign-in itself (its G16), so a harness's own ``oauth`` key on
+# the entry no longer keeps it off the gateway.
+SERVICES_KEY = "services"
+AUTH_OAUTH = "oauth"
 # warp-gate's state dir and its access token file (warp-gate's G10):
 # ``$WARP_GATE_HOME/token``, else ``~/.warp-gate/token``. swe only reads it.
 STATE_DIR_ENV = "WARP_GATE_HOME"
@@ -84,17 +94,22 @@ STATEFUL_HINTS = ("playwright", "puppeteer", "browser", "chrome",
 
 
 def settings_of(hub_data: dict | None) -> dict:
-    """``{"enabled": bool, "port": int, "mode": str}`` from mcp.json's
-    ``gateway`` key. A ``mode`` that is absent or not ``single`` reads as
-    ``per_server``, the same rule warp-gate applies."""
+    """``{"enabled": bool, "port": int, "mode": str, "oauth": [name, ...]}``
+    from mcp.json's ``gateway`` key. A ``mode`` that is absent or not
+    ``single`` reads as ``per_server``, the same rule warp-gate applies.
+    ``oauth`` lists the services whose sign-in warp-gate runs."""
     raw = (hub_data or {}).get(GATEWAY_KEY)
     raw = raw if isinstance(raw, dict) else {}
     port = raw.get("port")
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         port = DEFAULT_PORT
     mode = raw.get(MODE_KEY)
+    services = raw.get(SERVICES_KEY)
+    services = services if isinstance(services, dict) else {}
     return {"enabled": raw.get("enabled") is True, "port": port,
-            "mode": mode if isinstance(mode, str) and mode in MODES else DEFAULT_MODE}
+            "mode": mode if isinstance(mode, str) and mode in MODES else DEFAULT_MODE,
+            AUTH_OAUTH: sorted(n for n, v in services.items()
+                               if isinstance(v, dict) and v.get("auth") == AUTH_OAUTH)}
 
 
 def token_on(hub_data: dict | None) -> bool:
@@ -237,13 +252,39 @@ def without_flags(server):
     return out
 
 
-def runs_on_gateway(server, settings: dict) -> bool:
-    """Whether sync points harnesses at the gateway for this hub entry.
+def gate_shaped(server) -> bool:
+    """Whether a hub entry is one a ``/mcp/<name>`` entry can stand for:
+    a command and no url (a stdio server warp-gate starts), or a url and
+    no command (a service warp-gate reaches at that URL)."""
+    return (isinstance(server, dict)
+            and bool(server.get("command")) != bool(server.get("url")))
 
-    Only stdio servers: a URL server is already one process somewhere.
+
+def served(server, settings: dict, name: str | None = None) -> bool:
+    """Whether warp-gate serves this hub entry while it runs, whatever
+    ``enabled`` says: a shared entry it can start or reach.
+
+    A URL entry is left out when it is marked ``type: sse`` (warp-gate
+    speaks streamable HTTP only) or carries a harness's own ``oauth``
+    key, unless warp-gate runs that service's sign-in (``name`` in
+    ``settings["oauth"]``). Both rules are warp-gate's own
+    (``remote.entry_reason``).
     """
-    return (settings.get("enabled") is True and is_shared(server)
-            and bool(server.get("command")) and not server.get("url"))
+    if not (is_shared(server) and gate_shaped(server)):
+        return False
+    if server.get("command"):
+        return True
+    if is_transport_marked(server):
+        return False
+    marked = name is not None and name in (settings.get(AUTH_OAUTH) or ())
+    return marked or server.get("oauth") in (None, False)
+
+
+def runs_on_gateway(server, settings: dict, name: str | None = None) -> bool:
+    """Whether sync points harnesses at the gateway for this hub entry:
+    the gateway is on and serves it (``served``). ``name`` is the entry's
+    name in the hub, for warp-gate's sign-in marker."""
+    return settings.get("enabled") is True and served(server, settings, name)
 
 
 def url_for(name: str, port: int) -> str:
@@ -301,16 +342,16 @@ def matches_hub(name: str, hub_server, canonical, settings: dict) -> bool:
     """Whether a harness's definition is what sync writes for the hub's.
 
     That is the hub's own definition, or a gateway URL for a hub server
-    that has a command. ``discover`` uses it so a synced gateway URL never
-    reads as an edit to pull back into the hub. That holds after
-    ``unshare``, ``uninstall`` or a port change too, until the harness is
-    synced back: importing the URL would replace the command with a URL
-    that points at the gateway, which runs that very command.
+    the gateway can stand in for (``gate_shaped``). ``discover`` uses it so
+    a synced gateway URL never reads as an edit to pull back into the hub.
+    That holds after ``unshare``, ``uninstall`` or a port change too, until
+    the harness is synced back: importing the URL would replace the
+    command, or a hosted service's own URL, with a URL that points at the
+    gateway, which runs that very command or calls that very URL.
     """
     if without_flags(hub_server) == canonical:
         return True
-    return (isinstance(hub_server, dict) and bool(hub_server.get("command"))
-            and is_gateway_entry(name, canonical, settings))
+    return gate_shaped(hub_server) and is_gateway_entry(name, canonical, settings)
 
 
 def looks_stateful(name: str, server) -> bool:

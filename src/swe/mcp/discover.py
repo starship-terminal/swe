@@ -262,8 +262,8 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         behind_gate = set()
         if gate_held:
             behind_gate = {n for n, server in source.items()
-                           if gateway.is_shared(server) and server.get("command")
-                           and not server.get("url")} | {gateway.GATE_NAME}
+                           if gateway.is_shared(server) and gateway.gate_shaped(server)
+                           } | {gateway.GATE_NAME}
         for name in sorted(set(source) - set(by_name) - held_off - behind_gate):
             findings.append(
                 McpFinding(
@@ -347,8 +347,9 @@ def apply_mcp_findings(findings: list[McpFinding], prune: bool = False) -> Merge
             shielded = _shielded(finding.server)
             if shielded is not None:
                 if (gateway.is_shared(servers.get(finding.name))
-                        and shielded.get("command") and not shielded.get("url")):
-                    # An edit to the command keeps the server shared.
+                        and gateway.gate_shaped(shielded)):
+                    # An edit to the command or the URL keeps the server
+                    # shared.
                     shielded = {**shielded, gateway.SHARED_KEY: True}
                 label = gateway.label_of(servers.get(finding.name))
                 if label is not None and gateway.TYPE_KEY not in shielded:

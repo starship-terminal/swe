@@ -184,7 +184,7 @@ def hub_entries(home: Path, fmt: str) -> tuple[dict[str, dict], dict[str, str]]:
         if not isinstance(raw, dict):
             skipped[name] = "not an object in mcp.json"
             continue
-        if gateway.runs_on_gateway(raw, settings):
+        if gateway.runs_on_gateway(raw, settings, name):
             if no_token:
                 skipped[name] = no_token
                 continue
