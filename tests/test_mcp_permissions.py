@@ -1,0 +1,290 @@
+"""Harness allow rules from warp-gate's reads and writes (G36): the
+planner's edges, the formats, and what a hub sync says and refuses.
+
+The every-combination rules live in tests/test_mcp_permission_matrix.py.
+"""
+
+import io
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from swe.mcp import gateway_commands, permissions
+from swe.mcp.codex_io import load_codex_servers
+from swe.mcp.permissions import Grant
+
+PORT = 9100
+SYSTEM_PATH = "/usr/bin:/bin"
+URL = f"http://127.0.0.1:{PORT}"
+
+
+def hub(mode="per_server", services=None, enabled=True, servers=None):
+    return {"gateway": {"enabled": enabled, "port": PORT, "mode": mode,
+                        "services": services or {}},
+            "mcpServers": servers if servers is not None else {
+                "api": {"command": "node", "args": ["/srv/api.js"], "shared": True}}}
+
+
+class PlanTest(unittest.TestCase):
+    KINDS = {"get": "reads", "put": "writes"}
+
+    def kinds(self, sid):
+        return dict(self.KINDS)
+
+    def test_defaults_allow_reads_by_name_in_per_server_mode(self):
+        got = permissions.plan(hub(), True, ["api"], {"api": {"url": f"{URL}/mcp/api"}},
+                               self.kinds)
+        self.assertEqual(got.grants, {Grant("api", "get")})
+
+    def test_a_server_the_harness_reaches_another_way_gets_nothing(self):
+        data = hub(services={"api": {"reads": "allow", "writes": "allow"}})
+        own = {"api": {"command": "node", "args": ["/srv/api.js"]}}
+        self.assertEqual(permissions.plan(data, True, ["api"], own, self.kinds).grants, set())
+        # And a /mcp/<id> entry for a service warp-gate does not serve.
+        held = {"api": {"url": f"{URL}/mcp/api"}}
+        self.assertEqual(permissions.plan(data, True, [], held, self.kinds).grants, set())
+
+    def test_gateway_off_grants_nothing(self):
+        data = hub(services={"api": {"reads": "allow", "writes": "allow"}})
+        held = {"api": {"url": f"{URL}/mcp/api"}}
+        self.assertEqual(permissions.plan(data, False, ["api"], held, self.kinds).grants, set())
+
+    def test_no_index_is_named_and_grants_no_tool(self):
+        got = permissions.plan(hub(), True, ["api"], {"api": {"url": f"{URL}/mcp/api"}},
+                               lambda sid: None)
+        self.assertEqual(got.grants, set())
+        self.assertEqual(got.unindexed, ["api"])
+
+    def test_whole_entry_needs_no_index(self):
+        data = hub(services={"api": {"reads": "allow", "writes": "off"}})
+        asked = []
+        got = permissions.plan(data, True, ["api"], {"api": {"url": f"{URL}/mcp/api"}},
+                               lambda sid: asked.append(sid))
+        self.assertEqual(got.grants, {Grant("api")})
+        self.assertEqual(asked, [])
+
+    def test_single_mode_listed_names_skip_clashes_and_long_names(self):
+        # Service a's tool b__c and service a__b's tool c both list as a__b__c.
+        tools = {"a": {"b__c": "reads", "x" * 70: "reads", "ok": "reads"},
+                 "a__b": {"c": "reads"}}
+        data = hub(mode="single", services={"a": {"expose": "listed"},
+                                            "a__b": {"expose": "listed"}},
+                   servers={"a": {"command": "a", "shared": True},
+                            "a__b": {"command": "b", "shared": True}})
+        got = permissions.plan(data, True, ["a", "a__b"], {"warp-gate": {"url": f"{URL}/mcp"}},
+                               lambda sid: tools[sid])
+        names = {g.tool for g in got.grants}
+        self.assertIn("a__ok", names)
+        self.assertNotIn("a__b__c", names)
+        self.assertFalse(any(len(n) > 64 for n in names))
+        # Reads allow everywhere and writes ask: call_read_tool, never call_tool.
+        self.assertIn("call_read_tool", names)
+        self.assertNotIn("call_tool", names)
+
+    def test_single_mode_one_service_asking_reads_stops_call_read_tool(self):
+        data = hub(mode="single", services={"b": {"reads": "ask"}},
+                   servers={"a": {"command": "a", "shared": True},
+                            "b": {"command": "b", "shared": True}})
+        got = permissions.plan(data, True, ["a", "b"], {"warp-gate": {"url": f"{URL}/mcp"}},
+                               self.kinds)
+        self.assertEqual({g.tool for g in got.grants},
+                         {"list_services", "search_tools", "get_tool_schemas"})
+
+    def test_only_exact_words_count(self):
+        for value in ("ALLOW", "", True, ["allow"], None):
+            data = hub(services={"api": {"reads": "ask", "writes": value}})
+            self.assertEqual(permissions.permissions_of(data, "api"), ("ask", "ask"), value)
+
+
+class FormatTest(unittest.TestCase):
+    def test_claude_rules_replace_characters_outside_the_name_set(self):
+        rules = permissions.FORMATS["claude"].rules({Grant("my.server"), Grant("warp-gate", "a b")})
+        self.assertEqual(rules, {"mcp__my_server__*", "mcp__warp-gate__a_b"})
+
+    def test_codex_leaves_a_users_value_alone(self):
+        fmt = permissions.FORMATS["codex"]
+        servers = {"api": {"url": f"{URL}/mcp/api", "default_tools_approval_mode": "prompt",
+                           "tools": {"put": {"approval_mode": "prompt"}}}}
+        change = permissions.reconcile(fmt, pathlib.Path("unused"), servers,
+                                       {"api", "api\tput", "api\tget"}, [], dry_run=False)
+        self.assertEqual(change.added, ["api\tget"])
+        self.assertEqual(change.ours, ["api\tget"])
+        self.assertEqual(servers["api"]["default_tools_approval_mode"], "prompt")
+        self.assertEqual(servers["api"]["tools"]["put"], {"approval_mode": "prompt"})
+        self.assertEqual(servers["api"]["tools"]["get"], {"approval_mode": "approve"})
+
+    def test_a_rule_the_user_took_out_is_no_longer_ours(self):
+        fmt = permissions.FORMATS["claude"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "settings.json"
+            path.write_text(json.dumps({"permissions": {"allow": ["mcp__api__get"]}}))
+            change = permissions.reconcile(fmt, path, {}, set(), ["mcp__api__get", "mcp__gone__*"],
+                                           dry_run=False)
+            self.assertEqual(change.removed, ["mcp__api__get"])
+            self.assertEqual(change.ours, [])
+            self.assertEqual(json.loads(path.read_text()), {})
+
+
+class KindsFromGateTest(unittest.TestCase):
+    def test_rows_become_kinds(self):
+        rows = {"tools": [{"name": "get", "read_only": True}, {"name": "put", "read_only": False},
+                          {"name": "odd", "read_only": "true"}, {"bad": 1}], "stale": False}
+        with patch.object(gateway_commands, "_gate_json", return_value=(rows, 0)):
+            self.assertEqual(permissions.kinds_from_gate("api"),
+                             {"get": "reads", "put": "writes", "odd": "writes"})
+
+    def test_stale_missing_or_failing_is_none(self):
+        for data in ({"tools": [], "stale": True}, {"tools": None, "stale": False}):
+            with patch.object(gateway_commands, "_gate_json", return_value=(data, 0)):
+                self.assertIsNone(permissions.kinds_from_gate("api"), data)
+        with patch.object(gateway_commands, "_gate_json",
+                          side_effect=gateway_commands.GateError("no warp-gate")):
+            self.assertIsNone(permissions.kinds_from_gate("api"))
+
+
+class SyncTest(unittest.TestCase):
+    """A hub sync in process, Claude Code and Codex under a temp home."""
+
+    def setUp(self):
+        from swe.mcp import cli
+
+        self.cli = cli
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.claude = self.home / ".claude.json"
+        self.settings = self.home / ".claude" / "settings.json"
+        self.codex = self.home / ".codex" / "config.toml"
+        self.cursor = self.home / ".cursor" / "mcp.json"
+        config_map = {
+            "claude": {"path": self.claude, "key": "mcpServers", "label": "Claude Code",
+                       "format": "claude"},
+            "codex": {"path": self.codex, "key": "mcp_servers", "label": "Codex",
+                      "format": "codex", "io_type": "toml_region"},
+            "cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"},
+        }
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
+                  patch.object(cli, "MCP_SOURCE_FILE", self.hub),
+                  patch.object(cli, "MCP_CONFIG_MAP", config_map),
+                  patch.object(cli, "_EXTRA_ALIASES", {}),
+                  patch.object(cli, "load_registry",
+                               return_value={"claude": {}, "codex": {}, "cursor": {}}),
+                  patch.object(permissions, "kinds_from_gate",
+                               lambda sid: {"get": "reads", "put": "writes"})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.hub.write_text(json.dumps(hub(services={"api": {"writes": "allow"}})))
+
+    def run_sync(self, *extra, targets=("claude", "codex", "cursor"), report=None):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(["swe", *targets, "--no-interactive", "--no-adopt",
+                                   "--force", *extra], report)
+        self.assertEqual(code, 0, out.getvalue())
+        return out.getvalue()
+
+    def rules(self):
+        return json.loads(self.settings.read_text())["permissions"]["allow"]
+
+    def ledger(self):
+        return json.loads((self.home / ".swe" / "data" / "mcp-permissions.json").read_text())
+
+    def test_sync_writes_each_format_and_reports_it(self):
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        said = self.run_sync(report=report)
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
+                         "approve")
+        self.assertEqual(self.ledger()["harnesses"], {"claude": ["mcp__api__*"], "codex": ["api"]})
+        rows = {row["name"]: row for row in report["targets"]}
+        self.assertEqual(rows["claude"]["permissions"],
+                         {"added": ["mcp__api__*"], "removed": [], "unwritable": None,
+                          "unindexed": []})
+        self.assertIsNone(rows["cursor"]["permissions"])
+        self.assertIn("allow rules: 1 added", said)
+
+    def test_dry_run_writes_nothing(self):
+        report = {"source": None, "dry_run": True, "selected": [], "targets": []}
+        said = self.run_sync("--dry-run", report=report)
+        self.assertFalse(self.settings.exists())
+        self.assertFalse((self.home / ".swe" / "data" / "mcp-permissions.json").exists())
+        self.assertIn("allow rules: 1 would be added", said)
+        rows = {row["name"]: row for row in report["targets"]}
+        self.assertEqual(rows["codex"]["permissions"]["added"],
+                         ['mcp_servers.api.default_tools_approval_mode = "approve"'])
+
+    def test_a_setting_back_to_ask_takes_the_rule_out(self):
+        self.settings.parent.mkdir()
+        self.settings.write_text(json.dumps({"permissions": {"allow": ["Read(*)"]}}))
+        self.run_sync()
+        self.hub.write_text(json.dumps(hub()))
+        said = self.run_sync()
+        self.assertEqual(self.rules(), ["Read(*)", "mcp__api__get"])
+        self.assertIn("allow rules: 1 added, 1 removed", said)
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+        self.assertEqual(load_codex_servers(self.codex)["api"]["tools"],
+                         {"get": {"approval_mode": "approve"}})
+
+    def test_a_read_only_settings_file_is_named_and_left_alone(self):
+        # A home-manager link into a read-only store.
+        store = self.home / "store"
+        store.mkdir()
+        target = store / "settings.json"
+        target.write_text('{"permissions": {"allow": ["Bash(ls)"]}}\n')
+        target.chmod(stat.S_IRUSR)
+        store.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        self.addCleanup(store.chmod, stat.S_IRWXU)
+        self.addCleanup(target.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        self.settings.parent.mkdir()
+        self.settings.symlink_to(target)
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        said = self.run_sync(report=report)
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(target.read_text(), '{"permissions": {"allow": ["Bash(ls)"]}}\n')
+        row = {r["name"]: r for r in report["targets"]}["claude"]["permissions"]
+        self.assertEqual(row["unwritable"], str(self.settings))
+        self.assertEqual(row["added"], ["mcp__api__*"])
+        self.assertIn("by hand: add mcp__api__*", said)
+        self.assertNotIn("claude", self.ledger()["harnesses"])
+        # Codex, the next harness, still got its rule.
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+
+    def test_a_sync_from_a_harness_touches_no_rules(self):
+        self.cursor.parent.mkdir()
+        self.cursor.write_text(json.dumps({"mcpServers": {
+            "api": {"url": f"{URL}/mcp/api"}}}))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(["cursor", "claude", "--no-interactive", "--no-adopt",
+                                   "--force"], None)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertFalse(self.settings.exists())
+
+    def test_json_from_the_command_line(self):
+        env = dict(os.environ, HOME=str(self.home), PATH=SYSTEM_PATH,
+                   PYTHONPATH=str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+        # The command line reads the real paths under HOME: put the hub there.
+        (self.home / ".swe" / "config").mkdir(exist_ok=True)
+        (self.home / ".swe" / "config" / "tools.json").write_text('{"claude": {}}\n')
+        result = subprocess.run(
+            [sys.executable, "-m", "swe.mcp", "sync", "swe", "claude",
+             "--no-interactive", "--json", "--dry-run"],
+            capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)["data"]["targets"][0]
+        # No warp-gate on PATH: reads allow and writes allow means a whole
+        # entry, which needs no index.
+        self.assertEqual(row["permissions"]["added"], ["mcp__api__*"])
+
+
+if __name__ == "__main__":
+    unittest.main()

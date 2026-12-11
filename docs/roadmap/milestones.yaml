@@ -558,3 +558,22 @@
     - "screens: settings-* at desktop 1280 and phone 390, light and dark"
   tier: implement-standard
   est_runtime: 180m
+
+- id: G36
+  title: "mcp sync: harness allow rules from warp-gate's per-service reads and writes"
+  status: done
+  depends_on: [G27]
+  owns:
+    - "src/swe/mcp/permissions.py"
+    - "src/swe/mcp/cli.py"
+    - "tests/test_mcp_permissions.py"
+    - "tests/test_mcp_permission_matrix.py"
+    - "docs/specs/G36-gateway-permission-rules.md"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_permissions tests.test_mcp_permission_matrix"
+    - "the matrix fails against each of four broken planners and reconcilers"
+    - "full suite against a throwaway HOME"
+    - "swe mcp sync swe claude codex devin against a throwaway HOME, then a setting back to ask"
+  tier: implement-hard
+  est_runtime: 180m
