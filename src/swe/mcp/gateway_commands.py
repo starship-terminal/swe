@@ -547,8 +547,11 @@ def _set(args: list[str]) -> int:
     settings = current_settings()
     sync = _set_sync(changed, settings)
     if json_view:
+        # A warp-gate from before reads and writes reports expose alone:
+        # the hub file says what the others are.
         emit({"service": data.get("id", sid),
-              **{key: data.get(key) for key in SET_SETTINGS},
+              **{key: data[key] if key in data or after is None else after[key]
+                 for key in SET_SETTINGS},
               "changed": changed, "sync": sync})
         return 0
     _pass_on("set", proc)

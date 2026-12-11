@@ -684,6 +684,17 @@ class WarpGateCommandsTest(unittest.TestCase):
         code, out, _ = self.run_cmd("set", "pd__notion", "--expose=listed", "--json")
         self.assertEqual(json.loads(out)["data"]["sync"], "swe mcp sync swe --all --gateway-only")
 
+    def test_set_json_from_a_warp_gate_that_reports_expose_alone(self):
+        self.set_gateway(enabled=True, port=9100,
+                         services={"pd__notion": {"reads": "ask"}})
+        self.reply("set", stdout=json.dumps({"schema": 1, "data": {"id": "pd__notion",
+                                                                   "expose": "listed"}}))
+        code, out, _ = self.run_cmd("set", "pd__notion", "--expose=listed", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)["data"]
+        self.assertEqual((data["expose"], data["reads"], data["writes"]),
+                         ("listed", "ask", "ask"))
+
     def test_set_with_the_gateway_off_names_no_sync(self):
         self.set_gateway(enabled=False, port=9100)
         code, out, _ = self.run_cmd("set", "pd__notion", "--reads=off", "--json")

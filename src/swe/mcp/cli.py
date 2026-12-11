@@ -3918,7 +3918,8 @@ MCP_HELP = {
   writes to ask. While the gateway is on, a change to reads or writes
   (or to expose, in single mode) leaves the allow rules the last sync
   wrote behind: run the sync set prints, swe mcp sync swe --all
-  --gateway-only.
+  --gateway-only. The hint covers what this call changed: after a
+  warp-gate set of your own, or a sync you skipped, run it yourself.
 
   Share only servers that keep no state per session (API clients such as
   GitHub, Linear, Notion or search). A browser or REPL server would hand
