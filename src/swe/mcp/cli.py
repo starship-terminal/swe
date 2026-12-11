@@ -52,6 +52,7 @@ from swe.harness.registry import load_registry as _load_registry
 from swe.harness.registry import alias_map as _harness_alias_map
 from swe.mcp.inventory import server_inventory
 from swe.mcp import gateway as gateway_defaults
+from swe.mcp import permissions as mcp_permissions
 from swe.flags import expand_value_flags
 from swe.mcp.models import ToggleReply
 from swe.mcp.models import InfoReply, PlaceRow, SetTypeReply, ToolsReply
@@ -2060,6 +2061,21 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     shared_names = sorted(n for n, cfg in source_servers.items()
                           if gateway_defaults.is_shared(cfg) and cfg.get("command")
                           and not cfg.get("url"))
+    # Allow rules from the services' reads and writes (G36): every service
+    # warp-gate serves, whatever this run selects, and the rules sync
+    # wrote before. Each tool index is read at most once per run.
+    perm_on = sorted(n for n, cfg in source_servers.items() if gateway_defaults.is_shared(cfg))
+    perm_ledger = mcp_permissions.load_ledger() if hub_source else {}
+    perm_kinds: dict[str, dict | None] = {}
+    if hub_source and gateway["enabled"] and any(
+            mcp_permissions.format_for(t) for t in targets):
+        perm_kinds.update(mcp_permissions.prefetch(
+            mcp_permissions.needs_index(hub_data, perm_on), mcp_permissions.kinds_from_gate))
+
+    def _perm_kinds(sid: str):
+        if sid not in perm_kinds:
+            perm_kinds[sid] = mcp_permissions.kinds_from_gate(sid)
+        return perm_kinds[sid]
 
     if gateway_only:
         if hub_gate_conflict:
@@ -2503,6 +2519,29 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 target, original, target_servers, source_servers, source, entry_before[target],
                 reached, {n for n in target_selected if _handed_back(target, n)})
         connected = gate["in_place"] and gate["wanted"]
+        # The allow rules (G36), from the entries the file holds after the
+        # run: an entry format (Codex) changes target_servers for the save
+        # below, a settings file is written here.
+        perm_change = None
+        perm_unindexed: list[str] = []
+        perm_format = mcp_permissions.format_for(target) if hub_source else None
+        if perm_format is not None:
+            held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
+                              if isinstance(e, dict)}
+            perm_plan = mcp_permissions.plan(hub_data, gateway["enabled"], perm_on,
+                                             held_canonical, _perm_kinds)
+            perm_unindexed = perm_plan.unindexed
+
+            def _record(rules: list, target: str = target) -> None:
+                perm_ledger[target] = rules
+                mcp_permissions.save_ledger(perm_ledger)
+
+            perm_change = mcp_permissions.reconcile(
+                perm_format, perm_format.path(target_cfg["path"]), target_servers,
+                perm_format.rules(perm_plan), perm_ledger.get(target, []), dry_run,
+                record=_record)
+        perm_servers_changed = bool(perm_change and perm_change.changed
+                                    and perm_format.writes_servers())
         # With the token on, what the gateway entries this harness holds
         # after the run send: "written" (every one sends the token),
         # "stale" (one this run did not rewrite still sends another or
@@ -2543,17 +2582,30 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                                       "gateway_removed": gateway_removed,
                                       "gateway_header": gateway_header,
                                       "disabled": held_off,
-                                      "local_only": not remote_ok})
+                                      "local_only": not remote_ok,
+                                      "permissions": (perm_change.shown(perm_format)
+                                                      .to_json(perm_unindexed)
+                                                      if perm_change else None)})
 
         gate_changed = gate["action"] in ("added", "updated", "removed")
         if dry_run:
             # The in-memory map already holds adds, skips and prunes —
             # adoption's preview reads it instead of the untouched file.
             planned_servers[target] = dict(target_servers)
-        elif added or updated or pruned or gateway_removed or gate_changed:
+        elif (added or updated or pruned or gateway_removed or gate_changed
+              or perm_servers_changed):
             saver = get_tool_saver(target)
             if saver is not None:
                 saver(target_servers, target_cfg["path"])
+        if perm_change is not None and not dry_run:
+            # After the harness file: a crash between the two leaves a rule
+            # sync wrote unrecorded, which then reads as the user's.
+            if perm_ledger.get(target, []) != perm_change.ours:
+                if perm_change.ours:
+                    perm_ledger[target] = perm_change.ours
+                else:
+                    perm_ledger.pop(target, None)
+                mcp_permissions.save_ledger(perm_ledger)
 
         parts = []
         if added:
@@ -2603,6 +2655,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         elif gateway_header == "stale":
             parts.append("a gateway entry this run left as it was does not send the current "
                          "access token: run swe mcp sync swe --all")
+        if perm_change is not None:
+            parts.extend(_permission_parts(perm_change.shown(perm_format), perm_unindexed,
+                                           dry_run))
         if held_off:
             parts.append(f"{len(held_off)} left off (disabled: {', '.join(held_off)})")
         if unsupported:
@@ -2616,6 +2671,26 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             print(f"\n  {target}: nothing changed")
 
     return _finish(0)
+
+
+def _permission_parts(change, unindexed: list[str], dry_run: bool) -> list[str]:
+    """What a sync says about one harness's allow rules (G36)."""
+    parts = []
+    if change.unwritable:
+        todo = [f"add {r}" for r in change.added] + [f"remove {r}" for r in change.removed]
+        what = f"; by hand: {', '.join(todo)}" if todo else ""
+        parts.append(f"allow rules left as they are: {change.note}{what}")
+    elif change.added or change.removed:
+        said = []
+        if change.added:
+            said.append(f"{len(change.added)} {'would be added' if dry_run else 'added'}")
+        if change.removed:
+            said.append(f"{len(change.removed)} {'would be removed' if dry_run else 'removed'}")
+        parts.append(f"allow rules: {', '.join(said)}")
+    if unindexed:
+        parts.append(f"no tool index for {', '.join(unindexed)}, so its tools are asked "
+                     f"about: warp-gate tools <id> --refresh")
+    return parts
 
 
 def sync_hub_to(target: str) -> dict:
@@ -3487,6 +3562,12 @@ MCP_HELP = {
   warp-gate entry and is told so. --only and --except match the name
   warp-gate too: a run that leaves it out leaves the entry as it is,
   and so does one that leaves out a shared server reached through it.
+
+  A hub sync also turns each service's reads and writes (warp-gate set
+  <id> --reads=allow|ask|off --writes=...) into allow rules for the
+  gateway entries a harness holds: Claude Code and Devin get
+  permissions.allow rules, Codex approval_mode keys. ask writes none.
+  swe removes only rules it wrote (~/.swe/data/mcp-permissions.json).
 
 {c('bold', 'Flags')}
   --only=a,b,...      Copy only servers matching these names or globs
