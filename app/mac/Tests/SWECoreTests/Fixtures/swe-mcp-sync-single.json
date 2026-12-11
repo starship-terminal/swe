@@ -29,7 +29,18 @@
         ],
         "gateway_header": null,
         "disabled": [],
-        "local_only": false
+        "local_only": false,
+        "permissions": {
+          "added": [
+            "mcp__warp-gate__call_read_tool",
+            "mcp__warp-gate__get_tool_schemas",
+            "mcp__warp-gate__list_services",
+            "mcp__warp-gate__search_tools"
+          ],
+          "removed": [],
+          "unwritable": null,
+          "unindexed": []
+        }
       },
       {
         "name": "claude-desktop",
@@ -46,7 +57,8 @@
         "gateway_removed": [],
         "gateway_header": null,
         "disabled": [],
-        "local_only": true
+        "local_only": true,
+        "permissions": null
       },
       {
         "name": "cursor",
@@ -64,7 +76,8 @@
         "gateway_removed": [],
         "gateway_header": null,
         "disabled": [],
-        "local_only": false
+        "local_only": false,
+        "permissions": null
       },
       {
         "name": "codex",
@@ -85,7 +98,18 @@
         "gateway_removed": [],
         "gateway_header": null,
         "disabled": [],
-        "local_only": false
+        "local_only": false,
+        "permissions": {
+          "added": [
+            "mcp_servers.warp-gate.tools.call_read_tool.approval_mode = \"approve\"",
+            "mcp_servers.warp-gate.tools.get_tool_schemas.approval_mode = \"approve\"",
+            "mcp_servers.warp-gate.tools.list_services.approval_mode = \"approve\"",
+            "mcp_servers.warp-gate.tools.search_tools.approval_mode = \"approve\""
+          ],
+          "removed": [],
+          "unwritable": null,
+          "unindexed": []
+        }
       }
     ],
     "adopted": []
