@@ -108,6 +108,12 @@ class Plan:
     grants: set = field(default_factory=set)
     # Services that needed tool names and had none: no index, or a stale one.
     unindexed: list = field(default_factory=list)
+    # Every tool name known under an entry, granted or not: a rule format
+    # whose names can meet (Claude Code's ``_`` for ``.``, ``__`` inside a
+    # name) uses it to drop a rule that could match one not granted.
+    known: dict = field(default_factory=dict)
+    # Every entry the harness holds, gateway or not.
+    held: tuple = ()
 
 
 def _by_kind(kinds: dict[str, str], kind: str) -> list[str]:
@@ -124,7 +130,7 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
     the one ``warp-gate`` entry. ``kinds`` is asked only for a service
     whose tools have to be named.
     """
-    out = Plan()
+    out = Plan(held=tuple(sorted(held)))
     if not enabled:
         return out
     on = sorted(set(on))
@@ -142,9 +148,13 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
         canonical = held[name]
         if name in on and gateway_defaults.is_gateway_entry(name, canonical):
             out.grants |= _per_server(name, permissions_of(hub_data, name), tools_of)
+            if asked.get(name) is not None:
+                out.known[name] = set(asked[name])
     gate = gateway_defaults.GATE_NAME
     if gate in held and gateway_defaults.is_single_entry(held[gate]) and on:
-        out.grants |= _single(hub_data, on, tools_of)
+        grants, names = _single(hub_data, on, tools_of)
+        out.grants |= grants
+        out.known[gate] = names
     out.unindexed.sort()
     return out
 
@@ -153,10 +163,12 @@ def _per_server(sid: str, setting: tuple[str, str], tools_of) -> set:
     reads, writes = setting
     if ALLOW not in setting:
         return set()
-    if ASK not in setting:
-        # Every kind is allow or off; warp-gate refuses the off kind and
-        # any tool whose kind it cannot tell, so the whole entry is safe.
+    if reads == ALLOW and writes == ALLOW:
         return {Grant(sid)}
+    # One kind allow, the other ask or off: name each tool of the allowed
+    # kind. A whole-entry rule would hold while warp-gate refuses the off
+    # kind, but Claude Code's rules are global: the same server name from
+    # a project's own config, run directly, would match it too.
     kinds = tools_of(sid)
     if kinds is None:
         return set()
@@ -164,18 +176,24 @@ def _per_server(sid: str, setting: tuple[str, str], tools_of) -> set:
     return {Grant(sid, tool) for tool in _by_kind(kinds, kind)}
 
 
-def _single(hub_data: dict | None, on: list[str], tools_of) -> set:
+def _single(hub_data: dict | None, on: list[str], tools_of) -> tuple[set, set]:
+    """The ``warp-gate`` entry's grants, and every tool name known under it.
+
+    ``call_tool`` is never granted. It runs any tool of any service, and a
+    service added later (``warp-gate add``) is served at once with writes
+    ``ask`` by default: a rule written for today's services would let its
+    writes run unasked until the next sync. ``call_read_tool`` runs reads
+    only, and a new service's reads default to ``allow``.
+    """
     gate = gateway_defaults.GATE_NAME
     settings = {sid: permissions_of(hub_data, sid) for sid in on}
     grants: set = set()
+    names = set(META_TOOLS)
     if any(ALLOW in pair for pair in settings.values()):
         grants |= {Grant(gate, tool) for tool in DISCOVERY_TOOLS}
     reads = [r for r, _ in settings.values()]
     if ASK not in reads and ALLOW in reads:
         grants.add(Grant(gate, CALL_READ_TOOL))
-    if all(ASK not in pair for pair in settings.values()) and any(
-            ALLOW in pair for pair in settings.values()):
-        grants.add(Grant(gate, CALL_TOOL))
     # Tools listed by name: warp-gate lists the offered tools of each
     # listed service as ``<id>__<tool>``, leaving out a name two pairs
     # give, one too long and a meta-tool's name.
@@ -196,10 +214,35 @@ def _single(hub_data: dict | None, on: list[str], tools_of) -> set:
         setting = dict(zip((READS, WRITES), settings[sid]))
         for tool, kind in tools.items():
             name = sid + NAME_SEPARATOR + tool
+            names.add(name)
             if (setting[kind] == ALLOW and owners[name] == 1
                     and len(name) <= MAX_TOOL_NAME and name not in META_TOOLS):
                 grants.add(Grant(gate, name))
-    return grants
+    return grants, names
+
+
+def needs_index(hub_data: dict | None, on: list[str]) -> list[str]:
+    """The services whose tools some harness's rules may have to name: one
+    kind ``allow`` and the other not, or ``listed``. A superset of what
+    ``plan`` asks for, so a sync can read them all at once."""
+    out = []
+    for sid in sorted(set(on)):
+        reads, writes = permissions_of(hub_data, sid)
+        if (ALLOW in (reads, writes) and (reads, writes) != (ALLOW, ALLOW)) or (
+                is_listed(hub_data, sid) and ALLOW in (reads, writes)):
+            out.append(sid)
+    return out
+
+
+def prefetch(sids: list[str], fetch: Kinds, workers: int = 8) -> dict:
+    """``{sid: fetch(sid)}``, read side by side: each is a warp-gate run of
+    about a sixth of a second, and a hub may share twenty services."""
+    if not sids:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(sids))) as pool:
+        return dict(zip(sids, pool.map(fetch, sids)))
 
 
 def kinds_from_gate(sid: str) -> dict[str, str] | None:
@@ -255,7 +298,7 @@ class RuleFormat:
     holds for Claude Code and Devin, ``<entry>`` / ``<entry>\\t<tool>``
     keys for Codex (also what the ledger records)."""
 
-    def rules(self, grants) -> set[str]:
+    def rules(self, plan: "Plan") -> set[str]:
         raise NotImplementedError
 
     def path(self, servers_path: Path) -> Path:
@@ -293,9 +336,45 @@ class SettingsAllowList(RuleFormat):
         self.relative = relative
         self.private = private
 
-    def rules(self, grants) -> set[str]:
-        return {f"mcp__{_mcp_name(g.entry)}__{'*' if g.tool is None else _mcp_name(g.tool)}"
-                for g in grants}
+    def rules(self, plan: "Plan") -> set[str]:
+        """``mcp__<entry>__<tool>``, or ``mcp__<entry>__*`` for a whole
+        entry, minus any rule that could also match a call not granted.
+
+        Names meet two ways: ``.`` and ``_`` both become ``_``, and an
+        entry or tool name may hold ``__`` (entry ``pd`` with tool
+        ``wispr__x`` and entry ``pd__wispr`` with tool ``x`` are both
+        ``mcp__pd__wispr__x``). A rule is dropped when it matches a known
+        tool that is not granted, or a name under another entry the
+        harness holds whose tools sync does not know.
+        """
+        whole = {g.entry for g in plan.grants if g.tool is None}
+        exact = {(g.entry, g.tool) for g in plan.grants if g.tool is not None}
+        refused: set[str] = set()   # names a rule must not match
+        unknown: dict[str, str] = {}  # entry -> prefix of names it may have
+        for entry in plan.held:
+            if entry in whole:
+                continue
+            if entry in plan.known:
+                refused |= {f"mcp__{_mcp_name(entry)}__{_mcp_name(t)}"
+                            for t in plan.known[entry] if (entry, t) not in exact}
+            else:
+                unknown[entry] = f"mcp__{_mcp_name(entry)}__"
+        out = set()
+        for g in sorted(plan.grants):
+            prefix = f"mcp__{_mcp_name(g.entry)}__"
+            if g.tool is None:
+                clash = (any(n.startswith(prefix) for n in refused)
+                         or any(p.startswith(prefix) for e, p in unknown.items()
+                                if e != g.entry))
+                rule = prefix + "*"
+            else:
+                rule = prefix + _mcp_name(g.tool)
+                clash = (rule in refused
+                         or any(rule.startswith(p) for e, p in unknown.items()
+                                if e != g.entry))
+            if not clash:
+                out.add(rule)
+        return out
 
     def path(self, servers_path: Path) -> Path:
         return Path.home() / self.relative
@@ -347,7 +426,8 @@ class SettingsAllowList(RuleFormat):
             data["permissions"] = perms
         else:
             data.pop("permissions", None)
-        atomic_write_text(path, json.dumps(data, indent=2) + "\n", private=self.private)
+        atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                          private=self.private)
         return True
 
 
@@ -365,8 +445,9 @@ class CodexApproval(RuleFormat):
     def writes_servers(self) -> bool:
         return True
 
-    def rules(self, grants) -> set[str]:
-        return {g.entry if g.tool is None else f"{g.entry}\t{g.tool}" for g in grants}
+    def rules(self, plan: "Plan") -> set[str]:
+        # Inside the server's own table: no name can meet another's.
+        return {g.entry if g.tool is None else f"{g.entry}\t{g.tool}" for g in plan.grants}
 
     def display(self, rule: str) -> str:
         from swe.mcp.codex_io import _toml_key
@@ -415,6 +496,10 @@ class CodexApproval(RuleFormat):
 
     def apply(self, path: Path, servers: dict, add: list[str], remove: set[str],
               ours: list[str]) -> bool:
+        # Checked before ``servers`` changes: the sync saves it only when
+        # something changed, and a read-only file must stay unsaved.
+        if path.exists() and not _writable(path):
+            raise Unwritable(f"{path} is read-only")
         changed = False
         for rule in sorted(remove):
             name, _, tool = rule.partition("\t")
@@ -540,7 +625,8 @@ class Change:
 
 
 def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
-              ours_before: list[str], dry_run: bool) -> Change:
+              ours_before: list[str], dry_run: bool,
+              record: Callable[[list], None] | None = None) -> Change:
     """Bring one harness's rules to ``want``, touching only sync's own.
 
     ``servers`` is the harness's entries after the run (raw, in its own
@@ -550,8 +636,11 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
     try:
         held = fmt.held(path, servers)
     except Unwritable as exc:
+        # Unreadable now (a half-edited file, say): what sync wrote before
+        # is still sync's to take out once it reads again.
         out.unwritable, out.note = str(path), str(exc)
-        out.ours = []
+        out.ours = sorted(set(ours_before))
+        out.added = sorted(want)
         return out
     held_set = set(held)
     ours = set(ours_before) & held_set  # a rule the user took out is not ours
@@ -565,6 +654,11 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
     out.ours = sorted((ours - remove) | set(add))
     if dry_run or not (add or remove):
         return out
+    if record is not None and add:
+        # Recorded before the write: a crash after it leaves a rule in the
+        # ledger the file lacks, which the next run drops, never a rule in
+        # the file the ledger lacks, which would then read as the user's.
+        record(sorted(ours | set(add)))
     try:
         out.changed = fmt.apply(path, servers, add, remove, out.ours)
     except Unwritable as exc:

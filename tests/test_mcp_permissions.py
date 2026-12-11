@@ -62,13 +62,25 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(got.grants, set())
         self.assertEqual(got.unindexed, ["api"])
 
-    def test_whole_entry_needs_no_index(self):
-        data = hub(services={"api": {"reads": "allow", "writes": "off"}})
+    def test_whole_entry_only_when_both_kinds_allow(self):
+        held = {"api": {"url": f"{URL}/mcp/api"}}
         asked = []
-        got = permissions.plan(data, True, ["api"], {"api": {"url": f"{URL}/mcp/api"}},
-                               lambda sid: asked.append(sid))
+        data = hub(services={"api": {"reads": "allow", "writes": "allow"}})
+        got = permissions.plan(data, True, ["api"], held, lambda sid: asked.append(sid))
         self.assertEqual(got.grants, {Grant("api")})
         self.assertEqual(asked, [])
+        # Writes off: still by name, since a project's own server of that
+        # name would match a whole-entry rule and run its writes.
+        data = hub(services={"api": {"reads": "allow", "writes": "off"}})
+        got = permissions.plan(data, True, ["api"], held, self.kinds)
+        self.assertEqual(got.grants, {Grant("api", "get")})
+
+    def test_call_tool_is_never_granted(self):
+        data = hub(mode="single", services={"api": {"reads": "allow", "writes": "allow"}})
+        got = permissions.plan(data, True, ["api"], {"warp-gate": {"url": f"{URL}/mcp"}},
+                               self.kinds)
+        self.assertNotIn(Grant("warp-gate", "call_tool"), got.grants)
+        self.assertIn(Grant("warp-gate", "call_read_tool"), got.grants)
 
     def test_single_mode_listed_names_skip_clashes_and_long_names(self):
         # Service a's tool b__c and service a__b's tool c both list as a__b__c.
@@ -105,8 +117,32 @@ class PlanTest(unittest.TestCase):
 
 class FormatTest(unittest.TestCase):
     def test_claude_rules_replace_characters_outside_the_name_set(self):
-        rules = permissions.FORMATS["claude"].rules({Grant("my.server"), Grant("warp-gate", "a b")})
-        self.assertEqual(rules, {"mcp__my_server__*", "mcp__warp-gate__a_b"})
+        plan = permissions.Plan(grants={Grant("my.server"), Grant("warp-gate", "a b")},
+                                held=("my.server", "warp-gate"),
+                                known={"warp-gate": {"a b"}})
+        self.assertEqual(permissions.FORMATS["claude"].rules(plan),
+                         {"mcp__my_server__*", "mcp__warp-gate__a_b"})
+
+    def test_claude_drops_a_rule_that_could_match_a_tool_not_granted(self):
+        claude = permissions.FORMATS["claude"]
+        # Read "a.b" and write "a_b" spell the same rule.
+        plan = permissions.Plan(grants={Grant("api", "a.b")}, held=("api",),
+                                known={"api": {"a.b", "a_b"}})
+        self.assertEqual(claude.rules(plan), set())
+        # Two entries that spell the same server name.
+        plan = permissions.Plan(grants={Grant("my.svc")}, held=("my.svc", "my_svc"))
+        self.assertEqual(claude.rules(plan), set())
+        # Entry pd's whole rule would match entry pd__wispr's tools, and pd's
+        # tool wispr__x is pd__wispr's tool x.
+        plan = permissions.Plan(grants={Grant("pd"), Grant("q", "r")},
+                                held=("pd", "pd__wispr", "q"), known={"q": {"r"}})
+        self.assertEqual(claude.rules(plan), {"mcp__q__r"})
+        plan = permissions.Plan(grants={Grant("pd", "wispr__x")}, held=("pd", "pd__wispr"),
+                                known={"pd": {"wispr__x"}})
+        self.assertEqual(claude.rules(plan), set())
+        # The longer name alone is fine: nothing else can be under it.
+        plan = permissions.Plan(grants={Grant("pd__wispr")}, held=("pd", "pd__wispr"))
+        self.assertEqual(claude.rules(plan), {"mcp__pd__wispr__*"})
 
     def test_codex_leaves_a_users_value_alone(self):
         fmt = permissions.FORMATS["codex"]
@@ -257,6 +293,60 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("claude", self.ledger()["harnesses"])
         # Codex, the next harness, still got its rule.
         self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+
+    def test_an_unreadable_settings_file_keeps_what_sync_owns(self):
+        self.run_sync()
+        self.settings.write_text("{ half edited")
+        self.run_sync()
+        self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        # Fixed, and writes back to ask: the old rule goes.
+        self.settings.write_text(json.dumps({"permissions": {"allow": ["mcp__api__*"]}}))
+        self.hub.write_text(json.dumps(hub()))
+        self.run_sync()
+        self.assertEqual(self.rules(), ["mcp__api__get"])
+
+    def test_a_read_only_codex_config_is_named_and_left_alone(self):
+        self.run_sync(targets=("codex",))
+        store = self.home / "store"
+        store.mkdir()
+        target = store / "config.toml"
+        target.write_text(self.codex.read_text())
+        self.codex.unlink()
+        self.codex.symlink_to(target)
+        before = target.read_text()
+        target.chmod(stat.S_IRUSR)
+        store.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        self.addCleanup(store.chmod, stat.S_IRWXU)
+        self.addCleanup(target.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        self.hub.write_text(json.dumps(hub()))
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        self.run_sync(targets=("codex",), report=report)
+        self.assertEqual(target.read_text(), before)
+        row = report["targets"][0]["permissions"]
+        self.assertEqual(row["unwritable"], str(self.codex))
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+
+    def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
+        def failing_saver(target):
+            def save(servers, path):
+                raise OSError("disk full")
+            return save
+        with patch.object(self.cli, "get_tool_saver", failing_saver):
+            with self.assertRaises(OSError):
+                self.run_sync(targets=("claude",))
+        # settings.json was written, ~/.claude.json was not: the rule is
+        # still recorded as sync's, so a later ask takes it out.
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        self.hub.write_text(json.dumps(hub()))
+        self.run_sync(targets=("claude",))
+        self.assertEqual(self.rules(), ["mcp__api__get"])
+
+    def test_text_outside_ascii_stays_as_it_is(self):
+        self.settings.parent.mkdir()
+        self.settings.write_text('{"statusLine": "café ✓"}\n')
+        self.run_sync(targets=("claude",))
+        self.assertIn("café ✓", self.settings.read_text())
 
     def test_a_sync_from_a_harness_touches_no_rules(self):
         self.cursor.parent.mkdir()

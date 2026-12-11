@@ -2067,6 +2067,10 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     perm_on = sorted(n for n, cfg in source_servers.items() if gateway_defaults.is_shared(cfg))
     perm_ledger = mcp_permissions.load_ledger() if hub_source else {}
     perm_kinds: dict[str, dict | None] = {}
+    if hub_source and gateway["enabled"] and any(
+            mcp_permissions.format_for(t) for t in targets):
+        perm_kinds.update(mcp_permissions.prefetch(
+            mcp_permissions.needs_index(hub_data, perm_on), mcp_permissions.kinds_from_gate))
 
     def _perm_kinds(sid: str):
         if sid not in perm_kinds:
@@ -2527,9 +2531,15 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             perm_plan = mcp_permissions.plan(hub_data, gateway["enabled"], perm_on,
                                              held_canonical, _perm_kinds)
             perm_unindexed = perm_plan.unindexed
+
+            def _record(rules: list, target: str = target) -> None:
+                perm_ledger[target] = rules
+                mcp_permissions.save_ledger(perm_ledger)
+
             perm_change = mcp_permissions.reconcile(
                 perm_format, perm_format.path(target_cfg["path"]), target_servers,
-                perm_format.rules(perm_plan.grants), perm_ledger.get(target, []), dry_run)
+                perm_format.rules(perm_plan), perm_ledger.get(target, []), dry_run,
+                record=_record)
         perm_servers_changed = bool(perm_change and perm_change.changed
                                     and perm_format.writes_servers())
         # With the token on, what the gateway entries this harness holds

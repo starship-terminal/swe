@@ -99,8 +99,10 @@ class GateHome(_SyncHome):
 
     def calls(self):
         """What swe asked warp-gate to do. Reading the services again for
-        the page data after a write is no write, so it is left out."""
-        return [c for c in gate_calls(self.work) if c[0] != "services"]
+        the page data after a write is no write, so it is left out, and
+        neither is a sync reading a tool index for its allow rules (G36)."""
+        return [c for c in gate_calls(self.work) if c[0] != "services"
+                and not (c[0] == "tools" and "--refresh" not in c)]
 
     def get(self):
         return mcp.get(self.ctx, {"view": "gateway"})
@@ -993,7 +995,7 @@ class TestServiceWrites(GateHome, unittest.TestCase):
         self.assertEqual([(t["name"], t["read_only"]) for t in reply["tools"]],
                          [("API-get-self", True), ("API-patch-page", False)])
         self.assertNotIn("input_schema", json.dumps(reply))
-        self.assertNotIn("--refresh", self.calls()[-1])
+        self.assertNotIn("--refresh", gate_calls(self.work)[-1])
         self.post("gateway_tools", {"id": "notion", "refresh": True})
         self.assertIn("--refresh", self.calls()[-1])
 

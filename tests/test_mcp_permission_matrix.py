@@ -269,7 +269,6 @@ class PermissionMatrixTest(unittest.TestCase):
         if mode == "off":
             return out, False
         any_ask_reads = any(r == "ask" for r, _ in eff.values())
-        any_ask = any("ask" in pair for pair in eff.values())
         for sid, tools in TOOLS.items():
             reads, writes = eff[sid]
             for tool, kind in tools.items():
@@ -278,11 +277,12 @@ class PermissionMatrixTest(unittest.TestCase):
                     continue
                 told = sid != "api" or self.indexed
                 if mode == "per_server":
-                    if told or other in ("allow", "off"):
+                    if told or other == "allow":
                         out.add((sid, tool))
                     continue
-                if (sid == "api" and listed and told) or (kind == "reads" and not any_ask_reads) \
-                        or not any_ask:
+                # call_tool is never granted: a service added later would
+                # have its writes run unasked until the next sync.
+                if (sid == "api" and listed and told) or (kind == "reads" and not any_ask_reads):
                     out.add((sid, tool))
         discovery = mode == "single" and any("allow" in pair for pair in eff.values())
         return out, discovery

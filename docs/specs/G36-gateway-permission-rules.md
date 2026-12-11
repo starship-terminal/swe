@@ -29,11 +29,14 @@ warp-gate passes everything through, so each grant names `S`'s own tools.
 | reads | writes | Grant |
 |---|---|---|
 | allow | allow | every tool of `S` |
-| allow | off | every tool of `S` (warp-gate refuses every write and every tool it cannot tell) |
-| off | allow | every tool of `S` (the same, the other way round) |
-| allow | ask | each read of `S`, by name |
-| ask | allow | each write of `S`, by name |
+| allow | ask or off | each read of `S`, by name |
+| ask or off | allow | each write of `S`, by name |
 | anything else | | none |
+
+With the other kind `off`, a whole-entry rule would be safe through
+warp-gate, which refuses that kind. It is still written tool by tool:
+Claude Code's rules are global, so a project's own `.mcp.json` server by
+the same name, run directly, would match `mcp__S__*` too.
 
 ### Single mode: the one `warp-gate` entry at `/mcp`
 
@@ -44,8 +47,14 @@ every service that is on.
 |---|---|
 | `list_services`, `search_tools`, `get_tool_schemas` | any service that is on has `allow` for reads or writes. They read warp-gate's own index and never call a service. |
 | `call_read_tool` | no service that is on has reads `ask`, and one has reads `allow`. It runs reads only. |
-| `call_tool` | no service that is on has `ask` for either kind, and one has an `allow`. It runs any tool. |
+| `call_tool` | never. It runs any tool of any service, and a service added later (`warp-gate add`) is served at once with writes `ask` by default, so a rule written for today's services would let the new one's writes run unasked until the next sync. |
 | a listed `<id>__<tool>` | the service is `listed`, the tool's kind is `allow`, and the name is one warp-gate lists: not longer than 64 characters, not shared by two pairs (warp-gate's clash rule), not a meta-tool's name. |
+
+`call_read_tool` keeps a smaller window of the same kind: it is granted
+while no service asks about reads, and a change made outside swe (`warp-gate
+set <id> --reads=ask`, or sharing a service whose stored reads are `ask`)
+takes effect for it only at the next hub sync. A new service's reads
+default to `allow`, so adding one opens no window.
 
 `ask` writes nothing, and so does a service with no setting stored (reads
 `allow` still applies by default, exactly as warp-gate reads it). Only the
@@ -76,6 +85,14 @@ Claude Code and Devin replace any character outside `A-Z a-z 0-9 _ -` in
 a server or tool name with `_`; sync does the same when it builds a rule.
 Claude Code skips an `mcp__` rule with parentheses, and sync never makes
 one.
+
+Names can meet: `a.b` and `a_b` spell the same rule, and an entry or tool
+name may hold `__` (entry `pd` with tool `wispr__x` and entry `pd__wispr`
+with tool `x` are both `mcp__pd__wispr__x`; `mcp__pd__*` matches both). A
+rule is dropped when it could match a tool sync knows and does not grant,
+or any name under another entry the harness holds whose tools sync does
+not know. Codex keeps its keys inside the server's own table, so its
+names never meet.
 
 Left out of this milestone, with the reason:
 
@@ -113,9 +130,15 @@ the rules the file holds and `ours` the ledger's:
 - Codex: a key holding a value other than `"approve"` is the user's; sync
   neither changes nor records it.
 
-The ledger saves only after the harness file is written. A crash between
-the two leaves a rule sync wrote but did not record, which then reads as
-the user's: the safe side.
+Before a run adds a rule, the ledger records it; after the write, the
+ledger holds what sync owns. A crash between the two leaves a ledger rule
+the file lacks, which the next run drops (a ledger rule counts only while
+the file holds it). The other order would leave an allow rule in the file
+that no ledger names: it would read as the user's and never be removed.
+
+A rule file that cannot be read (a half-edited `settings.json`) changes
+nothing, and the ledger keeps what sync owned, so a later `ask` still
+takes the old rule out.
 
 ## When it runs
 
@@ -125,10 +148,15 @@ on the gateway settings and on the entries the file holds after the run.
 A `--dry-run` works the rules out from the planned file and writes nothing.
 A sync from a harness never touches rules.
 
-A file sync cannot write (missing parent folder is created; a read-only
-file, such as a home-manager link into `/nix/store`) is left alone. The
+A missing rule file and its folder are created. A file sync cannot write
+(a read-only file, such as a home-manager link into `/nix/store`, for
+Claude Code's settings or Codex's `config.toml`) is left alone. The
 run names the file and the rules it would have written, so they can go
 into the dotfiles by hand.
+
+Tool indexes are read once per run, side by side, for every service that
+may need names (one kind `allow` and the other not, or `listed`): each
+`warp-gate tools <id> --json` takes about a sixth of a second.
 
 ## Report
 
