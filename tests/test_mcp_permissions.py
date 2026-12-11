@@ -140,9 +140,22 @@ class FormatTest(unittest.TestCase):
         plan = permissions.Plan(grants={Grant("pd", "wispr__x")}, held=("pd", "pd__wispr"),
                                 known={"pd": {"wispr__x"}})
         self.assertEqual(claude.rules(plan), set())
-        # The longer name alone is fine: nothing else can be under it.
+        # The longer name's whole rule would match pd's tools named wispr__*.
         plan = permissions.Plan(grants={Grant("pd__wispr")}, held=("pd", "pd__wispr"))
+        self.assertEqual(claude.rules(plan), set())
+        # Alone, it stands.
+        plan = permissions.Plan(grants={Grant("pd__wispr")}, held=("pd__wispr",))
         self.assertEqual(claude.rules(plan), {"mcp__pd__wispr__*"})
+
+    def test_every_listed_service_is_read_ahead(self):
+        data = hub(mode="single", services={"a": {"expose": "listed", "reads": "ask"},
+                                            "b": {"reads": "allow", "writes": "allow"}},
+                   servers={"a": {"command": "a", "shared": True},
+                            "b": {"command": "b", "shared": True}})
+        asked = []
+        permissions.plan(data, True, ["a", "b"], {"warp-gate": {"url": f"{URL}/mcp"}},
+                         lambda sid: asked.append(sid) or {})
+        self.assertLessEqual(set(asked), set(permissions.needs_index(data, ["a", "b"])))
 
     def test_codex_leaves_a_users_value_alone(self):
         fmt = permissions.FORMATS["codex"]
@@ -297,8 +310,12 @@ class SyncTest(unittest.TestCase):
     def test_an_unreadable_settings_file_keeps_what_sync_owns(self):
         self.run_sync()
         self.settings.write_text("{ half edited")
-        self.run_sync()
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        self.hub.write_text(json.dumps(hub()))
+        self.run_sync(report=report)
         self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        row = {r["name"]: r for r in report["targets"]}["claude"]["permissions"]
+        self.assertEqual(row["removed"], ["mcp__api__*"])
         # Fixed, and writes back to ask: the old rule goes.
         self.settings.write_text(json.dumps({"permissions": {"allow": ["mcp__api__*"]}}))
         self.hub.write_text(json.dumps(hub()))

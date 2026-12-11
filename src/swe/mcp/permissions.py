@@ -228,8 +228,10 @@ def needs_index(hub_data: dict | None, on: list[str]) -> list[str]:
     out = []
     for sid in sorted(set(on)):
         reads, writes = permissions_of(hub_data, sid)
-        if (ALLOW in (reads, writes) and (reads, writes) != (ALLOW, ALLOW)) or (
-                is_listed(hub_data, sid) and ALLOW in (reads, writes)):
+        # A listed service is read whatever it allows: its names take part
+        # in the clash rule for every other listed service.
+        if (ALLOW in (reads, writes) and (reads, writes) != (ALLOW, ALLOW)) or is_listed(
+                hub_data, sid):
             out.append(sid)
     return out
 
@@ -363,9 +365,12 @@ class SettingsAllowList(RuleFormat):
         for g in sorted(plan.grants):
             prefix = f"mcp__{_mcp_name(g.entry)}__"
             if g.tool is None:
+                # Either way round: ``mcp__pd__*`` covers entry
+                # ``pd__wispr``'s tools, and ``mcp__pd__wispr__*`` covers
+                # entry ``pd``'s tools whose names start ``wispr__``.
                 clash = (any(n.startswith(prefix) for n in refused)
-                         or any(p.startswith(prefix) for e, p in unknown.items()
-                                if e != g.entry))
+                         or any(p.startswith(prefix) or prefix.startswith(p)
+                                for e, p in unknown.items() if e != g.entry))
                 rule = prefix + "*"
             else:
                 rule = prefix + _mcp_name(g.tool)
@@ -641,6 +646,7 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         out.unwritable, out.note = str(path), str(exc)
         out.ours = sorted(set(ours_before))
         out.added = sorted(want)
+        out.removed = sorted(set(ours_before) - want)
         return out
     held_set = set(held)
     ours = set(ours_before) & held_set  # a rule the user took out is not ours
