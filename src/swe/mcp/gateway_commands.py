@@ -317,9 +317,10 @@ def _failure(sub: str, proc: subprocess.CompletedProcess) -> str:
         return (f"the warp-gate on PATH has no `{sub}` command: update warp-gate, "
                 "then run this again")
     if proc.returncode == 2 and "unrecognized arguments:" in (proc.stderr or ""):
-        flags = proc.stderr.split("unrecognized arguments:", 1)[1].strip().splitlines()[0]
-        return (f"the warp-gate on PATH does not take {flags} for `{sub}`: update "
-                "warp-gate, then run this again")
+        # argparse's refusal of a flag this copy was built before.
+        flags = proc.stderr.split("unrecognized arguments:", 1)[1].strip().partition("\n")[0]
+        return (f"the warp-gate on PATH does not take {flags or 'that flag'} for `{sub}`: "
+                "update warp-gate, then run this again")
     said = (proc.stderr or "").strip() or (proc.stdout or "").strip()
     return said or f"warp-gate {sub} exited with status {proc.returncode}"
 
