@@ -3565,8 +3565,9 @@ MCP_HELP = {
 
   A hub sync also turns each service's reads and writes (warp-gate set
   <id> --reads=allow|ask|off --writes=...) into allow rules for the
-  gateway entries a harness holds: Claude Code and Devin get
-  permissions.allow rules, Codex approval_mode keys. ask writes none.
+  gateway entries a harness holds: Claude Code, Devin and the Cursor
+  CLI get permissions.allow rules, Codex approval_mode keys. ask writes
+  none.
   swe removes only rules it wrote (~/.swe/data/mcp-permissions.json).
 
 {c('bold', 'Flags')}

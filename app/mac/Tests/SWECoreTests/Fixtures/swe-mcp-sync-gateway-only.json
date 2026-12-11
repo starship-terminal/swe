@@ -74,7 +74,12 @@
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
-        "permissions": null
+        "permissions": {
+          "added": [],
+          "removed": [],
+          "unwritable": null,
+          "unindexed": []
+        }
       },
       {
         "name": "copilot",

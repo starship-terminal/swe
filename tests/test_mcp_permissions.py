@@ -147,6 +147,83 @@ class FormatTest(unittest.TestCase):
         plan = permissions.Plan(grants={Grant("pd__wispr")}, held=("pd__wispr",))
         self.assertEqual(claude.rules(plan), {"mcp__pd__wispr__*"})
 
+    def test_cursor_rules_compare_names_without_case(self):
+        cursor = permissions.FORMATS["cursor"]
+        plan = permissions.Plan(grants={Grant("pd-api", "get_item"), Grant("docs")},
+                                held=("docs", "pd-api"),
+                                known={"pd-api": {"get_item", "put_item"}})
+        self.assertEqual(cursor.rules(plan), {"Mcp(pd-api:get_item)", "Mcp(docs:*)"})
+        # Entry API's tools are unknown, and Mcp(api:*) would match them.
+        plan = permissions.Plan(grants={Grant("api")}, held=("API", "api"))
+        self.assertEqual(cursor.rules(plan), set())
+        # Get is granted and get is not: one rule would match both.
+        plan = permissions.Plan(grants={Grant("api", "Get")}, held=("api",),
+                                known={"api": {"Get", "get"}})
+        self.assertEqual(cursor.rules(plan), set())
+        # An entry scoped with ::mcpScope: is the same server to Cursor.
+        plan = permissions.Plan(grants={Grant("api")}, held=("api", "api::mcpScope:x"))
+        self.assertEqual(cursor.rules(plan), set())
+
+    def test_cursor_gives_no_rule_to_a_name_it_cannot_match_exactly(self):
+        cursor = permissions.FORMATS["cursor"]
+        # JS and Python part ways on U+FEFF and on newer case pairs, so a
+        # name outside ASCII gets no rule either.
+        for entry, tool in (("a:b", None), ("a*", None), (" a", None), ("a", "x:y"),
+                            ("a", "x*"), ("a", "x\ny"), ("a", "x" * 257),
+                            ("a", "x\ufeff"), ("a", "\u0264"), ("\u00e9", None)):
+            plan = permissions.Plan(grants={Grant(entry, tool)}, held=(entry,),
+                                    known={entry: {tool}} if tool else {})
+            self.assertEqual(cursor.rules(plan), set(), (entry, tool))
+        # Parentheses and commas are matched as they are.
+        plan = permissions.Plan(grants={Grant("a(1),b")}, held=("a(1),b",))
+        self.assertEqual(cursor.rules(plan), {"Mcp(a(1),b:*)"})
+
+    def test_cursor_rules_stay_beside_its_mcp_json_whatever_the_environment(self):
+        # A path that moved with the environment would leave rules in a
+        # file the ledger no longer names.
+        cursor = permissions.FORMATS["cursor"]
+        with patch.dict(os.environ, {"HOME": "/h", "CURSOR_CONFIG_DIR": "/c",
+                                     "XDG_CONFIG_HOME": "/x"}):
+            self.assertEqual(cursor.path(pathlib.Path("unused")),
+                             pathlib.Path("/h/.cursor/cli-config.json"))
+
+    def test_cursor_deny_and_odd_entries(self):
+        fmt = permissions.FORMATS["cursor"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "cli-config.json"
+            # A null deny becomes the list the schema needs; an entry that
+            # is not a string stays where it is.
+            path.write_text(json.dumps({"permissions": {"allow": [{"a": 1}], "deny": None},
+                                        "version": 1}))
+            permissions.reconcile(fmt, path, {}, {"Mcp(api:*)"}, [], dry_run=False)
+            self.assertEqual(json.loads(path.read_text())["permissions"],
+                             {"allow": [{"a": 1}, "Mcp(api:*)"], "deny": []})
+            # A deny that is not a list: left alone, and named.
+            path.write_text(json.dumps({"permissions": {"allow": [], "deny": "x"}}))
+            change = permissions.reconcile(fmt, path, {}, {"Mcp(api:*)"}, [], dry_run=False)
+            self.assertEqual(change.unwritable, str(path))
+            self.assertEqual(json.loads(path.read_text())["permissions"]["deny"], "x")
+
+    def test_cursor_keeps_both_lists_its_schema_needs(self):
+        fmt = permissions.FORMATS["cursor"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "cli-config.json"
+            # A new file: both lists, and private (the CLI keeps its sign-in here).
+            change = permissions.reconcile(fmt, path, {}, {"Mcp(api:*)"}, [], dry_run=False)
+            self.assertEqual(json.loads(path.read_text()),
+                             {"permissions": {"allow": ["Mcp(api:*)"], "deny": []}})
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            # Emptied again: nothing of sync's is left.
+            permissions.reconcile(fmt, path, {}, set(), change.ours, dry_run=False)
+            self.assertEqual(json.loads(path.read_text()), {})
+            # The CLI's own file: the emptied allow list stays, as the schema needs.
+            path.write_text(json.dumps({"permissions": {"allow": [], "deny": []},
+                                        "version": 1}))
+            change = permissions.reconcile(fmt, path, {}, {"Mcp(api:*)"}, [], dry_run=False)
+            permissions.reconcile(fmt, path, {}, set(), change.ours, dry_run=False)
+            self.assertEqual(json.loads(path.read_text()),
+                             {"permissions": {"allow": [], "deny": []}, "version": 1})
+
     def test_every_listed_service_is_read_ahead(self):
         data = hub(mode="single", services={"a": {"expose": "listed", "reads": "ask"},
                                             "b": {"reads": "allow", "writes": "allow"}},
@@ -214,26 +291,29 @@ class SyncTest(unittest.TestCase):
         self.settings = self.home / ".claude" / "settings.json"
         self.codex = self.home / ".codex" / "config.toml"
         self.cursor = self.home / ".cursor" / "mcp.json"
+        self.cline = self.home / ".cline" / "cline_mcp_settings.json"
         config_map = {
             "claude": {"path": self.claude, "key": "mcpServers", "label": "Claude Code",
                        "format": "claude"},
             "codex": {"path": self.codex, "key": "mcp_servers", "label": "Codex",
                       "format": "codex", "io_type": "toml_region"},
             "cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"},
+            "cline": {"path": self.cline, "key": "mcpServers", "label": "Cline"},
         }
         for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
                   patch.object(cli, "MCP_SOURCE_FILE", self.hub),
                   patch.object(cli, "MCP_CONFIG_MAP", config_map),
                   patch.object(cli, "_EXTRA_ALIASES", {}),
                   patch.object(cli, "load_registry",
-                               return_value={"claude": {}, "codex": {}, "cursor": {}}),
+                               return_value={"claude": {}, "codex": {}, "cursor": {},
+                                             "cline": {}}),
                   patch.object(permissions, "kinds_from_gate",
                                lambda sid: {"get": "reads", "put": "writes"})):
             p.start()
             self.addCleanup(p.stop)
         self.hub.write_text(json.dumps(hub(services={"api": {"writes": "allow"}})))
 
-    def run_sync(self, *extra, targets=("claude", "codex", "cursor"), report=None):
+    def run_sync(self, *extra, targets=("claude", "codex", "cursor", "cline"), report=None):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             code = self.cli._sync(["swe", *targets, "--no-interactive", "--no-adopt",
@@ -253,12 +333,15 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.rules(), ["mcp__api__*"])
         self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
                          "approve")
-        self.assertEqual(self.ledger()["harnesses"], {"claude": ["mcp__api__*"], "codex": ["api"]})
+        self.assertEqual(self.ledger()["harnesses"], {"claude": ["mcp__api__*"], "codex": ["api"],
+                                                      "cursor": ["Mcp(api:*)"]})
+        self.assertEqual(json.loads((self.home / ".cursor" / "cli-config.json").read_text()),
+                         {"permissions": {"allow": ["Mcp(api:*)"], "deny": []}})
         rows = {row["name"]: row for row in report["targets"]}
         self.assertEqual(rows["claude"]["permissions"],
                          {"added": ["mcp__api__*"], "removed": [], "unwritable": None,
                           "unindexed": []})
-        self.assertIsNone(rows["cursor"]["permissions"])
+        self.assertIsNone(rows["cline"]["permissions"])
         self.assertIn("allow rules: 1 added", said)
 
     def test_dry_run_writes_nothing(self):
