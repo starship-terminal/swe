@@ -1623,7 +1623,7 @@ class GatewayCompletionTest(unittest.TestCase):
         self.assertEqual(self.names("mcp", "gateway", "mode", ""), ["per_server", "single"])
         self.assertEqual(self.names("mcp", "gateway", "mode", "s"), ["single"])
         self.assertEqual(self.names("mcp", "gateway", "set", "pd__notion", "--"),
-                         ["--expose=", "--json"])
+                         ["--expose=", "--reads=", "--writes=", "--json"])
         self.assertEqual(self.names("mcp", "gateway", "tools", "pd__notion", "--"),
                          ["--schemas", "--refresh", "--json"])
         self.assertEqual(self.names("mcp", "gateway", "connect", "cursor", "--"), ["--json"])

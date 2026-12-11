@@ -2,6 +2,13 @@
   "schema": 1,
   "data": {
     "service": "pd__notion",
-    "expose": "on_demand"
+    "expose": "on_demand",
+    "reads": "ask",
+    "writes": "ask",
+    "changed": [
+      "expose",
+      "reads"
+    ],
+    "sync": "swe mcp sync swe --all --gateway-only"
   }
 }

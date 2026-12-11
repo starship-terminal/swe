@@ -14,7 +14,8 @@ for this file on a throwaway PATH. It never touches launchd or a port.
   ``.txt``; a file named ``tools.json`` is one .gitignore drops);
 - ``mode``, ``set``, ``install`` and ``uninstall`` edit the ``gateway``
   key of the ``--manifest`` file the way warp-gate does: only the key
-  they mean to change;
+  they mean to change; ``set --json`` reports the service's ``expose``,
+  ``reads`` and ``writes`` with warp-gate's defaults filled in;
 - ``add <id>`` writes the hub entry a pulled built-in service gets
   (its progress on stderr, the result alone on stdout), and ``update
   <id>`` answers as a checkout that moved to a new commit.
@@ -28,6 +29,8 @@ import sys
 CAPTURED = pathlib.Path(__file__).resolve().parent / "warp_gate"
 KNOWN = ("services", "tools", "set", "mode", "install", "uninstall", "add", "update")
 CHECKOUTS = "/srv/checkouts"
+# What ``set`` reports for a setting the service has none stored for.
+SET_DEFAULTS = {"expose": "on_demand", "reads": "allow", "writes": "ask"}
 
 
 def main(argv: list[str]) -> int:
@@ -77,10 +80,22 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"schema": 1, "data": {"mode": mode}}, indent=2) if as_json else mode)
         return 0
     if sub == "set":
-        expose = next(a.split("=", 1)[1] for a in argv if a.startswith("--expose="))
-        edit_gateway(lambda g: g.setdefault("services", {}).setdefault(plain[0], {})
-                     .__setitem__("expose", expose))
-        print(f"{plain[0]}: {expose}")
+        sid = plain[0]
+        asked = {key: a.split("=", 1)[1] for key in SET_DEFAULTS for a in argv
+                 if a.startswith(f"--{key}=")}
+        if asked:
+            edit_gateway(lambda g: g.setdefault("services", {}).setdefault(sid, {})
+                         .update(asked))
+        gateway = json.loads(manifest.read_text()).get("gateway") or {}
+        stored = (gateway.get("services") or {}).get(sid) or {}
+        now = {key: stored.get(key, default) for key, default in SET_DEFAULTS.items()}
+        if as_json:
+            print(json.dumps({"schema": 1, "data": {"id": sid, **now}}, indent=2))
+        elif not asked:
+            print(now["expose"])
+        for key, value in asked.items():
+            if not as_json:
+                print(f"{sid}: {value}" if key == "expose" else f"{sid}: {key} {value}")
         return 0
     if sub == "add":
         name = plain[0]

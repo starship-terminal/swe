@@ -3941,8 +3941,8 @@ MCP_HELP = {
   {c('cyan', 'swe mcp gateway unshare <server...>')}  Give each session its own copy again
   {c('cyan', 'swe mcp gateway services')}             Every service behind warp-gate, and which harnesses are connected
   {c('cyan', 'swe mcp gateway tools <id>')}           One service's tools
-  {c('cyan', 'swe mcp gateway set <id> --expose=on_demand|listed')}
-                                      Reach a service's tools through search, or list them in every session
+  {c('cyan', 'swe mcp gateway set <id> [--expose=on_demand|listed] [--reads=allow|ask|off] [--writes=allow|ask|off]')}
+                                      How a service's tools are reached, and whether its reads and writes run unasked
   {c('cyan', 'swe mcp gateway add <catalogue id>')}   Add a built-in service: pull its code, build it, turn it on
   {c('cyan', 'swe mcp gateway update <id>')}          Pull a built-in service's code again, rebuild, restart it
   {c('cyan', 'swe mcp gateway mode [per_server|single]')}
@@ -4005,6 +4005,18 @@ MCP_HELP = {
   off, they change only what the next single-mode sync will do. Claude
   Desktop takes local servers only, so it cannot connect.
 
+  set changes one service's settings through warp-gate set. expose:
+  on_demand reaches its tools through search, listed also lists them by
+  name on the one warp-gate entry. reads (its read-only tools) and
+  writes (its other tools): allow, ask or off. allow lets a harness run
+  them without asking once a hub sync writes its allow rules; ask
+  prompts; off hides them and refuses the call. Reads default to allow,
+  writes to ask. While the gateway is on, a change to reads or writes
+  (or to expose, in single mode) leaves the allow rules the last sync
+  wrote behind: run the sync set prints, swe mcp sync swe --all
+  --gateway-only. The hint covers what this call changed: after a
+  warp-gate set of your own, or a sync you skipped, run it yourself.
+
   Share only servers that keep no state per session (API clients such as
   GitHub, Linear, Notion or search). A browser or REPL server would hand
   every session the same page; share refuses those without --force.
@@ -4012,6 +4024,8 @@ MCP_HELP = {
 {c('bold', 'Flags')}
   --force             share, add: go on for a server that looks stateful
   --expose=<how>      set: on_demand (found through search) or listed
+  --reads=<how>       set: allow, ask or off for the service's read-only tools
+  --writes=<how>      set: allow, ask or off for its other tools
   --schemas           tools: include each tool's input schema
   --refresh           tools: list the service's tools again first
   --json              print one JSON document
@@ -4024,6 +4038,7 @@ MCP_HELP = {
   swe mcp gateway services --json
   swe mcp gateway tools pd__notion
   swe mcp gateway set pd__notion --expose=listed
+  swe mcp gateway set dv__github --reads=allow --writes=ask
   swe mcp gateway add so__hn
   swe mcp gateway update so__hn
   swe mcp gateway mode single

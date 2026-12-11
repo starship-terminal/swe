@@ -678,34 +678,98 @@ class WarpGateCommandsTest(unittest.TestCase):
     def test_set_runs_warp_gate_set_and_prints_what_was_asked(self):
         self.set_gateway(enabled=True, port=9100, idle_minutes=5)
         code, out, err = self.run_cmd("set", "pd__notion", "--expose=listed", "--json")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, err)
+        # What warp-gate reports, its defaults filled in. In per_server mode
+        # an expose change writes no allow rule, so no sync has to follow.
         self.assertEqual(json.loads(out),
-                         {"schema": 1, "data": {"service": "pd__notion", "expose": "listed"}})
-        # warp-gate's own line must not land in the document.
-        self.assertIn("pd__notion: listed", err)
+                         {"schema": 1, "data": {"service": "pd__notion", "expose": "listed",
+                                                "reads": "allow", "writes": "ask",
+                                                "changed": ["expose"], "sync": None}})
         self.assertEqual(self.hub_data()["gateway"],
                          {"enabled": True, "port": 9100, "idle_minutes": 5,
                           "services": {"pd__notion": {"expose": "listed"}}})
         code, out, _ = self.run_cmd("set", "--expose=on_demand", "pd__notion")
         self.assertEqual((code, out), (0, "pd__notion: on_demand\n"))
         self.assertEqual(self.calls(), [
-            ["set", "pd__notion", "--expose=listed", self.manifest_arg()],
+            ["set", "pd__notion", "--expose=listed", "--json", self.manifest_arg()],
             ["set", "pd__notion", "--expose=on_demand", self.manifest_arg()]])
+
+    def test_set_reads_and_writes_names_the_sync_that_writes_the_allow_rules(self):
+        self.set_gateway(enabled=True, port=9100, mode="per_server")
+        code, out, err = self.run_cmd("set", "pd__notion", "--reads=ask", "--writes=allow",
+                                      "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["data"],
+                         {"service": "pd__notion", "expose": "on_demand", "reads": "ask",
+                          "writes": "allow", "changed": ["reads", "writes"],
+                          "sync": "swe mcp sync swe --all --gateway-only"})
+        self.assertEqual(self.hub_data()["gateway"]["services"],
+                         {"pd__notion": {"reads": "ask", "writes": "allow"}})
+        self.assertEqual(self.calls()[-1], ["set", "pd__notion", "--reads=ask",
+                                            "--writes=allow", "--json", self.manifest_arg()])
+        # Asking for what is already set changes nothing, so nothing follows.
+        code, out, _ = self.run_cmd("set", "pd__notion", "--reads=ask", "--json")
+        self.assertEqual(json.loads(out)["data"]["changed"], [])
+        self.assertIsNone(json.loads(out)["data"]["sync"])
+        # Nor does writing down the value a service already had by default.
+        code, out, _ = self.run_cmd("set", "pd__notion", "--expose=on_demand", "--json")
+        self.assertEqual((json.loads(out)["data"]["changed"], json.loads(out)["data"]["sync"]),
+                         ([], None))
+        code, out, _ = self.run_cmd("set", "pd__notion", "--writes=off")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("pd__notion: writes off\n"), out)
+        self.assertIn("bring the harness allow rules in line: swe mcp sync swe --all "
+                      "--gateway-only", out)
+
+    def test_set_expose_in_single_mode_names_the_sync(self):
+        # A listed service's tools get allow rules by name on the one
+        # warp-gate entry, so in single mode expose matters to sync too.
+        self.set_gateway(enabled=True, port=9100, mode="single")
+        code, out, _ = self.run_cmd("set", "pd__notion", "--expose=listed", "--json")
+        self.assertEqual(json.loads(out)["data"]["sync"], "swe mcp sync swe --all --gateway-only")
+
+    def test_set_json_from_a_warp_gate_that_reports_expose_alone(self):
+        self.set_gateway(enabled=True, port=9100,
+                         services={"pd__notion": {"reads": "ask"}})
+        self.reply("set", stdout=json.dumps({"schema": 1, "data": {"id": "pd__notion",
+                                                                   "expose": "listed"}}))
+        code, out, _ = self.run_cmd("set", "pd__notion", "--expose=listed", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)["data"]
+        self.assertEqual((data["expose"], data["reads"], data["writes"]),
+                         ("listed", "ask", "ask"))
+
+    def test_set_with_the_gateway_off_names_no_sync(self):
+        self.set_gateway(enabled=False, port=9100)
+        code, out, _ = self.run_cmd("set", "pd__notion", "--reads=off", "--json")
+        self.assertEqual((code, json.loads(out)["data"]["changed"]), (0, ["reads"]))
+        self.assertIsNone(json.loads(out)["data"]["sync"])
+        code, out, _ = self.run_cmd("set", "pd__notion", "--writes=allow")
+        self.assertTrue(out.startswith("pd__notion: writes allow\n"), out)
+        self.assertIn("the gateway is off, so sync writes no allow rules for it yet", out)
+        self.assertNotIn("swe mcp sync", out)
 
     def test_set_says_it_worked_when_warp_gate_says_nothing(self):
         self.reply("set", code=0)
         code, out, _ = self.run_cmd("set", "pd__notion", "--expose=on_demand")
         self.assertEqual((code, out), (0, "pd__notion: on demand\n"))
+        code, out, _ = self.run_cmd("set", "pd__notion", "--expose=listed", "--reads=ask")
+        self.assertEqual((code, out), (0, "pd__notion: listed, reads ask\n"))
 
     def test_set_refuses_before_running_anything(self):
-        for args, said in ((("pd__notion",), "swe mcp gateway set <id> --expose="),
-                           (("--expose=listed",), "swe mcp gateway set <id> --expose="),
-                           (("a", "b", "--expose=listed"), "swe mcp gateway set <id> --expose="),
-                           (("pd__notion", "--expose=listed", "--force"),
-                            "swe mcp gateway set <id> --expose="),
+        usage = "swe mcp gateway set <id> [--expose=on_demand|listed] [--reads=allow|ask|off]"
+        for args, said in ((("pd__notion",), usage),
+                           (("--expose=listed",), usage),
+                           (("a", "b", "--expose=listed"), usage),
+                           (("pd__notion", "--expose=listed", "--force"), usage),
                            (("pd__notion", "--expose"), "write it as --expose=<value>"),
+                           (("pd__notion", "--writes"), "write it as --writes=<value>"),
                            (("pd__notion", "--expose=always"),
-                            "--expose takes on_demand or listed, not 'always'")):
+                            "--expose takes on_demand or listed, not 'always'"),
+                           (("pd__notion", "--reads=yes"),
+                            "--reads takes allow, ask or off, not 'yes'"),
+                           (("pd__notion", "--reads=ask", "--writes=never"),
+                            "--writes takes allow, ask or off, not 'never'")):
             code, out, _ = self.run_cmd("set", *args)
             self.assertEqual(code, 1, args)
             self.assertIn(said, out, args)
@@ -716,6 +780,20 @@ class WarpGateCommandsTest(unittest.TestCase):
         code, out, err = self.run_cmd("set", "ghost", "--expose=listed", "--json")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("not in the manifest: ghost", err)
+        # Without --json a refusal is printed where swe prints the rest.
+        code, out, err = self.run_cmd("set", "ghost", "--reads=ask")
+        self.assertEqual(code, 1)
+        self.assertIn("not in the manifest: ghost", out + err)
+
+    def test_set_against_a_warp_gate_without_reads_says_to_update_it(self):
+        self.reply("set", code=2, stderr="usage: warp-gate [-h]\nwarp-gate: error: "
+                                         "unrecognized arguments: --reads=ask\n")
+        for extra in ((), ("--json",)):
+            code, out, err = self.run_cmd("set", "pd__notion", "--reads=ask", *extra)
+            self.assertEqual(code, 1, extra)
+            self.assertIn("the warp-gate on PATH does not take --reads=ask for `set`: update "
+                          "warp-gate", out + err, extra)
+        self.assertEqual(out, "")
 
     # -- mode -------------------------------------------------------------
 
@@ -1148,9 +1226,12 @@ class GatewayEndToEndTest(unittest.TestCase):
 
     def test_set(self):
         data = self.check_fixture("swe-mcp-gateway-set.json",
-                                  "set", "pd__notion", "--expose=on_demand")
-        self.assertEqual(data, {"service": "pd__notion", "expose": "on_demand"})
-        self.assertEqual(self.gateway_key()["services"], {"pd__notion": {"expose": "on_demand"}})
+                                  "set", "pd__notion", "--expose=on_demand", "--reads=ask")
+        self.assertEqual(data, {"service": "pd__notion", "expose": "on_demand", "reads": "ask",
+                                "writes": "ask", "changed": ["expose", "reads"],
+                                "sync": "swe mcp sync swe --all --gateway-only"})
+        self.assertEqual(self.gateway_key()["services"],
+                         {"pd__notion": {"expose": "on_demand", "reads": "ask"}})
 
     def test_mode(self):
         data = self.check_fixture("swe-mcp-gateway-mode.json", "mode", "per_server")
@@ -1217,7 +1298,9 @@ class GatewayEndToEndTest(unittest.TestCase):
     def test_help_names_every_command(self):
         result = self.run_mcp("gateway", "help")
         self.assertEqual(result.returncode, 0)
-        for verb in ("services", "tools <id>", "set <id> --expose=on_demand|listed",
+        for verb in ("services", "tools <id>",
+                     "set <id> [--expose=on_demand|listed] [--reads=allow|ask|off] "
+                     "[--writes=allow|ask|off]",
                      "add <catalogue id>", "update <id>",
                      "mode [per_server|single]", "install", "uninstall"):
             self.assertIn(f"swe mcp gateway {verb}", result.stdout)
