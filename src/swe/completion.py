@@ -549,6 +549,8 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
     ],
     "mcp gateway set": [
         ("--expose=", "on_demand or listed"),
+        ("--reads=", "allow, ask or off for read-only tools"),
+        ("--writes=", "allow, ask or off for the other tools"),
         ("--json", "Machine-readable output"),
     ],
     "mcp gateway mode": [

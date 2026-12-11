@@ -316,6 +316,10 @@ def _failure(sub: str, proc: subprocess.CompletedProcess) -> str:
     if _too_old(proc):
         return (f"the warp-gate on PATH has no `{sub}` command: update warp-gate, "
                 "then run this again")
+    if proc.returncode == 2 and "unrecognized arguments:" in (proc.stderr or ""):
+        flags = proc.stderr.split("unrecognized arguments:", 1)[1].strip().splitlines()[0]
+        return (f"the warp-gate on PATH does not take {flags} for `{sub}`: update "
+                "warp-gate, then run this again")
     said = (proc.stderr or "").strip() or (proc.stdout or "").strip()
     return said or f"warp-gate {sub} exited with status {proc.returncode}"
 
@@ -456,42 +460,104 @@ def _tools(args: list[str]) -> int:
         return _refuse(str(exc), json_view)
 
 
+# Each setting ``warp-gate set`` takes: the words it accepts and the one a
+# service with nothing stored (or a word warp-gate does not know) reads as.
 EXPOSE_VALUES = ("on_demand", "listed")
+PERMISSION_VALUES = ("allow", "ask", "off")
+SET_SETTINGS = {"expose": (EXPOSE_VALUES, "on_demand"),
+                "reads": (PERMISSION_VALUES, "allow"),
+                "writes": (PERMISSION_VALUES, "ask")}
+SET_USAGE = ("swe mcp gateway set <id> [--expose=on_demand|listed] [--reads=allow|ask|off] "
+             "[--writes=allow|ask|off] [--json]")
+
+
+def _service_settings(sid: str) -> dict | None:
+    """One service's ``expose``, ``reads`` and ``writes`` as warp-gate
+    reads them from the hub file, or None when the file cannot be read."""
+    try:
+        raw = _hub_data().get(gw.GATEWAY_KEY)
+    except CorruptConfigurationError:
+        return None
+    services = raw.get("services") if isinstance(raw, dict) else None
+    stored = services.get(sid) if isinstance(services, dict) else None
+    stored = stored if isinstance(stored, dict) else {}
+    return {key: stored.get(key) if stored.get(key) in words else default
+            for key, (words, default) in SET_SETTINGS.items()}
+
+
+def _set_sync(changed: list[str], settings: dict) -> str | None:
+    """The sync that has to follow a ``set``, or None. ``swe mcp sync``
+    writes harness allow rules from each service's ``reads`` and
+    ``writes`` (G36), and in ``single`` mode allows a listed service's
+    tools by name, so a change to either, or to ``expose`` in ``single``
+    mode, leaves the rules a sync wrote before behind until the next one.
+    The run is the unnarrowed gateway-only one: in ``single`` mode the
+    ``warp-gate`` entry's rules depend on every service. With the gateway
+    off, sync writes no allow rules."""
+    if not settings["enabled"]:
+        return None
+    if {"reads", "writes"} & set(changed) or ("expose" in changed
+                                              and settings["mode"] == "single"):
+        return GATEWAY_SYNC_COMMAND
+    return None
 
 
 def _set(args: list[str]) -> int:
     args, json_view = take_json_flag(list(args))
-    usage = f"swe mcp gateway set <id> --expose={'|'.join(EXPOSE_VALUES)} [--json]"
+    flags = {f"--{key}": key for key in SET_SETTINGS}
     try:
-        args = expand_value_flags(args, {"--expose"})
+        args = expand_value_flags(args, set(flags))
     except ValueError as exc:
         return _refuse(str(exc), json_view)
-    expose = None
+    asked: dict[str, str] = {}
     ids = []
     rest = iter(args)
     for arg in rest:
-        if arg == "--expose":
-            expose = next(rest)
+        if arg in flags:
+            asked[flags[arg]] = next(rest)
         elif arg.startswith("-"):
-            return _usage(usage, json_view)
+            return _usage(SET_USAGE, json_view)
         else:
             ids.append(arg)
-    if len(ids) != 1 or expose is None:
-        return _usage(usage, json_view)
-    if expose not in EXPOSE_VALUES:
-        return _refuse(f"--expose takes {' or '.join(EXPOSE_VALUES)}, not {expose!r}", json_view)
+    if len(ids) != 1 or not asked:
+        return _usage(SET_USAGE, json_view)
+    for key, value in asked.items():
+        words = SET_SETTINGS[key][0]
+        if value not in words:
+            return _refuse(f"--{key} takes {', '.join(words[:-1])} or {words[-1]}, "
+                           f"not {value!r}", json_view)
+    sid = ids[0]
+    argv = ["set", sid, *(f"--{key}={value}" for key, value in asked.items())]
+    before = _service_settings(sid)
     try:
-        proc = _run_gate(["set", ids[0], f"--expose={expose}"])
+        if json_view:
+            data, status = _gate_json([*argv, "--json"])
+            if status:
+                return _refuse(f"warp-gate set exited with status {status}", json_view)
+        else:
+            proc = _run_gate(argv)
     except GateError as exc:
         return _refuse(str(exc), json_view)
-    if proc.returncode:
+    if not json_view and proc.returncode:
         return _refuse(_failure("set", proc), json_view)
-    # warp-gate's own words go to stderr under --json: stdout is one document.
-    _pass_on("set", proc, error_stream(json_view))
+    after = _service_settings(sid)
+    changed = ([key for key in SET_SETTINGS if before[key] != after[key]]
+               if before is not None and after is not None else list(asked))
+    settings = current_settings()
+    sync = _set_sync(changed, settings)
     if json_view:
-        emit({"service": ids[0], "expose": expose})
-    elif not proc.stdout:
-        print(f"{ids[0]}: {expose.replace('_', ' ')}")
+        emit({"service": data.get("id", sid),
+              **{key: data.get(key) for key in SET_SETTINGS},
+              "changed": changed, "sync": sync})
+        return 0
+    _pass_on("set", proc)
+    if not proc.stdout:
+        print(f"{sid}: " + ", ".join(value.replace("_", " ") if key == "expose"
+                                     else f"{key} {value}" for key, value in asked.items()))
+    if sync:
+        print(c("dim", f"  bring the harness allow rules in line: {sync}"))
+    elif {"reads", "writes"} & set(changed) and not settings["enabled"]:
+        print(c("dim", "  the gateway is off, so sync writes no allow rules for it yet"))
     return 0
 
 
