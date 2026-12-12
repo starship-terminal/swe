@@ -397,6 +397,31 @@ public struct WarpGateTools: Decodable, Sendable, Equatable {
 public struct WarpGateSetResult: Decodable, Sendable, Equatable {
     public let service: String
     public let expose: String
+    /// The settings this call changed (`expose`, `reads`, `writes`).
+    public let changed: [String]
+    /// The gateway-only sync that rewrites the harness allow rules (G36),
+    /// when the gateway is on and a setting they follow changed; nil
+    /// otherwise.
+    public let sync: String?
+
+    private enum CodingKeys: String, CodingKey { case service, expose, changed, sync }
+
+    public init(service: String, expose: String, changed: [String] = [], sync: String? = nil) {
+        self.service = service
+        self.expose = expose
+        self.changed = changed
+        self.sync = sync
+    }
+
+    /// An swe from before `changed` and `sync` reads as one that names
+    /// no sync.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(service: try c.decode(String.self, forKey: .service),
+                  expose: try c.decode(String.self, forKey: .expose),
+                  changed: (try? c.decodeIfPresent([String].self, forKey: .changed)) ?? [],
+                  sync: (try? c.decodeIfPresent(String.self, forKey: .sync)) ?? nil)
+    }
 }
 
 /// `swe mcp gateway share|unshare NAME --json`.
@@ -853,6 +878,10 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// A service just added to the hub: the sync that hands it to the
     /// harnesses. The hub already holds it, so nothing is assumed.
     case syncService(service: String, title: String)
+    /// A service setting the harness allow rules follow changed through
+    /// `swe mcp gateway set` (G36): the gateway-only sync its reply names.
+    /// The hub already holds the setting, so nothing is assumed.
+    case syncRules
 
     public var id: String {
         switch self {
@@ -864,6 +893,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .share(let service, _): "share:\(service)"
         case .unshare(let service, _): "unshare:\(service)"
         case .syncService(let service, _): "sync:\(service)"
+        case .syncRules: "rules"
         }
     }
 
@@ -875,7 +905,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOff: "--assume-gateway=off"
         case .useSingleEntry: "--assume-mode=single"
         case .usePerServer: "--assume-mode=per_server"
-        case .finishSync, .syncService: nil
+        case .finishSync, .syncService, .syncRules: nil
         case .share(let service, _): "--assume-shared=\(service)"
         case .unshare(let service, _): "--assume-unshared=\(service)"
         }
@@ -885,7 +915,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// A narrowed run never takes the `warp-gate` entry out of a harness.
     public var service: String? {
         switch self {
-        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .finishSync: nil
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .finishSync, .syncRules: nil
         case .share(let service, _), .unshare(let service, _), .syncService(let service, _): service
         }
     }
@@ -901,7 +931,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// the sync" runs the owed change's.
     public var syncsGatewayOnly: Bool {
         switch self {
-        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .share, .unshare: true
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .share, .unshare, .syncRules: true
         case .finishSync, .syncService: false
         }
     }
@@ -925,6 +955,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .share(_, let title): "Turn \(title) on?"
         case .unshare(_, let title): "Turn \(title) off?"
         case .syncService(_, let title): "Sync \(title) to your harnesses?"
+        case .syncRules: "Update the allow rules?"
         }
     }
 
@@ -934,7 +965,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOff: "Turn off and sync"
         case .useSingleEntry: "Turn on"
         case .usePerServer: "Turn off"
-        case .finishSync, .syncService: "Sync"
+        case .finishSync, .syncService, .syncRules: "Sync"
         case .share: "Turn on and sync"
         case .unshare: "Turn off and sync"
         }
@@ -948,7 +979,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     public func needsPreview(gatewayEnabled: Bool, syncOwed: Bool = false) -> Bool {
         if syncOwed { return true }
         switch self {
-        case .turnOn, .turnOff, .finishSync, .share, .unshare, .syncService: return true
+        case .turnOn, .turnOff, .finishSync, .share, .unshare, .syncService, .syncRules: return true
         case .useSingleEntry, .usePerServer: return gatewayEnabled
         }
     }
@@ -979,7 +1010,17 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
                 + Self.nothingElse
         case .syncService:
             "It is in the hub and on. The sync below gives each harness what it needs to reach it."
+        case .syncRules:
+            Self.rulesOwed + " The sync below rewrites them with the gateway's entries. " + Self.nothingElse
         }
+    }
+
+    public static let rulesOwed = "A service's setting changed, so the harness allow rules are out of date."
+
+    /// The strip's line while this change's sync is owed.
+    public var owedNote: String {
+        self == .syncRules ? Self.rulesOwed
+            : "The last sync did not finish, so some harness files still hold the old entries."
     }
 }
 
@@ -1380,7 +1421,7 @@ public final class WarpGateModel {
             case .unshare(let service, _):
                 if owed == nil { owed = change }
                 named = try await swe.gatewayShare(false, server: service).sync
-            case .syncService: named = "sync"
+            case .syncService, .syncRules: named = "sync"
             }
             // A sync swe names now, or one an earlier change still owes:
             // a second "Turn off" finds the gateway already off and is
@@ -1414,13 +1455,40 @@ public final class WarpGateModel {
         await load(swe: swe)
     }
 
-    /// On demand or listed, through `swe mcp gateway set`.
-    public func setExpose(_ service: String, expose: String, swe: SweClient) async throws {
+    /// On demand or listed, through `swe mcp gateway set`. In one-entry
+    /// mode the harness allow rules follow it (G36): the reply names their
+    /// sync, which is owed from then on, as after a change whose sync did
+    /// not finish. Returns the change whose sync is owed now, for the view
+    /// to open its preview, or nil when none is.
+    ///
+    /// Only one debt is kept: while another change's sync is owed that
+    /// does not also rewrite every allow rule (one narrowed to a service),
+    /// the change waits for it, as `add` does. It waits in any mode: the
+    /// status read may be stale, and a reply that names a sync after all
+    /// would leave the narrowed debt standing for both.
+    @discardableResult
+    public func setExpose(_ service: String, expose: String, swe: SweClient) async throws -> WarpGateChange? {
         try beginWrite()
+        if let owed, owed.service != nil { throw WarpGateFailure(message: Self.finishFirst) }
+        // Unknown counts as one entry: the reply may name a sync.
+        let mayOwe = status.map { $0.enabled && mode == WarpGate.single } ?? true
         applying = true
         defer { applying = false }
-        _ = try await swe.gatewaySet(service: service, expose: expose)
-        await load(swe: swe)
+        // The setting can change and the reply still not be read (a
+        // timeout): the sync is owed from the start, as for a share.
+        let before = owed
+        if mayOwe, owed == nil { owed = .syncRules }
+        do {
+            let result = try await swe.gatewaySet(service: service, expose: expose)
+            if result.sync == nil { owed = before } else if owed == nil { owed = .syncRules }
+            await load(swe: swe)
+            // An earlier debt that covers it is finished as itself.
+            guard result.sync != nil else { return nil }
+            return owed == .syncRules ? .syncRules : .finishSync
+        } catch {
+            await load(swe: swe)
+            throw error
+        }
     }
 
     /// Saves a key's value through `swe mcp secret set`, on stdin.

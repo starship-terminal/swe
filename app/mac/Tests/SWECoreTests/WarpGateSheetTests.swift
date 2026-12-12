@@ -63,7 +63,12 @@ import Testing
     @Test func setShareAddAndUpdateDecode() async throws {
         let set = FakeRunner(try reply("swe-mcp-gateway-set"))
         #expect(try await SweClient(runner: set).gatewaySet(service: "pd__notion", expose: WarpGate.onDemand)
-                == WarpGateSetResult(service: "pd__notion", expose: "on_demand"))
+                == WarpGateSetResult(service: "pd__notion", expose: "on_demand", changed: ["expose", "reads"],
+                                     sync: "swe mcp sync swe --all --gateway-only"))
+        // an swe from before `changed` and `sync` names no sync
+        let old = FakeRunner(envelope(#"{"service": "pd__notion", "expose": "listed"}"#))
+        #expect(try await SweClient(runner: old).gatewaySet(service: "pd__notion", expose: WarpGate.listed)
+                == WarpGateSetResult(service: "pd__notion", expose: "listed"))
         #expect(set.calls == [["mcp", "gateway", "set", "pd__notion", "--expose=on_demand", "--json"]])
 
         let share = FakeRunner(try reply("swe-mcp-gateway-share"))
@@ -319,8 +324,12 @@ import Testing
                                            ["mcp", "gateway", "status", "--json"],
                                            ["mcp", "gateway", "services", "--json"]])
         #expect(try await model.update("so__hn", swe: swe).changed)
-        try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
-        #expect(runner.calls.contains(["mcp", "gateway", "set", "pd__notion", "--expose=on_demand", "--json"]))
+        // in one-entry mode a set may owe the allow rules' sync, which the
+        // owed sync of one service does not run: it waits too
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        }
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "gateway", "set"]) })
         #expect(!model.isWriting)
 
         // another add waits for that sync
@@ -338,6 +347,89 @@ import Testing
         }
         #expect(runner.calls.last == ["mcp", "gateway", "services", "--json"])
         #expect(!fresh.syncOwed)
+    }
+
+    /// In one-entry mode the harness allow rules follow `expose` (G36):
+    /// a set whose reply names their sync owes it, and the view opens its
+    /// preview; "Update the allow rules?" runs the gateway-only sync of
+    /// every server and pays it.
+    @Test func aSetThatNamesASyncOwesTheAllowRules() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+            (["mcp", "gateway", "set"], try reply("swe-mcp-gateway-set")),
+            (["mcp", "sync"], envelope(Self.syncReport)),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        #expect(model.isSingle)
+        let owed = try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        #expect(owed == .syncRules && model.owed == .syncRules)
+        #expect(model.owed?.owedNote == "A service's setting changed, so the harness allow rules are out of date.")
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "sync"]) })
+        // another change waits for it, as for any owed sync
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.apply(.share(service: "dv__linear", title: "Linear"), approved: nil, swe: swe)
+        }
+        let shown = try await model.preview(.syncRules, swe: swe)
+        #expect(runner.calls.last == ["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run",
+                                      "--no-interactive", "--json"])
+        _ = try await model.apply(.syncRules, approved: shown, swe: swe)
+        #expect(!model.syncOwed)
+        #expect(runner.calls.last(where: { $0.starts(with: ["mcp", "sync"]) })
+                == ["mcp", "sync", "swe", "--all", "--gateway-only", "--no-interactive", "--json"])
+    }
+
+    /// A reply with `sync` null owes nothing, and an unreadable reply
+    /// (the setting may have changed) owes the sync all the same.
+    @Test func aSetWithNoSyncOwesNothing() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+            (["mcp", "gateway", "set"], envelope(#"{"service": "pd__notion", "expose": "listed", "changed": [], "sync": null}"#)),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        #expect(try await model.setExpose("pd__notion", expose: WarpGate.listed, swe: swe) == nil)
+        #expect(!model.syncOwed)
+
+        runner.set(["mcp", "gateway", "set"], CommandResult(status: 0, stdout: Data("set".utf8), stderr: ""))
+        await #expect(throws: (any Error).self) {
+            try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        }
+        #expect(model.owed == .syncRules)
+    }
+
+    /// A status that reads per_server may be stale: while one service's
+    /// sync is owed, an expose change waits all the same, since a reply
+    /// that names a sync would leave that narrowed debt standing for both.
+    @Test func anOwedServiceSyncHoldsAnExposeChangeInAnyMode() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], refusal("warp-gate: not answering")),
+            (["mcp", "gateway", "add"], try reply("swe-mcp-gateway-add")),
+            (["mcp", "gateway", "set"], try reply("swe-mcp-gateway-set")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        try await model.add("so__hn", title: "Hacker News", swe: swe)
+        #expect(!model.isSingle && model.owed == .syncService(service: "so__hn", title: "Hacker News"))
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        }
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "gateway", "set"]) })
+    }
+
+    @Test func theAllowRulesSyncIsTheGatewaysEntriesOfEveryServer() {
+        let rules = WarpGateChange.syncRules
+        #expect(rules.syncsGatewayOnly && rules.service == nil && rules.assumption == nil)
+        #expect(rules.needsPreview(gatewayEnabled: false))
+        #expect(rules.title == "Update the allow rules?" && rules.confirm == "Sync")
+        #expect(rules.explanation.hasPrefix(WarpGateChange.rulesOwed)
+                && rules.explanation.hasSuffix(" " + WarpGateChange.nothingElse))
+        #expect(WarpGateChange.finishSync.owedNote.hasPrefix("The last sync did not finish"))
     }
 
     /// An added service whose sync preview is cancelled, or stops on a key
