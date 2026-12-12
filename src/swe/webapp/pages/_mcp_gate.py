@@ -179,7 +179,7 @@ def via_gate(name: str, hub: dict, settings: dict, reach: set[str]) -> list[str]
     """The harnesses that reach hub server ``name`` through the entry."""
     from swe.mcp import gateway as gw
 
-    return sorted(reach) if gw.runs_on_gateway(hub.get(name), settings) else []
+    return sorted(reach) if gw.runs_on_gateway(hub.get(name), settings, name) else []
 
 
 class _OwnStream:

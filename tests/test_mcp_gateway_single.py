@@ -1174,12 +1174,26 @@ class SyncInvariantsTest(unittest.TestCase):
        that would have to hand out such a definition stops and writes
        nothing; the matrix runs once with the shared server's key stored
        and once without.
+    7. In ``per_server`` mode a shared server goes out as its
+       ``/mcp/<name>`` URL: whatever the run writes for it is that URL,
+       and a run that selects it leaves that URL in the harness unless
+       the harness holds a definition of its own and the run was not
+       forced, or keeps the warp-gate entry that reaches it.
+    8. Nothing the run writes reads as an edit to pull back into the hub
+       (``matches_hub``, what ``discover`` asks).
 
-    In process, one harness, so the 3,456 runs take a few seconds.
+    The shared server is a stdio server in half the runs and a hosted
+    service reached at a URL (warp-gate's ``add`` of a hosted entry) in
+    the other half: the gateway serves both, so the rules are the same.
+
+    In process, one harness, so the 6,912 runs take a few seconds.
     """
 
     OWN = {"command": "node", "args": ["/srv/api.js"]}
     CHANGED = {"command": "node", "args": ["/srv/api-mine.js"]}
+    # The hosted kind: the vendor's URL, and the harness's own edit of it.
+    OWN_URL = {"url": "https://mcp.vendor.example/mcp"}
+    CHANGED_URL = {"url": "https://mcp.vendor.example/mcp-mine"}
     FOREIGN = {"command": "node", "args": ["/srv/my-gate.js"]}
     HUB_GATE = {"command": "node", "args": ["/srv/hub-gate.js"]}
     API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
@@ -1187,13 +1201,22 @@ class SyncInvariantsTest(unittest.TestCase):
     def setUp(self):
         _one_harness(self)
 
-    def run_case(self, gate, api, mode, off, hub_conflict, selection, force, keyed=True):
+    def defs(self, kind):
+        """``(own, changed)`` definitions of the shared server's kind."""
+        return ((self.OWN, self.CHANGED) if kind == "stdio"
+                else (self.OWN_URL, self.CHANGED_URL))
+
+    def run_case(self, gate, api, mode, off, hub_conflict, selection, force, keyed=True,
+                 kind="stdio"):
         import io
         from contextlib import redirect_stderr, redirect_stdout
 
+        own, changed = self.defs(kind)
         # Without its key the hub's definition cannot be handed to a
         # harness: the copy a harness holds is then its own business.
-        hub_api = dict(self.OWN) if keyed else {**self.OWN, "env": {"K": "${MCP_API_KEY}"}}
+        hub_api = (dict(own) if keyed else
+                   {**own, "env": {"K": "${MCP_API_KEY}"}} if kind == "stdio" else
+                   {**own, "headers": {"Authorization": "Bearer ${MCP_API_KEY}"}})
         servers = {"api": {**hub_api, "shared": True},
                    "other": {"command": "node", "args": ["/srv/other.js"]}}
         if hub_conflict:
@@ -1208,8 +1231,8 @@ class SyncInvariantsTest(unittest.TestCase):
         if gate != "none":
             held["warp-gate"] = dict(GATE if gate == "ours" else self.FOREIGN)
         if api != "none":
-            held["api"] = dict({"url": self.API_URL, "same": self.OWN,
-                                "changed": self.CHANGED}[api])
+            held["api"] = dict({"url": self.API_URL, "same": own,
+                                "changed": changed}[api])
         self.cursor.write_text(json.dumps({"mcpServers": held}))
         args = ["swe", "cursor", "--no-interactive", "--no-adopt", *selection]
         if force:
@@ -1228,16 +1251,17 @@ class SyncInvariantsTest(unittest.TestCase):
                       "except api": ("--except=api",)}
         broken = []
         runs = 0
-        for keyed, gate, api, mode, off, hub_conflict, picked, force in itertools.product(
-                (True, False), ("none", "ours", "foreign"), ("none", "url", "same", "changed"),
-                ("off", "per_server", "single"), (False, True), (False, True),
-                selections, (False, True)):
+        for kind, keyed, gate, api, mode, off, hub_conflict, picked, force in itertools.product(
+                ("stdio", "url"), (True, False), ("none", "ours", "foreign"),
+                ("none", "url", "same", "changed"), ("off", "per_server", "single"),
+                (False, True), (False, True), selections, (False, True)):
             runs += 1
-            case = (f"key={'stored' if keyed else 'missing'} entry={gate} api={api} "
-                    f"gateway={mode} off={off} hub_conflict={hub_conflict} run={picked} "
-                    f"force={force}")
+            case = (f"kind={kind} key={'stored' if keyed else 'missing'} entry={gate} "
+                    f"api={api} gateway={mode} off={off} hub_conflict={hub_conflict} "
+                    f"run={picked} force={force}")
+            _, changed_def = self.defs(kind)
             code, before, after, hub_after, hub_before = self.run_case(
-                gate, api, mode, off, hub_conflict, selections[picked], force, keyed)
+                gate, api, mode, off, hub_conflict, selections[picked], force, keyed, kind)
             # 6. no ${NAME} without a value reaches a harness
             if "${" in json.dumps(after):
                 broken.append(f"unresolved key written: {case} -> {after.get('api')}")
@@ -1265,7 +1289,7 @@ class SyncInvariantsTest(unittest.TestCase):
                     broken.append(f"two roads: {case} -> {after}")
             # 3. the harness's own, without --force
             if not force:
-                if api == "changed" and after.get("api") != self.CHANGED:
+                if api == "changed" and after.get("api") != changed_def:
                     broken.append(f"changed definition touched: {case} -> {after.get('api')}")
                 if gate == "foreign" and after.get("warp-gate") != self.FOREIGN:
                     broken.append(f"own warp-gate touched: {case} -> {after.get('warp-gate')}")
@@ -1278,7 +1302,24 @@ class SyncInvariantsTest(unittest.TestCase):
                           and gate != "foreign")
                 if entry_after != wanted:
                     broken.append(f"entry {'left' if entry_after else 'missing'}: {case}")
-        self.assertEqual(runs, 3456)
+            wrote = "api" in after and after["api"] != before.get("api")
+            # 7. per_server: the shared server's road is its /mcp/<name> URL
+            if mode == "per_server":
+                if wrote and after["api"] != self.API_URL:
+                    broken.append(f"not its gateway URL: {case} -> {after['api']}")
+                # A narrowed run that keeps the warp-gate entry leaves the
+                # server reached through it (rule 2).
+                if picked in ("all", "only api", "except the entry") and not entry_after:
+                    kept = api in ("same", "changed") and not force
+                    if after.get("api") != (before["api"] if kept else self.API_URL):
+                        broken.append(f"not settled to its gateway URL: {case} -> "
+                                      f"{after.get('api')}")
+            # 8. nothing written reads as an edit to pull into the hub
+            if wrote and not gateway.matches_hub(
+                    "api", hub_before["api"], after["api"],
+                    gateway.settings_of(json.loads(self.hub.read_text()))):
+                broken.append(f"reads as an edit: {case} -> {after['api']}")
+        self.assertEqual(runs, 6912)
         self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
 
 

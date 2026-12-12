@@ -56,9 +56,10 @@ def gate_calls(work: pathlib.Path) -> list[list[str]]:
 class GatewayHelpersTest(unittest.TestCase):
     def test_settings_default_and_bad_port(self):
         self.assertEqual(gateway.settings_of(None),
-                         {"enabled": False, "port": gateway.DEFAULT_PORT, "mode": "per_server"})
+                         {"enabled": False, "port": gateway.DEFAULT_PORT, "mode": "per_server",
+                          "oauth": []})
         self.assertEqual(gateway.settings_of({"gateway": {"enabled": True, "port": 9100}}),
-                         {"enabled": True, "port": 9100, "mode": "per_server"})
+                         {"enabled": True, "port": 9100, "mode": "per_server", "oauth": []})
         for bad in (0, 70000, "9100", True):
             self.assertEqual(gateway.settings_of({"gateway": {"port": bad}})["port"],
                              gateway.DEFAULT_PORT)
@@ -91,13 +92,43 @@ class GatewayHelpersTest(unittest.TestCase):
         # The per-server check never takes the one endpoint for a server.
         self.assertFalse(gateway.is_gateway_entry("warp-gate", gateway.single_entry(9100)))
 
-    def test_runs_on_gateway_needs_shared_stdio_and_enabled(self):
+    def test_settings_list_the_services_warp_gate_signs_in_to(self):
+        data = {"gateway": {"services": {
+            "pd__wispr": {"auth": "oauth", "expose": "listed"}, "dv__github": {"auth": "key"},
+            "so__hn": {"expose": "listed"}, "bad": "oauth", "also_bad": {"auth": ["oauth"]}}}}
+        self.assertEqual(gateway.settings_of(data)["oauth"], ["pd__wispr"])
+        for odd in ({"gateway": {"services": ["pd__wispr"]}}, {"gateway": {"services": None}}):
+            self.assertEqual(gateway.settings_of(odd)["oauth"], [])
+
+    def test_runs_on_gateway_needs_shared_and_enabled(self):
         on = {"enabled": True, "port": 9100}
         stdio = {"command": "node", "args": ["s.js"], "shared": True}
         self.assertTrue(gateway.runs_on_gateway(stdio, on))
         self.assertFalse(gateway.runs_on_gateway(stdio, {**on, "enabled": False}))
         self.assertFalse(gateway.runs_on_gateway({"command": "node"}, on))
-        self.assertFalse(gateway.runs_on_gateway({"url": "https://x", "shared": True}, on))
+        # A hosted service warp-gate reaches at its URL (its G15 add).
+        hosted = {"url": "https://mcp.vendor.example/mcp", "shared": True}
+        self.assertTrue(gateway.runs_on_gateway(hosted, on, "pd__wispr"))
+        self.assertTrue(gateway.runs_on_gateway(hosted, on))
+        self.assertFalse(gateway.runs_on_gateway(hosted, {**on, "enabled": False}))
+        self.assertFalse(gateway.runs_on_gateway({"url": "https://x"}, on))
+        keyed = {**hosted, "headers": {"Authorization": "Bearer ${MCP_X_KEY}"}}
+        self.assertTrue(gateway.runs_on_gateway(keyed, on, "x"))
+        # warp-gate keeps out an SSE service, and one with a harness's own
+        # oauth key unless it runs that service's sign-in itself.
+        self.assertFalse(gateway.runs_on_gateway({**hosted, "type": "sse"}, on, "pd__wispr"))
+        self.assertTrue(gateway.runs_on_gateway({**hosted, "type": "http"}, on, "pd__wispr"))
+        own_oauth = {**hosted, "oauth": {"clientId": "abc"}}
+        self.assertFalse(gateway.runs_on_gateway(own_oauth, on, "pd__wispr"))
+        self.assertFalse(gateway.runs_on_gateway(own_oauth, {**on, "oauth": ["pd__wispr"]}))
+        self.assertTrue(gateway.runs_on_gateway(own_oauth, {**on, "oauth": ["pd__wispr"]},
+                                                "pd__wispr"))
+        self.assertTrue(gateway.runs_on_gateway({**hosted, "oauth": False}, on, "pd__wispr"))
+        # Neither a command and a URL together, nor neither.
+        self.assertFalse(gateway.runs_on_gateway(
+            {"command": "node", "url": "https://x", "shared": True}, on))
+        self.assertFalse(gateway.runs_on_gateway({"shared": True}, on))
+        self.assertFalse(gateway.runs_on_gateway(None, on))
 
     def test_matches_hub_accepts_the_command_or_the_gateway_url(self):
         settings = {"enabled": False, "port": 9100}
@@ -111,9 +142,21 @@ class GatewayHelpersTest(unittest.TestCase):
         self.assertTrue(gateway.matches_hub("gh", {"command": "node", "args": ["s.js"]},
                                             {"url": "http://127.0.0.1:9100/mcp/gh"}, settings))
         self.assertTrue(gateway.matches_hub("gh", hub, {"url": "http://127.0.0.1:7000/mcp/gh"}, settings))
-        # Only over a hub command, and only a loopback /mcp/<name> URL.
-        self.assertFalse(gateway.matches_hub("gh", {"url": "https://api.example/mcp"},
-                                             {"url": "http://127.0.0.1:9100/mcp/gh"}, settings))
+        # Over a hosted service's own URL too: the gateway calls that URL,
+        # so importing its /mcp/<name> URL would point the hub at itself.
+        hosted = {"url": "https://api.example/mcp", "shared": True}
+        self.assertTrue(gateway.matches_hub("gh", hosted,
+                                            {"url": "http://127.0.0.1:9100/mcp/gh"}, settings))
+        self.assertTrue(gateway.matches_hub("gh", {"url": "https://api.example/mcp"},
+                                            {"url": "http://127.0.0.1:7000/mcp/gh"}, settings))
+        self.assertFalse(gateway.matches_hub("gh", hosted,
+                                             {"url": "https://api.example/mcp-mine"}, settings))
+        # Only over a definition the gateway can stand in for, and only a
+        # loopback /mcp/<name> URL.
+        for odd in ({"command": "node", "url": "https://api.example/mcp"}, {}, None):
+            self.assertFalse(gateway.matches_hub("gh", odd,
+                                                 {"url": "http://127.0.0.1:9100/mcp/gh"},
+                                                 settings), odd)
         for url in ("http://127.0.0.1:9100/mcp/gh/x", "http://localhost:9100/mcp/gh",
                     "http://127.0.0.1:port/mcp/gh", "http://127.0.0.1:9100/gh"):
             self.assertFalse(gateway.matches_hub("gh", hub, {"url": url}, settings), url)
@@ -450,7 +493,7 @@ class GatewaySettingsSaveTest(unittest.TestCase):
                            "from_a_later_warp_gate": [1]}
         self.hub.write_text(json.dumps(data))
         self.assertEqual(gc._save_settings(enabled=True),
-                         {"enabled": True, "port": 9100, "mode": "single"})
+                         {"enabled": True, "port": 9100, "mode": "single", "oauth": []})
         self.assertEqual(self.hub_data()["gateway"],
                          {"enabled": True, "port": 9100, "mode": "single", "idle_minutes": 5,
                           "token": True, "services": {"api": {"expose": "listed"}},
@@ -462,7 +505,8 @@ class GatewaySettingsSaveTest(unittest.TestCase):
         from swe.mcp import gateway_commands as gc
 
         self.assertEqual(gc._save_settings(mode="single"),
-                         {"enabled": False, "port": gateway.DEFAULT_PORT, "mode": "single"})
+                         {"enabled": False, "port": gateway.DEFAULT_PORT, "mode": "single",
+                          "oauth": []})
         self.assertEqual(self.hub_data()["gateway"], {"mode": "single"})
         # A gateway key that is not an object is replaced, not merged into.
         data = self.hub_data()
