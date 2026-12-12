@@ -1106,6 +1106,10 @@ def _sent_token(target: str, raw) -> str | None:
     return gateway_defaults.token_of({"headers": get_mcp_handler(target).sent_headers(raw)})
 
 
+# A harness's own keys for signing in to a server reached at a URL.
+_VENDOR_AUTH_KEYS = frozenset({"oauth", "bearer_token_env_var", "env_http_headers"})
+
+
 def _merge_format_keys(existing: dict, converted: dict) -> dict:
     """Overwrite the data fields but keep the target's own extension keys.
 
@@ -1116,8 +1120,18 @@ def _merge_format_keys(existing: dict, converted: dict) -> dict:
     if not isinstance(existing, dict):
         return converted
     out = dict(converted)
+    # A vendor URL swapped for the gateway's: the harness's own way of
+    # signing in to the vendor (Codex's bearer_token_env_var and
+    # env_http_headers, Claude's and opencode's oauth) must not follow,
+    # or the harness sends the vendor's credential to the gateway, or
+    # sends it in place of the gateway's token.
+    to_gateway = (isinstance(converted.get("url"), str)
+                  and converted["url"].startswith(f"http://{gateway_defaults.HOST}:")
+                  and existing.get("url") != converted["url"])
     for k, v in existing.items():
         if k in _CANONICAL_SERVER_KEYS:
+            continue
+        if to_gateway and k in _VENDOR_AUTH_KEYS:
             continue
         if k == "type" and ("url" in converted
                             or ("url" in existing) != ("url" in converted)):
@@ -2053,14 +2067,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # Every server the gateway serves, whatever this run selects: what a
     # harness reaches through the one entry.
     gate_services = sorted(n for n, cfg in source_servers.items()
-                           if gateway_defaults.runs_on_gateway(cfg, gateway))
+                           if gateway_defaults.runs_on_gateway(cfg, gateway, n))
     # Their definitions, kept from before --only/--except narrow the run.
     gate_definitions = {n: source_servers[n] for n in gate_services}
     # Every hub server a harness may be reaching through an entry it still
-    # holds, whether or not the gateway is on now.
+    # holds, whether or not the gateway is on now: a stdio server or a
+    # hosted service reached at a URL.
     shared_names = sorted(n for n, cfg in source_servers.items()
-                          if gateway_defaults.is_shared(cfg) and cfg.get("command")
-                          and not cfg.get("url"))
+                          if gateway_defaults.served(cfg, gateway, n))
     # Allow rules from the services' reads and writes (G36): every service
     # warp-gate serves, whatever this run selects, and the rules sync
     # wrote before. Each tool index is read at most once per run.
@@ -2083,13 +2097,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                   f"to settle. Rename it first: swe mcp rename {gate_name} <new>")
             return 1
         # Every hub server a /mcp/<name> entry can stand for (one run by a
-        # command): a server unshared since a sync still has its URL to
-        # take back, and a preview must choose exactly what the run after
-        # the change chooses, whatever it assumes. ``reached``: the ones
-        # the warp-gate entry can stand for, as the hub reads after the
-        # change: only that is the same in a preview and the run after it.
+        # command, or one reached at a URL): a server unshared since a sync
+        # still has its URL to take back, and a preview must choose exactly
+        # what the run after the change chooses, whatever it assumes.
+        # ``reached``: the ones the warp-gate entry can stand for, as the
+        # hub reads after the change: only that is the same in a preview
+        # and the run after it.
         gate_set = sorted(n for n, cfg in source_servers.items()
-                          if cfg.get("command") and not cfg.get("url"))
+                          if gateway_defaults.gate_shaped(cfg))
         reached = set(shared_names) | set(gate_services)
         source_servers = {n: source_servers[n] for n in gate_set}
         if report is not None:
@@ -2148,7 +2163,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         """Whether ``target`` reaches hub server ``name`` through the one
         warp-gate entry it will hold, and so gets no entry for it."""
         return (gate_plans[target]["in_place"] and takes_remote(target)
-                and gateway_defaults.runs_on_gateway(source_servers[name], gateway))
+                and gateway_defaults.runs_on_gateway(source_servers[name], gateway, name))
 
     # Whether each target holds swe's warp-gate entry before the run: a
     # --gateway-only run that takes it out hands the harness what the
@@ -2167,7 +2182,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 or _through_gate(target, name)):
             return False
         gate_off = single_mode and gate_name in disabled.get(target, [])
-        if gateway_defaults.runs_on_gateway(source_servers[name], gateway) and not gate_off:
+        if gateway_defaults.runs_on_gateway(source_servers[name], gateway, name) and not gate_off:
             return False  # its /mcp/<name> URL: no key in it
         held = held_servers[target].get(name)
         if isinstance(held, dict):
@@ -2427,7 +2442,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 # not written over it, even with --force.
                 skipped.append(name)
                 continue
-            on_gateway = remote_ok and gateway_defaults.runs_on_gateway(server, gateway)
+            on_gateway = remote_ok and gateway_defaults.runs_on_gateway(server, gateway, name)
             if on_gateway and gate["in_place"]:
                 # Reached through the one entry, so it must hold no entry
                 # of its own here: a session would see each tool twice.
@@ -4319,7 +4334,7 @@ def cmd_enable(args):
             return None
         held_gate = servers.get(gateway_defaults.GATE_NAME)
         if (gate_settings["enabled"] and gate_settings["mode"] == "single"
-                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings)
+                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings, name)
                 and isinstance(held_gate, dict)
                 and gateway_defaults.is_single_entry(get_mcp_handler(target).parse(held_gate))):
             # Reached through the warp-gate entry this harness holds: an
@@ -4329,7 +4344,7 @@ def cmd_enable(args):
             return None
         raw = (defs_.get(target) or {}).get(name)
         if (raw is not None and isinstance(raw, dict) and gate_settings["enabled"]
-                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings)
+                and gateway_defaults.runs_on_gateway(hub.get(name), gate_settings, name)
                 and get_mcp_handler(target).parse(raw).get("url")
                 == gateway_defaults.url_for(name, gate_settings["port"])):
             # A copy of swe's own /mcp/<name> entry kept before G33, with

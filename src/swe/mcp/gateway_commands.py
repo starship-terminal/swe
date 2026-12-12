@@ -610,7 +610,8 @@ def _install(args: list[str], verb: str) -> int:
         settings = current_settings()
         # Harness files hold the other kind of entry until they are synced:
         # after an uninstall only when the gateway had been on.
-        emit({**settings, "sync": GATEWAY_SYNC_COMMAND if settings["enabled"] or was_enabled else None})
+        emit({**{k: settings[k] for k in ("enabled", "port", "mode")},
+              "sync": GATEWAY_SYNC_COMMAND if settings["enabled"] or was_enabled else None})
     return 0
 
 
@@ -759,7 +760,7 @@ def _connect(args: list[str], connect: bool) -> int:
     live = settings["enabled"] and settings["mode"] == "single"
     was_off = mcp_cli.disabled_map()
     shared = [name for name, server in sorted(mcp_cli.get_hub_servers().items())
-              if gw.runs_on_gateway(server, settings)]
+              if gw.runs_on_gateway(server, settings, name)]
     # fnmatch reads [, * and ? in a name as a pattern.
     only = ",".join(n.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
                     for n in [gw.GATE_NAME, *shared])

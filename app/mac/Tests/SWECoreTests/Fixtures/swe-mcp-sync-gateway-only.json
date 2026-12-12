@@ -6,7 +6,8 @@
     "selected": [
       "api",
       "dv__playwright",
-      "notes"
+      "notes",
+      "remote"
     ],
     "targets": [
       {
