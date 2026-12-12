@@ -522,7 +522,12 @@ above after the write.
   takes local servers only, the hub's own server named `warp-gate`) is a
   409 `connect_refused` with swe's sentence.
 - `gateway_set`: `{"id", "expose": "on_demand" | "listed"}`,
-  `swe mcp gateway set`.
+  `swe mcp gateway set`. Answers `{"service", "expose", "changed", "sync"}`
+  with swe's `changed` and `sync` passed on. A non-null `sync` (the gateway
+  is on in `single` mode and `expose` changed) is the gateway-only run that
+  rewrites the harness allow rules (G36): the page owes it from then on, as
+  the sync of a change that did not finish, and opens its preview; the
+  strip says the allow rules are out of date and offers Finish the sync.
 - `gateway_tools`: `{"id", "refresh"}`, `swe mcp gateway tools`: `{"tools":
   [{"name", "description", "read_only"}] | null, "indexed_at", "stale",
   "error", "failed"}`. `refresh` has warp-gate list the tools again, which

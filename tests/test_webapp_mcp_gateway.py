@@ -979,6 +979,28 @@ class TestServiceWrites(GateHome, unittest.TestCase):
             with self.assertRaises(PageError, msg=body):
                 self.post("gateway_set", body)
 
+    def test_set_passes_on_the_sync_it_owes(self):
+        """In ``single`` mode with the gateway on, an expose change names the
+        gateway-only sync that rewrites the allow rules (G36); setting the
+        value it already has names none."""
+        reply = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((reply["changed"], reply["sync"]),
+                         (["expose"], "swe mcp sync swe --all --gateway-only"))
+        again = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((again["changed"], again["sync"]), ([], None))
+        # The sync it names is the page's "sync" change with scope gateway;
+        # the page's own marker for its words is not passed on.
+        plan = self.post("gateway_preview", {"change": {"kind": "sync", "scope": "gateway", "rules": True}})
+        self.assertEqual(plan["change"], {"kind": "sync", "scope": "gateway"})
+        self.assertTrue(plan["sync"])
+
+    def test_set_owes_no_sync_in_per_server_mode(self):
+        gateway = {**self.hub_data()["gateway"], "mode": "per_server"}
+        self.write_hub(self.hub_data()["mcpServers"], gateway)
+        reply = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((reply["service"], reply["expose"], reply["changed"], reply["sync"]),
+                         ("notion", "listed", ["expose"], None))
+
     def test_set_says_so_when_warp_gate_is_too_old(self):
         self.reply("set", stderr="warp-gate: error: argument command: invalid choice: 'set'\n", code=2)
         with self.assertRaises(PageError) as caught:
@@ -1395,6 +1417,44 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual(got[22]["error"], "Not syncing: no value for K")
         self.assertEqual((got[22]["label"], got[22]["lines"]),
                          ("The full sync would stop: Not syncing: no value for K", []))
+
+    def test_a_set_that_names_a_sync_owes_the_allow_rules(self):
+        """A gateway_set reply with a sync leaves it owed (the strip's
+        words and its preview's); one with sync null owes nothing."""
+        got = self.run_js("""
+          globalThis.currentRoute = () => "mcp";
+          gate.view = "gateway";
+          let reply = null;
+          const started = [];
+          globalThis.apiPost = async () => ({ status: 200, data: reply });
+          gateAdopt = () => {}; gateRepaint = () => {}; gatePaintService = () => {};
+          gateStartChange = async (c) => { started.push(c); };
+          (async () => {
+            const out = [];
+            const s = { id: "notion", expose: "on_demand" }, st = {};
+            reply = { service: "notion", expose: "listed", changed: ["expose"], sync: null };
+            await gateSetExpose(s, st, "listed");
+            out.push(gate.owed, started.length);
+            reply = { service: "notion", expose: "on_demand", changed: ["expose"],
+                      sync: "swe mcp sync swe --all --gateway-only" };
+            await gateSetExpose(s, st, "on_demand");
+            out.push(gate.owed, started.slice(), gateOwedWords(gate.owed), gateChangeCopy(gate.owed).title,
+                     gateChangeCopy(gate.owed).lead());
+            // a second debt the first does not cover becomes the full sync
+            gate.owed = { kind: "sync", id: "linear", scope: "gateway" };
+            gate.plan = {};
+            await gateSetExpose(s, st, "listed");
+            out.push(gate.owed, started.length, gateOwedWords(gate.owed));
+            process.stdout.write(JSON.stringify(out));
+          })();""")
+        self.assertEqual(got[:2], [None, 0])
+        self.assertEqual(got[2], {"kind": "sync", "scope": "gateway", "rules": True})
+        self.assertEqual(got[3], [{"kind": "sync", "scope": "gateway", "rules": True}])
+        self.assertEqual(got[4], "A service's setting changed, so the harness allow rules are out of date.")
+        self.assertEqual(got[5], "Update the allow rules")
+        self.assertIn("rewrites them", got[6])
+        # merged, and no preview over the one already open
+        self.assertEqual(got[7:], [{"kind": "sync"}, 1, "Some harness files did not update."])
 
     def test_every_change_sheet_offers_the_catch_up_unticked(self):
         got = self.run_js("""
