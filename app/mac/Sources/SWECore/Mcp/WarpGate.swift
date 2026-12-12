@@ -1463,13 +1463,15 @@ public final class WarpGateModel {
     ///
     /// Only one debt is kept: while another change's sync is owed that
     /// does not also rewrite every allow rule (one narrowed to a service),
-    /// a change that may owe theirs waits for it, as `add` does.
+    /// the change waits for it, as `add` does. It waits in any mode: the
+    /// status read may be stale, and a reply that names a sync after all
+    /// would leave the narrowed debt standing for both.
     @discardableResult
     public func setExpose(_ service: String, expose: String, swe: SweClient) async throws -> WarpGateChange? {
         try beginWrite()
+        if let owed, owed.service != nil { throw WarpGateFailure(message: Self.finishFirst) }
         // Unknown counts as one entry: the reply may name a sync.
         let mayOwe = status.map { $0.enabled && mode == WarpGate.single } ?? true
-        if let owed, owed.service != nil, mayOwe { throw WarpGateFailure(message: Self.finishFirst) }
         applying = true
         defer { applying = false }
         // The setting can change and the reply still not be read (a

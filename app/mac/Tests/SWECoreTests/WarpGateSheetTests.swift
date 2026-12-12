@@ -402,6 +402,26 @@ import Testing
         #expect(model.owed == .syncRules)
     }
 
+    /// A status that reads per_server may be stale: while one service's
+    /// sync is owed, an expose change waits all the same, since a reply
+    /// that names a sync would leave that narrowed debt standing for both.
+    @Test func anOwedServiceSyncHoldsAnExposeChangeInAnyMode() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+            (["mcp", "gateway", "services"], refusal("warp-gate: not answering")),
+            (["mcp", "gateway", "add"], try reply("swe-mcp-gateway-add")),
+            (["mcp", "gateway", "set"], try reply("swe-mcp-gateway-set")),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        try await model.add("so__hn", title: "Hacker News", swe: swe)
+        #expect(!model.isSingle && model.owed == .syncService(service: "so__hn", title: "Hacker News"))
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.setExpose("pd__notion", expose: WarpGate.onDemand, swe: swe)
+        }
+        #expect(!runner.calls.contains { $0.starts(with: ["mcp", "gateway", "set"]) })
+    }
+
     @Test func theAllowRulesSyncIsTheGatewaysEntriesOfEveryServer() {
         let rules = WarpGateChange.syncRules
         #expect(rules.syncsGatewayOnly && rules.service == nil && rules.assumption == nil)

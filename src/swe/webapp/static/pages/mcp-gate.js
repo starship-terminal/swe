@@ -793,14 +793,15 @@ const GATE_RULES_OWED = "A service's setting changed, so the harness allow rules
 
 /* `swe mcp gateway set` changed a setting the harness allow rules follow
  * (G36): its reply names the gateway-only sync, which is owed from now on,
- * as after a change whose sync did not finish. A debt of its own reads as
- * the allow rules; one merged into another debt keeps that debt's words.
- * The preview opens over the service sheet, as its On switch's does, and
- * never over another preview: the strip's "Finish the sync" offers it then. */
+ * as after a change whose sync did not finish. A debt of its own (or the
+ * same one again) reads as the allow rules; one merged into another debt
+ * keeps that debt's words. The preview opens over the service sheet, as
+ * its On switch's does, and never over another preview: the strip's
+ * "Finish the sync" offers it then. */
 function gateOweRules() {
   const had = gate.owed;
   gateOwe({ kind: "sync", scope: "gateway" }, true, false);
-  if (!had && gate.owed) gate.owed = { ...gate.owed, rules: true };
+  if ((!had || had.rules) && gate.owed) gate.owed = { ...gate.owed, rules: true };
   if (gateOnPage() && !gate.plan) gateStartChange(gate.owed);
 }
 

@@ -1440,10 +1440,13 @@ class TestGateScript(unittest.TestCase):
             await gateSetExpose(s, st, "on_demand");
             out.push(gate.owed, started.slice(), gateOwedWords(gate.owed), gateChangeCopy(gate.owed).title,
                      gateChangeCopy(gate.owed).lead());
+            // its preview cancelled, a second change keeps the allow-rules words
+            await gateSetExpose(s, st, "listed");
+            out.push(gateOwedWords(gate.owed));
             // a second debt the first does not cover becomes the full sync
             gate.owed = { kind: "sync", id: "linear", scope: "gateway" };
             gate.plan = {};
-            await gateSetExpose(s, st, "listed");
+            await gateSetExpose(s, st, "on_demand");
             out.push(gate.owed, started.length, gateOwedWords(gate.owed));
             process.stdout.write(JSON.stringify(out));
           })();""")
@@ -1453,8 +1456,9 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual(got[4], "A service's setting changed, so the harness allow rules are out of date.")
         self.assertEqual(got[5], "Update the allow rules")
         self.assertIn("rewrites them", got[6])
+        self.assertEqual(got[7], "A service's setting changed, so the harness allow rules are out of date.")
         # merged, and no preview over the one already open
-        self.assertEqual(got[7:], [{"kind": "sync"}, 1, "Some harness files did not update."])
+        self.assertEqual(got[8:], [{"kind": "sync"}, 2, "Some harness files did not update."])
 
     def test_every_change_sheet_offers_the_catch_up_unticked(self):
         got = self.run_js("""
