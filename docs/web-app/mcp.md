@@ -431,16 +431,19 @@ only: no file is written and no gateway started.
 }
 ```
 
-`services` and `not_through` are warp-gate's rows split on `gateable`;
-every field but `icon`, `in_hub` and `places` is warp-gate's, passed on
+`services` and `not_through` are the rows `swe mcp gateway services
+--json` prints, split on `gateable`; every field but `icon`, `in_hub` and
+`places` is warp-gate's, passed on
 (`docs/json-contracts.md`, `swe mcp gateway services`). `icon` is the
 shipped logo file: warp-gate's own `icon` id when the web app ships that
 logo, else `_mcp_gate.icon_file`'s map and the id, or null for the first
 letter; each Per harness row carries the same `icon`. `why_not` is
 warp-gate's word (`stateful`, `oauth`, `sse`, `invalid`) and the page words
-it itself (an unknown word shows as itself); a hub entry reached at a URL
-is `url` here whatever warp-gate says, because `swe mcp gateway share`
-still refuses one. `places` are the places a Remove would take the service
+it itself (an unknown word shows as itself); a hub entry `swe mcp gateway
+share` refuses (a URL marked `sse`, or one with its own `oauth` key
+warp-gate does not sign in to) is not gateable here whatever warp-gate
+says, and a hosted service warp-gate serves is gateable like a stdio
+server. `places` are the places a Remove would take the service
 from. A key is a name and whether it is saved, never a value. `state`
 `unreadable` (the hub file will not parse) carries only `error`. `error`
 holds why warp-gate's services could not be read (it is missing a command,
@@ -545,11 +548,10 @@ No answer holds a secret value.
 
 ### What it leaves out
 
-- **URL services.** warp-gate (G9) serves a service reached at a URL, but
-  `swe mcp gateway share` still refuses one, and `warp-gate add --name`
-  writes only stdio entries, so swe cannot write and share one correctly
-  yet. Add custom service shows URL as "not supported yet", and a hub
-  entry with a URL stays under "Not through the gate".
+- **Adding a URL service by hand.** `warp-gate add --name` writes only
+  stdio entries, so Add custom service shows URL as "not supported yet".
+  A hosted service already in the hub (a catalogue add, or `swe mcp add`)
+  is shared and listed like any other.
 - **The repo** the spec puts in the service sheet's header: neither
   `services --json` nor the catalogue rows carry it, so the sheet shows
   "Built in" or "Custom" and the id.

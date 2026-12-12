@@ -3962,6 +3962,11 @@ MCP_HELP = {
   instead of the command. Claude Desktop takes local servers only, so it
   keeps the command.
 
+  share takes a stdio server or a hosted service reached at a URL, which
+  warp-gate then reaches for every session. It refuses a URL entry marked
+  type: sse (warp-gate serves only streamable HTTP), and one with its own
+  oauth key until warp-gate runs its sign-in (warp-gate login <server>).
+
   The daemon is the standalone warp-gate package
   (github.com/starship-terminal/warp-gate), found on PATH; swe does not
   bundle it. swe keeps the manifest side: share/unshare edit "shared",
