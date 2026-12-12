@@ -35,7 +35,8 @@ def _kind(cfg: dict) -> str:
     """local (stdio) or remote (http/sse), the axis duplicates are judged on."""
     if not isinstance(cfg, dict):
         return "local"
-    if cfg.get("url") or cfg.get("type") in ("http", "sse", "streamable-http"):
+    if (cfg.get("url") or cfg.get("serverUrl")
+            or cfg.get("type") in ("http", "sse", "streamable-http")):
         return "remote"
     return "local"
 
@@ -189,7 +190,7 @@ def _looks_like_servers(value) -> bool:
     """A dict of server definitions, rather than any dict under a broad key."""
     if not isinstance(value, dict) or not value:
         return False
-    fields = {"command", "url", "args", "type", "env", "headers", "transport"}
+    fields = {"command", "url", "serverUrl", "args", "type", "env", "headers", "transport"}
     entries = [v for v in value.values() if isinstance(v, dict)]
     if not entries:
         return False

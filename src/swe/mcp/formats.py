@@ -118,6 +118,9 @@ class StandardMcpFormatHandler(McpFormatHandler):
 
         if raw.get("url"):
             out["url"] = raw["url"]
+        elif raw.get("serverUrl"):
+            # Antigravity's (and Windsurf's) name for a remote server's URL.
+            out["url"] = raw["serverUrl"]
         if "headers" in raw and isinstance(raw.get("headers"), dict):
             out["headers"] = dict(raw["headers"])
         if raw.get("type") == "sse" and out.get("url"):

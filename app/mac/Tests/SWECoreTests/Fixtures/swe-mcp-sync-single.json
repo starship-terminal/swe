@@ -112,6 +112,7 @@
         }
       }
     ],
-    "adopted": []
+    "adopted": [],
+    "legacy_configs": []
   }
 }

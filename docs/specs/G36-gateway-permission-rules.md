@@ -102,7 +102,7 @@ Left out of this milestone, with the reason:
 | Kilo | `permission` object with `{server}_{tool}` keys; how it writes a `-` in a server name is not documented. Follow-up. |
 | Cursor | `permissions.allow` in `~/.cursor/cli-config.json` with `Mcp(server:tool)`; the reference page could not be read to confirm. Follow-up. |
 | Cline | `autoApprove` in the server entry; the docs show only an empty list. Follow-up. |
-| Gemini (Antigravity) | rules live in `~/.gemini/antigravity-cli/settings.json` as `mcp(server/tool)`, and swe's Antigravity MCP path itself needs checking first. Follow-up. |
+| Gemini (Antigravity) | rules live in `~/.gemini/antigravity-cli/settings.json` as `mcp(server/tool)`. swe now writes Antigravity's MCP servers to `~/.gemini/config/mcp_config.json`, the path it reads since October 2026, so only the rule format is left; how `agy` spells a name with `-`, `.` or `/` must be checked against the real CLI first. Follow-up. |
 | Copilot | approvals are stored per project folder only. |
 | Factory Droid | approvals are kept by `droid mcp permissions`, not in a file swe writes. |
 | Claude Desktop, Windsurf, LM Studio | no per-tool approval in their files. |

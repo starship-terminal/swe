@@ -1,0 +1,165 @@
+"""Antigravity's MCP config moved from ~/.gemini/antigravity/ to
+~/.gemini/config/ (docs: antigravity.google/docs/mcp). swe writes the new
+file, reads an empty one as no servers, understands ``serverUrl``, and
+names the servers still left in the old file without touching it.
+"""
+
+import io
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from swe.mcp import cli as cli_mod
+from swe.mcp.formats import get_format_handler
+
+SYSTEM_PATH = "/usr/bin:/bin"
+
+
+class AntigravityDescriptorTest(unittest.TestCase):
+    def test_gemini_target_is_the_new_config_path(self):
+        cfg = cli_mod.MCP_CONFIG_MAP["gemini"]
+        self.assertEqual(cfg["path"], Path.home() / ".gemini" / "config" / "mcp_config.json")
+        self.assertEqual(cfg["key"], "mcpServers")
+        self.assertEqual(cfg["legacy_paths"],
+                         (Path.home() / ".gemini" / "antigravity" / "mcp_config.json",))
+
+
+class EmptyConfigTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_empty_and_blank_files_read_as_no_servers(self):
+        for text in ("", "\n  \n"):
+            path = self.dir / "mcp_config.json"
+            path.write_text(text)
+            self.assertEqual(cli_mod.load_json(path), {})
+
+    def test_malformed_file_is_still_refused(self):
+        path = self.dir / "mcp_config.json"
+        path.write_text("{not json")
+        with self.assertRaises(cli_mod.CorruptConfigurationError):
+            cli_mod.load_json(path)
+
+
+class ServerUrlTest(unittest.TestCase):
+    def test_server_url_reads_as_url(self):
+        handler = get_format_handler("standard")
+        raw = {"serverUrl": "https://api.example.com/mcp/", "headers": {"X": "1"}}
+        self.assertEqual(handler.parse(raw),
+                         {"url": "https://api.example.com/mcp/", "headers": {"X": "1"}})
+
+    def test_url_wins_over_server_url(self):
+        handler = get_format_handler("standard")
+        self.assertEqual(handler.parse({"url": "https://a/mcp", "serverUrl": "https://b/mcp"}),
+                         {"url": "https://a/mcp"})
+
+    def test_overwrite_drops_a_stale_server_url(self):
+        merged = cli_mod._merge_format_keys(
+            {"serverUrl": "https://old/mcp", "disabled": False},
+            {"url": "https://new/mcp"})
+        self.assertEqual(merged, {"url": "https://new/mcp", "disabled": False})
+
+    def test_scan_counts_a_server_url_entry_as_remote(self):
+        from swe.find.mcps import _kind, _looks_like_servers
+
+        entry = {"serverUrl": "https://api.example.com/mcp/"}
+        self.assertEqual(_kind(entry), "remote")
+        self.assertTrue(_looks_like_servers({"remote": entry}))
+
+
+class AntigravitySyncTest(unittest.TestCase):
+    """A hub sync into the gemini target, with temp paths for both files."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.hub.write_text(json.dumps({"mcpServers": {
+            "docs": {"command": "node", "args": ["/srv/docs.js"]},
+            "api": {"url": "https://api.example.com/mcp/"},
+        }}))
+        self.new = self.home / ".gemini" / "config" / "mcp_config.json"
+        self.old = self.home / ".gemini" / "antigravity" / "mcp_config.json"
+        self.new.parent.mkdir(parents=True)
+        self.new.write_text("")  # what Antigravity's migration leaves
+        config_map = {"gemini": {"path": self.new, "key": "mcpServers", "label": "Gemini",
+                                 "legacy_paths": (self.old,)}}
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
+                  patch.object(cli_mod, "MCP_SOURCE_FILE", self.hub),
+                  patch.object(cli_mod, "MCP_CONFIG_MAP", config_map),
+                  patch.object(cli_mod, "_EXTRA_ALIASES", {}),
+                  patch.object(cli_mod, "load_registry", return_value={"gemini": {}})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def sync(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli_mod.cmd_sync(["swe", "gemini", "--no-interactive", "--no-adopt", *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_sync_writes_the_empty_new_file(self):
+        code, _out, _err = self.sync()
+        self.assertEqual(code, 0)
+        servers = json.loads(self.new.read_text())["mcpServers"]
+        self.assertEqual(servers["api"], {"url": "https://api.example.com/mcp/"})
+        self.assertEqual(servers["docs"], {"command": "node", "args": ["/srv/docs.js"]})
+        self.assertFalse(self.old.exists())
+
+    def test_sync_names_servers_left_in_the_old_file_and_keeps_it(self):
+        self.old.parent.mkdir(parents=True)
+        before = json.dumps({"mcpServers": {"docs": {"command": "node"},
+                                            "mine": {"serverUrl": "https://x/mcp"}}})
+        self.old.write_text(before)
+        code, out, _err = self.sync()
+        self.assertEqual(code, 0)
+        self.assertIn("Gemini no longer reads", out)
+        self.assertIn("2 server(s), left as they are: docs, mine", out)
+        self.assertEqual(self.old.read_text(), before)
+        self.assertIn("docs", json.loads(self.new.read_text())["mcpServers"])
+
+    def test_json_report_lists_the_legacy_file(self):
+        self.old.parent.mkdir(parents=True)
+        self.old.write_text(json.dumps({"mcpServers": {"mine": {"command": "x"}}}))
+        code, out, _err = self.sync("--json", "--dry-run")
+        self.assertEqual(code, 0)
+        report = json.loads(out)["data"]
+        self.assertEqual(report["legacy_configs"], [{
+            "name": "gemini", "label": "Gemini", "path": str(self.old),
+            "moved_to": str(self.new), "servers": ["mine"]}])
+        self.assertEqual(self.new.read_text(), "")  # a dry run writes nothing
+
+    def test_no_note_without_an_old_file(self):
+        code, out, _err = self.sync("--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["data"]["legacy_configs"], [])
+
+
+class LegacyFileDiscoveryTest(unittest.TestCase):
+    """The old file is no longer registered, so the disk scan reads it."""
+
+    def test_scan_reads_the_old_antigravity_file(self):
+        from swe.find.mcps import scan_configs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old = home / ".gemini" / "antigravity" / "mcp_config.json"
+            old.parent.mkdir(parents=True)
+            old.write_text(json.dumps({"mcpServers": {"mine": {"serverUrl": "https://x/mcp"}}}))
+            found = [f for f in scan_configs(home, scope="global") if f.path == old]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].harness, "gemini")
+        self.assertEqual(found[0].remote, ["mine"])
+
+
+if __name__ == "__main__":
+    unittest.main()
