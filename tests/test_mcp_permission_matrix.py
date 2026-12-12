@@ -2,12 +2,14 @@
 rules a hub sync keeps when it turns them into harness allow rules (G36,
 docs/specs/G36-gateway-permission-rules.md).
 
-One hub with two shared services, ``api`` and ``docs``. Three harnesses
-with a rule format: Claude Code, Devin and Codex. For each combination of
+One hub with two shared services, ``api`` and ``docs``. Four harnesses
+with a rule format: Claude Code, Devin, Codex and the Cursor CLI. For each combination of
 ``api``'s reads and writes (``allow``, ``ask``, ``off``, unset, a wrong
 word), a handful of ``docs`` settings, the gateway mode (off, per server,
 single), ``api`` listed or not, ``api``'s tools indexed or not, and the
-starting files (no rules, or rules the user wrote by hand), the test
+starting files (no rules; rules the user wrote by hand, one of them a
+rule sync also wants; or, for Cursor, a server of the user's named
+``API``, which Cursor reads as ``api``), the test
 syncs four times: the settings, the same again, every kind ``allow``, and
 the settings once more. After each sync:
 
@@ -33,6 +35,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -57,6 +60,29 @@ DOCS_SETTINGS = (("allow", "allow"), ("allow", "ask"), ("ask", "allow"), ("off",
 ALL_ALLOW = {"api": ("allow", "allow"), "docs": ("allow", "allow")}
 
 HAND_JSON = ["Bash(ls)", "mcp__api__put_item", "mcp__warp-gate__call_tool", "mcp__other__*"]
+HAND_CURSOR = ["Shell(ls)", "Mcp(api:put_item)", "Mcp(warp-gate:call_tool)", "Mcp(other:*)"]
+# A server of the user's in Cursor's mcp.json that Cursor reads as ``api``.
+TWIN = "API"
+
+
+def cursor_matches(rule, entry, tool):
+    """Whether Cursor CLI rule ``rule`` covers ``tool`` of server ``entry``:
+    cursor-agent's ``matchesMcpEntry``, written out again here."""
+    found = re.match(r"^\s*Mcp\s*\((.*)\)\s*$", rule)
+    if not found or ":" not in found.group(1):
+        return False
+    pattern = found.group(1).strip()
+    server, _, tool_pattern = pattern.partition(":")
+    cut = entry.rfind("::mcpScope:")
+    entry = entry if cut == -1 else entry[:cut]
+
+    def glob(pat, value):
+        pat = pat.strip().lower()
+        if pat == "*":
+            return True
+        return re.fullmatch(".*".join(map(re.escape, pat.split("*"))),
+                            value.strip().lower()) is not None
+    return glob(server, entry) and glob(tool_pattern, tool)
 
 
 def effective(value, kind):
@@ -81,6 +107,8 @@ class PermissionMatrixTest(unittest.TestCase):
         self.devin_servers = self.home / ".config" / "devin" / "mcp_config.json"
         self.devin_rules = self.home / ".config" / "devin" / "config.json"
         self.codex = self.home / ".codex" / "config.toml"
+        self.cursor_servers = self.home / ".cursor" / "mcp.json"
+        self.cursor_rules = self.home / ".cursor" / "cli-config.json"
         self.ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
         config_map = {
             "claude": {"path": self.claude_servers, "key": "mcpServers",
@@ -89,6 +117,7 @@ class PermissionMatrixTest(unittest.TestCase):
                       "label": "Devin", "format": "standard"},
             "codex": {"path": self.codex, "key": "mcp_servers", "label": "Codex",
                       "format": "codex", "io_type": "toml_region"},
+            "cursor": {"path": self.cursor_servers, "key": "mcpServers", "label": "Cursor"},
         }
         self.indexed = True
         for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
@@ -96,7 +125,8 @@ class PermissionMatrixTest(unittest.TestCase):
                   patch.object(cli, "MCP_CONFIG_MAP", config_map),
                   patch.object(cli, "_EXTRA_ALIASES", {}),
                   patch.object(cli, "load_registry",
-                               return_value={"claude": {}, "devin": {}, "codex": {}}),
+                               return_value={"claude": {}, "devin": {}, "codex": {},
+                                             "cursor": {}}),
                   patch.object(permissions, "kinds_from_gate", self.kinds)):
             p.start()
             self.addCleanup(p.stop)
@@ -130,15 +160,27 @@ class PermissionMatrixTest(unittest.TestCase):
 
     def write_start(self, start, mode):
         for path in (self.claude_servers, self.claude_rules, self.devin_servers,
-                     self.devin_rules, self.codex, self.ledger):
+                     self.devin_rules, self.codex, self.cursor_servers, self.cursor_rules,
+                     self.ledger):
             if path.exists():
                 path.unlink()
+        if start == "twin":
+            self.cursor_servers.parent.mkdir(parents=True, exist_ok=True)
+            self.cursor_servers.write_text(json.dumps(
+                {"mcpServers": {TWIN: {"command": "node", "args": ["/srv/mine.js"]}}}))
+            return
         if start != "hand":
             return
         for path in (self.claude_rules, self.devin_rules):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"model": "x", "permissions": {
                 "allow": list(HAND_JSON), "deny": ["Bash(rm)"]}}, indent=2) + "\n")
+        # Cursor: the file as the CLI writes it, with the user's own rules.
+        self.cursor_rules.parent.mkdir(parents=True, exist_ok=True)
+        self.cursor_rules.write_text(json.dumps({
+            "permissions": {"allow": list(HAND_CURSOR), "deny": ["Shell(rm)"]},
+            "version": 1, "editor": {"vimMode": False}, "approvalMode": "allowlist"},
+            indent=2) + "\n")
         # Codex: the user's own approval keys on the gateway entries sync
         # will write, and on a server of their own.
         url = f"http://127.0.0.1:{PORT}"
@@ -154,14 +196,16 @@ class PermissionMatrixTest(unittest.TestCase):
                               'default_tools_approval_mode = "approve"\n')
 
     def sync(self):
-        args = ["swe", "claude", "devin", "codex", "--no-interactive", "--no-adopt", "--force"]
+        args = ["swe", "claude", "devin", "codex", "cursor", "--no-interactive", "--no-adopt",
+                "--force"]
         with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
             code = self.cli._sync(args, None)
         self.assertEqual(code, 0, out.getvalue())
 
     def snapshot(self):
         paths = (self.claude_servers, self.claude_rules, self.devin_servers,
-                 self.devin_rules, self.codex, self.ledger)
+                 self.devin_rules, self.codex, self.cursor_servers, self.cursor_rules,
+                 self.ledger)
         out = []
         for p in paths:
             text = p.read_text() if p.exists() else None
@@ -196,6 +240,12 @@ class PermissionMatrixTest(unittest.TestCase):
         return free
 
     @staticmethod
+    def cursor_free(rules):
+        def free(entry, tool):
+            return any(cursor_matches(r, entry, tool) for r in rules)
+        return free
+
+    @staticmethod
     def codex_free_all(servers):
         def free(entry, tool):
             held = servers.get(entry)
@@ -219,7 +269,8 @@ class PermissionMatrixTest(unittest.TestCase):
         if harness == "codex":
             servers = load_codex_servers(self.codex) if self.codex.exists() else {}
         else:
-            path = self.claude_servers if harness == "claude" else self.devin_servers
+            path = {"claude": self.claude_servers, "devin": self.devin_servers,
+                    "cursor": self.cursor_servers}[harness]
             servers = json.loads(path.read_text()).get("mcpServers", {}) if path.exists() else {}
         url = f"http://127.0.0.1:{PORT}"
         per_server = {n for n in ("api", "docs")
@@ -260,7 +311,7 @@ class PermissionMatrixTest(unittest.TestCase):
                         out.add((sid, tool))
         return out, discovery
 
-    def expected(self, mode, settings, listed):
+    def expected(self, mode, settings, listed, twin=False):
         """The pairs the spec says must run without a prompt, and whether
         the discovery tools must."""
         eff = {sid: (effective(r, "reads"), effective(w, "writes"))
@@ -277,6 +328,8 @@ class PermissionMatrixTest(unittest.TestCase):
                     continue
                 told = sid != "api" or self.indexed
                 if mode == "per_server":
+                    if twin and sid == "api":
+                        continue  # no rule could tell api from API
                     if told or other == "allow":
                         out.add((sid, tool))
                     continue
@@ -290,8 +343,9 @@ class PermissionMatrixTest(unittest.TestCase):
     # -- the rules ------------------------------------------------------------------
 
     def check(self, case, mode, settings, listed, start, broken):
-        want, want_discovery = self.expected(mode, settings, listed)
-        for harness in ("claude", "devin", "codex"):
+        for harness in ("claude", "devin", "codex", "cursor"):
+            want, want_discovery = self.expected(
+                mode, settings, listed, twin=(harness == "cursor" and start == "twin"))
             servers, per_server, single = self.held_entries(harness)
             ours = self.ledger_of(harness)
             if harness == "codex":
@@ -317,16 +371,30 @@ class PermissionMatrixTest(unittest.TestCase):
                         if rule in (f"{GATE}\tcall_tool", "api\tput_item", "mine"):
                             broken.append(f"codex hand rule recorded as ours: {rule!r}: {case}")
             else:
-                path = self.claude_rules if harness == "claude" else self.devin_rules
+                path = {"claude": self.claude_rules, "devin": self.devin_rules,
+                        "cursor": self.cursor_rules}[harness]
                 rules = self.json_rules(path)
-                free_all = self.json_free(rules)
-                free_ours = self.json_free(ours)
-                hand = HAND_JSON if start == "hand" else []
+                if harness == "cursor":
+                    free_all, free_ours = self.cursor_free(rules), self.cursor_free(ours)
+                    hand = HAND_CURSOR if start == "hand" else []
+                    deny = ["Shell(rm)"]
+                    if start == "twin" and any(cursor_matches(r, TWIN, t) for r in ours
+                                               for t in ("get_item", "put_item", "other")):
+                        broken.append(f"cursor rule of sync's reaches {TWIN}: {ours}: {case}")
+                    if path.exists() and json.loads(path.read_text()).get("permissions"):
+                        # The CLI's schema needs both lists.
+                        held = json.loads(path.read_text())["permissions"]
+                        if not isinstance(held.get("deny"), list):
+                            broken.append(f"cursor deny list missing: {case}")
+                else:
+                    free_all, free_ours = self.json_free(rules), self.json_free(ours)
+                    hand = HAND_JSON if start == "hand" else []
+                    deny = ["Bash(rm)"]
                 # 3. the user's rules, unchanged and in order
                 if [r for r in rules if r in hand] != hand:
                     broken.append(f"{harness} hand rules changed: {rules}: {case}")
                 if start == "hand" and json.loads(path.read_text())["permissions"].get(
-                        "deny") != ["Bash(rm)"]:
+                        "deny") != deny:
                     broken.append(f"{harness} deny list changed: {case}")
                 # 4. ledger and file agree
                 if set(rules) != set(hand) | set(ours) or set(ours) & set(hand):
@@ -356,7 +424,7 @@ class PermissionMatrixTest(unittest.TestCase):
         variants += [("single", listed, indexed)
                      for listed, indexed in itertools.product((False, True), repeat=2)]
         for api_reads, api_writes, docs, (mode, listed, indexed), start in itertools.product(
-                API_SETTINGS, API_SETTINGS, DOCS_SETTINGS, variants, ("clean", "hand")):
+                API_SETTINGS, API_SETTINGS, DOCS_SETTINGS, variants, ("clean", "hand", "twin")):
             runs += 1
             settings = {"api": (api_reads, api_writes), "docs": docs}
             case = (f"api={api_reads}/{api_writes} docs={docs[0]}/{docs[1]} mode={mode} "
@@ -380,7 +448,7 @@ class PermissionMatrixTest(unittest.TestCase):
             # 6. back to the same files
             if self.snapshot() != first:
                 broken.append(f"round trip changed files: {case}")
-        self.assertEqual(runs, 1400)
+        self.assertEqual(runs, 2100)
         self.assertEqual(broken[:40], [], f"{len(broken)} broken over {runs} combinations")
 
 

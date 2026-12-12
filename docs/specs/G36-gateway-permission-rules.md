@@ -80,6 +80,7 @@ Each format was read from the harness's own docs (2026-12-11).
 | Claude Code | `~/.claude/settings.json`, `permissions.allow` | `mcp__<entry>__*` | `mcp__<entry>__<tool>` | code.claude.com/docs/en/permissions, "MCP" |
 | Devin | `~/.config/devin/config.json`, `permissions.allow` | `mcp__<entry>__*` | `mcp__<entry>__<tool>` | docs.devin.ai/cli/reference/permissions |
 | Codex | `~/.codex/config.toml`, in `[mcp_servers.<entry>]` | `default_tools_approval_mode = "approve"` | `[mcp_servers.<entry>.tools.<tool>]` `approval_mode = "approve"` | learn.chatgpt.com/docs/extend/mcp, the `chrome_devtools` example |
+| Cursor CLI | `~/.cursor/cli-config.json`, `permissions.allow` | `Mcp(<entry>:*)` | `Mcp(<entry>:<tool>)` | the `cursor-agent` 2026.12.10 bundle, read 2026-12-11 (its docs page now redirects elsewhere) |
 
 Claude Code and Devin replace any character outside `A-Z a-z 0-9 _ -` in
 a server or tool name with `_`; sync does the same when it builds a rule.
@@ -94,15 +95,65 @@ or any name under another entry the harness holds whose tools sync does
 not know. Codex keeps its keys inside the server's own table, so its
 names never meet.
 
-Left out of this milestone, with the reason:
+### Cursor CLI
+
+Read from the installed `cursor-agent` (2026.12.10-878bda3), its
+permissions service and config schema, and checked by running it against
+a throwaway `CURSOR_CONFIG_DIR`:
+
+- The CLI reads `cli-config.json` from `$CURSOR_CONFIG_DIR`, else
+  `$XDG_CONFIG_HOME/cursor`, else `~/.cursor`. Sync always writes
+  `~/.cursor/cli-config.json`, beside the `~/.cursor/mcp.json` it writes:
+  a path that moved with the environment would let one run leave rules in
+  a file the ledger no longer names. With either variable set, the CLI
+  reads its rules elsewhere and its tools prompt.
+- Its schema needs `permissions.allow` and `permissions.deny`, so a
+  `permissions` sync makes holds both (a `deny` of `null` becomes `[]`;
+  any other `deny` that is not a list leaves the file alone, named as
+  unwritable), and an `allow` sync emptied stays `[]`. A file sync creates
+  holds only `permissions`; the CLI fills in its own defaults on its next
+  start and keeps the rules (checked). When sync takes its last rule out of
+  a file that holds nothing else (`{"permissions": {"allow": [], "deny":
+  []}}`), the file is left as `{}`, which the CLI treats the same. The file
+  also holds the CLI's sign-in, so a new one is private.
+- A rule is `Mcp(<server>:<tool>)`, split at the first `:`. Each half is
+  trimmed and lowercased, `*` is the only wildcard and the match is
+  anchored. `<server>` is the key in `~/.cursor/mcp.json` as it is, with
+  any `::mcpScope:` suffix cut off.
+- With no rule an MCP tool prompts (`approvalMode: "allowlist"`, the
+  default). `approvalMode: "unrestricted"` (what `--force` turns on) runs
+  every tool and makes the rules moot. A deny rule always wins. A
+  project's `.cursor/cli.json` `allow` list replaces this one.
+- "Always allow" in a prompt appends `Mcp(<server>:<tool>)` to the same
+  list, trimmed and lowercased. Sync keeps the entry's and tool's own
+  case; the two match the same calls, and a tool sync already allows
+  never prompts, so its click never comes up.
+- The Cursor app does not read `cli-config.json`; it keeps its own
+  approvals. Sync writes the CLI's rules only.
+- The CLI also reads `~/.claude/settings.json`, but takes no `mcp__`
+  allow rule from it (only hook matchers), so Claude Code's rules do not
+  reach it.
+
+Names meet by case: `Mcp(api:*)` also matches an entry `API`. A rule is
+dropped when it could match a tool sync knows and does not grant, or any
+tool of another held entry, with tools sync does not know, that Cursor
+reads as the same server. A name Cursor cannot match exactly gets no rule:
+empty, longer than 256 characters, holding `:`, `*` or a control
+character, with space at either end, or outside ASCII. The CLI's own rule
+builder refuses empty, long, `:` and `*`; the rest is sync's own care:
+JS `trim` and `toLowerCase` (Unicode 17 in that build) differ from
+Python's on U+FEFF and on case pairs newer than Python's tables.
+
+### Left out, with the reason
+
+Checked against the installed binaries and their docs on 2026-12-11.
 
 | Harness | Why |
 |---|---|
-| opencode | v2 replaced `permission` with an ordered `permissions` array; which rule wins a tie is not documented. Follow-up. |
-| Kilo | `permission` object with `{server}_{tool}` keys; how it writes a `-` in a server name is not documented. Follow-up. |
-| Cursor | `permissions.allow` in `~/.cursor/cli-config.json` with `Mcp(server:tool)`; the reference page could not be read to confirm. Follow-up. |
-| Cline | `autoApprove` in the server entry; the docs show only an empty list. Follow-up. |
-| Gemini (Antigravity) | rules live in `~/.gemini/antigravity-cli/settings.json` as `mcp(server/tool)`. swe now writes Antigravity's MCP servers to `~/.gemini/config/mcp_config.json`, the path it reads since October 2026, so only the rule format is left; how `agy` spells a name with `-`, `.` or `/` must be checked against the real CLI first. Follow-up. |
+| opencode (v2.5.1) | Every agent starts from a `*: allow` rule, so an MCP tool with no rule runs without a prompt: allow rules change nothing, and `ask` could only be kept by writing ask rules, which this design does not do ("ask writes nothing"). The rest is settled: `permission` (v1 object, still read) and `permissions` (v2 array of `{action, resource, effect}`) are merged in that order, the last matching rule wins, and an MCP tool's action is `<server>_<tool>` with characters outside `A-Z a-z 0-9 _ -` made `_` (so `a_*` also matches server `a_b`'s tools). An agent's own block comes after the top-level rules and wins, and a top-level allow would also undo a user's `tools: {"*": false}`. |
+| Kilo (7.8.40) | The same engine as opencode v1: its `code` agent starts from `*: allow`, so MCP tools run without a prompt. Only the `permission` object is read (a `permissions` array makes the config invalid). A `-` in a server name stays `-` (`pd-api_get_item`). Its `plan` and `ask` agents add `<server>_*: ask` after the top-level rules, which a top-level allow cannot beat. |
+| Cline (CLI 3.0.76) | The CLI drops `autoApprove` when it parses a server entry, and approves every tool by default; its only switch is the global `toolAutoApprove`. The VS Code extension, which the docs say reads `autoApprove` (exact names, no wildcard), is not installed here to check. |
+| Gemini (Antigravity) | swe now writes Antigravity's MCP servers to `~/.gemini/config/mcp_config.json`, the path it reads since its October 2026 move (it was `~/.gemini/antigravity/mcp_config.json`). The `agy` CLI's rules are documented (`permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, `mcp(<server>/<tool>)` or `mcp(<server>/*)`, MCP tools ask by default, deny over ask over allow), but how a name with `-`, `.` or `/` is matched is not, and the app keeps its own rules elsewhere. Check the escaping against the real `agy` first. |
 | Copilot | approvals are stored per project folder only. |
 | Factory Droid | approvals are kept by `droid mcp permissions`, not in a file swe writes. |
 | Claude Desktop, Windsurf, LM Studio | no per-tool approval in their files. |
@@ -175,9 +226,13 @@ per target, such as `2 allow rules added, 1 removed`.
 
 `tests/test_mcp_permission_matrix.py` runs every combination of reads and
 writes (`allow`, `ask`, `off`, unset, a wrong word) for two services, both
-modes, `listed` or not, indexed or not, every harness format and each
-starting state of the file (no rules, rules sync wrote, the same rules
-written by hand, rules for another server). After each run:
+modes, `listed` or not, indexed or not, every harness format (Claude Code,
+Devin, Codex, Cursor CLI, each checked with its own matcher written out
+again in the test) and each starting state of the file: no rules; rules
+the user wrote by hand, for another server, for a tool sync also grants
+and for one it never grants; and, for Cursor, a server of the user's
+named `API`, which Cursor reads as `api`. Rules sync wrote come from the
+runs before. After each run:
 
 1. No tool whose kind is `ask` for its service is allowed by a rule sync
    wrote, through any path (a whole-entry rule, a meta-tool or a name).

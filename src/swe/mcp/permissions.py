@@ -16,8 +16,10 @@ Three parts, all logic (callers print):
   prompt") from the settings and the gateway entries a harness holds.
 - A ``RuleFormat`` per harness turns grants into its own rules and reads
   and writes them: Claude Code and Devin keep ``mcp__<entry>__<tool>``
-  strings in ``permissions.allow``; Codex keeps approval keys inside the
-  server's own table.
+  strings in ``permissions.allow``; the Cursor CLI keeps
+  ``Mcp(<entry>:<tool>)`` strings in ``permissions.allow`` of its
+  ``cli-config.json``; Codex keeps approval keys inside the server's own
+  table.
 - ``reconcile`` adds what is wanted and takes away only what sync wrote
   before, as the ledger (``~/.swe/data/mcp-permissions.json``) records.
   A rule the user wrote is never recorded, so it is never removed.
@@ -417,23 +419,130 @@ class SettingsAllowList(RuleFormat):
         # The user's rules where they are, then sync's, sorted: one layout
         # whatever order the settings changed in.
         mine = set(ours) | set(remove)
-        new = [r for r in allow if r not in mine] + sorted(set(ours))
+        new = [r for r in allow if not (isinstance(r, str) and r in mine)] + sorted(set(ours))
         if new == allow:
             return False
         if not _writable(path):
             raise Unwritable(f"{path} is read-only")
-        # A list or object only sync's rules filled goes when they do.
-        if new:
-            perms["allow"] = new
+        self._place(data, perms, new)
+        atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                          private=self.private)
+        return True
+
+    def _place(self, data: dict, perms: dict, allow: list[str]) -> None:
+        """Put ``allow`` in ``data``. A list or object only sync's rules
+        filled goes when they do."""
+        if allow:
+            perms["allow"] = allow
         else:
             perms.pop("allow", None)
         if perms:
             data["permissions"] = perms
         else:
             data.pop("permissions", None)
-        atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                          private=self.private)
-        return True
+
+
+# Cursor's rule matcher (cursor-agent, permissions-service
+# ``matchesMcpPattern``): ``Mcp(<server>:<tool>)``, split at the first
+# ``:``, each half trimmed and lowercased, ``*`` the only wildcard. Its own
+# rule builder refuses a name that is empty, longer than 256 or holds
+# ``:`` or ``*``; a JS ``.`` stops at a line break, and a name with space
+# at either end is trimmed into another one. Only ASCII names get a rule:
+# JS ``trim`` and ``toLowerCase`` (Unicode 17 in that build) part ways
+# with Python's on U+FEFF and on case pairs newer than Python's tables.
+_CURSOR_REFUSED = re.compile(r"[:*\x00-\x1f\x7f]")
+_CURSOR_SCOPE = "::mcpScope:"
+
+
+def _cursor_key(name: str) -> str:
+    """A server or tool name as Cursor compares it: its ``::mcpScope:``
+    suffix cut off, trimmed, lowercased."""
+    cut = name.rfind(_CURSOR_SCOPE)
+    if cut != -1:
+        name = name[:cut]
+    return name.strip().lower()
+
+
+def _cursor_name_ok(name: str) -> bool:
+    return (0 < len(name) <= 256 and name.isascii() and name == name.strip()
+            and not _CURSOR_REFUSED.search(name))
+
+
+class CursorAllowList(SettingsAllowList):
+    """``permissions.allow`` in the Cursor CLI's ``cli-config.json``:
+    ``Mcp(<entry>:<tool>)``, ``Mcp(<entry>:*)`` for a whole entry.
+
+    Always ``~/.cursor/cli-config.json``, beside the ``mcp.json`` swe
+    writes. The CLI moves both with ``$CURSOR_CONFIG_DIR`` or
+    ``$XDG_CONFIG_HOME``; following those here would let a run with
+    another environment leave rules in a file the ledger no longer names.
+    With either set, the CLI reads its rules from another folder, and its
+    tools prompt.
+
+    Its schema needs both ``allow`` and ``deny``, so a ``permissions``
+    sync makes holds both and an emptied ``allow`` stays as ``[]``. The
+    file also holds the CLI's sign-in, so a new one is private. The
+    Cursor app does not read it.
+    """
+
+    def __init__(self):
+        super().__init__(".cursor/cli-config.json", private=True)
+
+    def rules(self, plan: "Plan") -> set[str]:
+        """``Mcp(<entry>:<tool>)``, or ``Mcp(<entry>:*)`` for a whole
+        entry, minus any rule that could also match a call not granted.
+
+        Cursor compares names without case, so ``Mcp(pd:x)`` also matches
+        entry ``PD``'s tool ``X``. A rule is dropped when it matches a
+        known tool that is not granted, or any tool of another held entry
+        whose tools sync does not know. A name Cursor cannot match exactly
+        gets no rule.
+        """
+        whole = {g.entry for g in plan.grants if g.tool is None}
+        exact = {(g.entry, g.tool) for g in plan.grants if g.tool is not None}
+        refused: set[tuple[str, str]] = set()  # (server, tool) a rule must not match
+        unknown: set[tuple[str, str]] = set()  # (entry, server) with tools sync does not know
+        for entry in plan.held:
+            if entry in whole:
+                continue
+            if entry in plan.known:
+                refused |= {(_cursor_key(entry), _cursor_key(t))
+                            for t in plan.known[entry] if (entry, t) not in exact}
+            else:
+                unknown.add((entry, _cursor_key(entry)))
+        out = set()
+        for g in sorted(plan.grants):
+            if not _cursor_name_ok(g.entry) or (g.tool is not None
+                                                and not _cursor_name_ok(g.tool)):
+                continue
+            server = _cursor_key(g.entry)
+            if any(s == server for e, s in unknown if e != g.entry):
+                continue
+            if g.tool is None:
+                if not any(s == server for s, _ in refused):
+                    out.add(f"Mcp({g.entry}:*)")
+            elif (server, _cursor_key(g.tool)) not in refused:
+                out.add(f"Mcp({g.entry}:{g.tool})")
+        return out
+
+    def apply(self, path: Path, servers: dict, add: list[str], remove: set[str],
+              ours: list[str]) -> bool:
+        perms = self._load(path).get("permissions")
+        deny = perms.get("deny") if isinstance(perms, dict) else None
+        if deny is not None and not isinstance(deny, list):
+            raise Unwritable(f"{path}: permissions.deny is not a list")
+        return super().apply(path, servers, add, remove, ours)
+
+    def _place(self, data: dict, perms: dict, allow: list[str]) -> None:
+        perms["allow"] = allow
+        if perms.get("deny") is None:
+            perms["deny"] = []
+        if not allow and not perms["deny"] and set(perms) == {"allow", "deny"} and set(
+                data) <= {"permissions"}:
+            # Nothing but what sync made: leave no file content behind.
+            data.pop("permissions", None)
+            return
+        data["permissions"] = perms
 
 
 class CodexApproval(RuleFormat):
@@ -566,6 +675,7 @@ FORMATS: dict[str, RuleFormat] = {
     "claude": SettingsAllowList(".claude/settings.json"),
     "devin": SettingsAllowList(".config/devin/config.json", private=True),
     "codex": CodexApproval(),
+    "cursor": CursorAllowList(),
 }
 
 
