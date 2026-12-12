@@ -38,7 +38,17 @@
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
-        "permissions": null,
+        "permissions": {
+          "added": [
+            "Mcp(warp-gate:call_read_tool)",
+            "Mcp(warp-gate:get_tool_schemas)",
+            "Mcp(warp-gate:list_services)",
+            "Mcp(warp-gate:search_tools)"
+          ],
+          "removed": [],
+          "unwritable": null,
+          "unindexed": []
+        },
         "missing": {}
       }
     ]
