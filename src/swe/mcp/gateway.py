@@ -294,7 +294,10 @@ def unservable(server, settings: dict, name: str | None = None) -> str | None:
         return "invalid"
     if served({**server, SHARED_KEY: True}, settings, name):
         return None
-    return "sse" if is_transport_marked(server) else "oauth"
+    # warp-gate's order (``remote.entry_reason``): an unmarked ``oauth``
+    # key first, so both name the same reason.
+    marked = name is not None and name in (settings.get(AUTH_OAUTH) or ())
+    return "oauth" if not marked and server.get("oauth") not in (None, False) else "sse"
 
 
 def unservable_words(word: str, name: str, server=None) -> str:

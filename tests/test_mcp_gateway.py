@@ -74,6 +74,9 @@ class GatewayHelpersTest(unittest.TestCase):
                     self.assertTrue(gateway.served({**server, "shared": True}, off, "svc"))
         signed = {"enabled": False, "oauth": ["svc"]}
         self.assertIsNone(gateway.unservable(cases["oauth"][0], signed, "svc"))
+        # Both problems: warp-gate's order names the oauth key first.
+        self.assertEqual(gateway.unservable(
+            {**cases["sse"][0], "oauth": True}, off, "svc"), "oauth")
         # The marker clears the oauth key only: sse still refuses.
         self.assertEqual(gateway.unservable(
             {**cases["sse"][0], "oauth": True}, signed, "svc"), "sse")
