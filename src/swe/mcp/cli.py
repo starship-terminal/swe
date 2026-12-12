@@ -127,6 +127,8 @@ MCP_CONFIG_MAP = {
         # sync names any servers still there and leaves the file alone,
         # and `swe mcp discover` scans it like any unregistered config.
         "legacy_paths": (Path.home() / ".gemini" / "antigravity" / "mcp_config.json",),
+        # Antigravity creates this file empty; read that as no servers.
+        "empty_ok": True,
     },
     "opencode": {
         "path": Path.home() / ".config" / "opencode" / "opencode.json",
@@ -352,7 +354,7 @@ def _strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def load_json(path: Path) -> dict:
+def load_json(path: Path, *, empty_ok: bool = False) -> dict:
     """Parse a harness MCP config file, strictly.
 
     These files hold far more than the MCP slice — ``~/.claude.json``
@@ -369,10 +371,12 @@ def load_json(path: Path) -> dict:
         return {}
     except (OSError, UnicodeError) as exc:
         raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
-    if not text.strip():
-        # An empty file holds nothing a save could destroy. Antigravity
-        # creates its mcp_config.json empty, and refusing it as corrupt
-        # left the harness with no way to receive a server.
+    if empty_ok and not text.strip():
+        # Antigravity creates its mcp_config.json empty, and refusing it
+        # as corrupt left the harness with no way to receive a server.
+        # Opt-in per config: an empty ~/.claude.json can be a harness's
+        # truncate-then-write caught halfway, and saving over it would
+        # drop everything the harness was about to write.
         return {}
     if path.suffix == ".jsonc":
         text = _strip_jsonc(text)
@@ -611,7 +615,7 @@ def get_tool_loader(tool_name: str):
         if not p.exists():
             return {}
         try:
-            data = load_json(p)
+            data = load_json(p, empty_ok=cfg.get("empty_ok", False))
         except CorruptConfigurationError as exc:
             # Diagnostics go to stderr so `mcp ... --json` output stays
             # machine-readable.
@@ -656,7 +660,7 @@ def get_tool_saver(tool_name: str):
                 print(c("yellow", f"  {p}: layout not recognised — "
                                 "comments could not be preserved"),
                       file=sys.stderr)
-        existing = load_json(p) if p.exists() else {}
+        existing = load_json(p, empty_ok=cfg.get("empty_ok", False)) if p.exists() else {}
         existing[key] = servers
         save_json(p, existing)
     return _save
@@ -1149,8 +1153,8 @@ def _merge_format_keys(existing: dict, converted: dict) -> dict:
             continue
         if to_gateway and k in _VENDOR_AUTH_KEYS:
             continue
-        if k == "type" and ("url" in converted
-                            or ("url" in existing) != ("url" in converted)):
+        held_url = "url" in existing or "serverUrl" in existing
+        if k == "type" and ("url" in converted or held_url != ("url" in converted)):
             # "type" describes the transport (droid's sse/http, opencode's
             # local/remote). The converted definition's transport is the
             # source of truth: keeping a stale "sse" beside http — or a
@@ -1860,7 +1864,7 @@ def legacy_configs(targets) -> list[dict]:
         cfg = get_tool_config(name) or {}
         for old in cfg.get("legacy_paths", ()):
             try:
-                servers = load_json(old).get(cfg["key"])
+                servers = load_json(old, empty_ok=True).get(cfg["key"])
             except CorruptConfigurationError:
                 continue
             if isinstance(servers, dict) and servers:

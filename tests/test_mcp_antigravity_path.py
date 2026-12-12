@@ -27,6 +27,13 @@ class AntigravityDescriptorTest(unittest.TestCase):
         self.assertEqual(cfg["key"], "mcpServers")
         self.assertEqual(cfg["legacy_paths"],
                          (Path.home() / ".gemini" / "antigravity" / "mcp_config.json",))
+        self.assertTrue(cfg["empty_ok"])
+
+    def test_only_antigravity_opts_in_to_empty_files(self):
+        # An empty ~/.claude.json may be a truncate-then-write caught
+        # halfway: it must still refuse, never read as no servers.
+        opted = [n for n, cfg in cli_mod.MCP_CONFIG_MAP.items() if cfg.get("empty_ok")]
+        self.assertEqual(opted, ["gemini"])
 
 
 class EmptyConfigTest(unittest.TestCase):
@@ -35,17 +42,23 @@ class EmptyConfigTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def test_empty_and_blank_files_read_as_no_servers(self):
+    def test_empty_and_blank_files_read_as_no_servers_when_allowed(self):
         for text in ("", "\n  \n"):
             path = self.dir / "mcp_config.json"
             path.write_text(text)
-            self.assertEqual(cli_mod.load_json(path), {})
+            self.assertEqual(cli_mod.load_json(path, empty_ok=True), {})
+
+    def test_empty_file_is_refused_by_default(self):
+        path = self.dir / ".claude.json"
+        path.write_text("")
+        with self.assertRaises(cli_mod.CorruptConfigurationError):
+            cli_mod.load_json(path)
 
     def test_malformed_file_is_still_refused(self):
         path = self.dir / "mcp_config.json"
         path.write_text("{not json")
         with self.assertRaises(cli_mod.CorruptConfigurationError):
-            cli_mod.load_json(path)
+            cli_mod.load_json(path, empty_ok=True)
 
 
 class ServerUrlTest(unittest.TestCase):
@@ -65,6 +78,12 @@ class ServerUrlTest(unittest.TestCase):
             {"serverUrl": "https://old/mcp", "disabled": False},
             {"url": "https://new/mcp"})
         self.assertEqual(merged, {"url": "https://new/mcp", "disabled": False})
+
+    def test_overwrite_with_a_command_drops_the_remote_type(self):
+        merged = cli_mod._merge_format_keys(
+            {"serverUrl": "https://old/mcp", "type": "http"},
+            {"command": "node", "args": ["/srv/docs.js"]})
+        self.assertEqual(merged, {"command": "node", "args": ["/srv/docs.js"]})
 
     def test_scan_counts_a_server_url_entry_as_remote(self):
         from swe.find.mcps import _kind, _looks_like_servers
@@ -92,7 +111,7 @@ class AntigravitySyncTest(unittest.TestCase):
         self.new.parent.mkdir(parents=True)
         self.new.write_text("")  # what Antigravity's migration leaves
         config_map = {"gemini": {"path": self.new, "key": "mcpServers", "label": "Gemini",
-                                 "legacy_paths": (self.old,)}}
+                                 "legacy_paths": (self.old,), "empty_ok": True}}
         for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
                   patch.object(cli_mod, "MCP_SOURCE_FILE", self.hub),
                   patch.object(cli_mod, "MCP_CONFIG_MAP", config_map),
@@ -137,6 +156,11 @@ class AntigravitySyncTest(unittest.TestCase):
             "name": "gemini", "label": "Gemini", "path": str(self.old),
             "moved_to": str(self.new), "servers": ["mine"]}])
         self.assertEqual(self.new.read_text(), "")  # a dry run writes nothing
+
+    def test_discover_does_not_call_the_empty_file_unreadable(self):
+        from swe.mcp.discover import _unreadable_tools
+
+        self.assertEqual(_unreadable_tools({"gemini": {}}), set())
 
     def test_no_note_without_an_old_file(self):
         code, out, _err = self.sync("--json")
