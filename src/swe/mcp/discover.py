@@ -95,7 +95,7 @@ def _unreadable_tools(mcp_tools) -> set[str]:
             if cfg.get("io_type") == "toml_region":
                 load_codex_servers(p)
             else:
-                load_json(p)
+                load_json(p, empty_ok=cfg.get("empty_ok", False))
         except Exception:
             out.add(tool)
     return out
