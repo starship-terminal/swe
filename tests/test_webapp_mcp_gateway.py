@@ -176,23 +176,47 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual(d["services"], [])
         self.assertIn("services", d["error"])
 
-    def test_a_url_service_stays_out_of_the_gate_whatever_warp_gate_says(self):
-        """warp-gate now serves a URL entry, but swe's share still refuses
-        one, so its On switch would only fail: it is listed as not through."""
+    def test_a_hosted_service_warp_gate_serves_is_offered_like_a_stdio_server(self):
+        """swe's share takes a URL entry warp-gate serves, so an off one is
+        listed with the services and its On switch works."""
         servers = self.hub_data()["mcpServers"]
         servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web"), svc("notion", on=True))
         d = self.get()
-        self.assertEqual([(s["id"], s["why_not"]) for s in d["not_through"]], [("web", "url")])
-        self.assertEqual([s["id"] for s in d["services"]], ["notion"])
+        self.assertEqual([s["id"] for s in d["services"]], ["notion", "web"])
+        self.assertEqual(d["not_through"], [])
 
-    def test_a_url_entry_reads_as_url_even_when_warp_gate_gives_another_reason(self):
+    def test_a_url_entry_share_refuses_is_not_through_the_gate_with_swes_reason(self):
+        """A URL marked sse, or one with its own oauth key that warp-gate
+        does not sign in to, is not gateable whatever warp-gate says."""
         servers = self.hub_data()["mcpServers"]
-        servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
+        servers["old"] = {"url": "https://old.example.com/sse", "type": "sse"}
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        servers["both"] = {"command": "node", "url": "https://both.example.com/mcp"}
+        self.write_hub(servers, self.hub_data()["gateway"])
+        self.services(svc("old"), svc("signin"), svc("both"))
+        d = self.get()
+        self.assertEqual([(s["id"], s["gateable"], s["why_not"]) for s in d["not_through"]],
+                         [("both", False, "invalid"), ("old", False, "sse"),
+                          ("signin", False, "oauth")])
+        self.assertEqual([s["id"] for s in d["services"]], [])
+
+    def test_a_hosted_service_warp_gate_signs_in_to_is_offered(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        self.write_hub(servers, {**self.hub_data()["gateway"],
+                                 "services": {"signin": {"auth": "oauth"}}})
+        self.services(svc("signin"))
+        self.assertEqual([s["id"] for s in self.get()["services"]], ["signin"])
+
+    def test_warp_gates_own_refusal_keeps_its_reason(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["web"] = {"url": "https://mcp.example.com/mcp"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web", gateable=False, why_not="oauth"))
-        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]], [("web", "url")])
+        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]],
+                         [("web", "oauth")])
 
     def test_no_secret_value_is_in_the_payload(self):
         self.services(svc("notion", on=True, keys=[{"name": "NOTION_TOKEN", "saved": True}]))

@@ -1321,7 +1321,7 @@ function gatePaintAdd() {
       <div class="mcp-add-field"><span class="caption">Runs as</span>
         <div class="tabs mcp-add-kind" role="tablist" aria-label="Runs as">
           <button type="button" class="tab selected" role="tab" aria-selected="true" data-gate-kind="command"${dis}>Command</button>
-          <button type="button" class="tab" role="tab" aria-selected="false" aria-disabled="true" disabled title="Not supported yet: swe can't share a service reached at a URL">URL</button>
+          <button type="button" class="tab" role="tab" aria-selected="false" aria-disabled="true" disabled title="Not supported yet: this sheet adds a service that runs as a command">URL</button>
           <span class="caption mcp-gate-kind-note">Not supported yet</span></div></div>
       <label class="mcp-add-field"><span class="caption">Command</span>
         <input class="field mono" id="gate-add-line" placeholder="node /srv/notes/index.js" autocomplete="off" spellcheck="false" value="${esc(a.line)}"${dis}>

@@ -422,22 +422,24 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
                 == ["Dev", "Productivity", "Research", "Social", "Search", "Other"])
     }
 
-    /// warp-gate can serve a server reached at a URL, but swe cannot share
-    /// or sync one yet: off, it stays per harness and says why. One that
-    /// is on already (shared with warp-gate's own CLI) is still on.
-    @Test func aServerReachedAtAURLStaysPerHarnessUntilSweCanShareIt() {
+    /// A hosted service reached at a URL lands where swe's verdict puts
+    /// it (`swe mcp gateway services --json`): one warp-gate serves is
+    /// available like a stdio server, one `share` refuses stays per
+    /// harness with the reason, and one already on is still on.
+    @Test func aHostedServiceFollowsSwesVerdict() {
         let list = WarpGateServices(services: [
             WarpGateService(id: "web", on: false, gateable: true, state: "off"),
             WarpGateService(id: "docs", on: true, gateable: true, state: "running"),
-            WarpGateService(id: "notes", on: false, gateable: true, state: "off"),
+            WarpGateService(id: "old", on: false, gateable: false, whyNot: "sse", state: "off"),
+            WarpGateService(id: "signin", on: false, gateable: false, whyNot: "oauth", state: "off"),
         ])
-        let board = WarpGateBoard.make(list, reachedAtURL: ["web", "docs"])
+        let board = WarpGateBoard.make(list)
         #expect(board.on.map(\.id) == ["docs"])
-        #expect(board.available.map(\.id) == ["notes"])
-        #expect(board.perHarness.map(\.id) == ["web"])
-        #expect(WarpGate.reason(board.perHarness[0].whyNot) == "Reached at a URL")
-        #expect(board.shown == 3 && board.total == 3)
-        #expect(WarpGateBoard.make(list).available.map(\.id) == ["notes", "web"])
+        #expect(board.available.map(\.id) == ["web"])
+        #expect(board.perHarness.map(\.id) == ["old", "signin"])
+        #expect(board.perHarness.map { WarpGate.reason($0.whyNot) }
+                == ["Uses the older SSE transport", "Needs a sign-in"])
+        #expect(board.shown == 4 && board.total == 4)
     }
 
     // MARK: Connect harnesses
