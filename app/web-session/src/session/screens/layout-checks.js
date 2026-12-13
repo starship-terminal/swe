@@ -328,6 +328,11 @@ window.__layout = {
       for (const b of Array.from(row.querySelectorAll("button"))) if (b.getClientRects().length > 0) need(b, "editor button");
     }
     if (scrolls && !/(auto|scroll)/.test(getComputedStyle(above).overflowY)) fails.push("overflows without scrolling");
+    // A: nothing the composer draws is under the header, and room.ts's own reckoning agrees with what is drawn (it said the
+    // stack fits, and the area above the bar does not have to scroll).
+    const stack = document.querySelector(".sv-composer");
+    if (stack !== null && stack.getBoundingClientRect().top < header - 0.5) fails.push(`composer under the header ${Math.round(stack.getBoundingClientRect().top)} < ${Math.round(header)}`);
+    if (stack?.getAttribute("data-room") === "fits" && scrolls) fails.push("room.ts said it fits, and the area scrolls");
     const strip = document.querySelector("[data-tray] button[aria-controls]");
     if (strip !== null && !scrolls) need(strip, "tray strip");
     // aria-expanded says what is drawn: an open list has room for a row.
