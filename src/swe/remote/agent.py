@@ -1500,9 +1500,14 @@ class RemoteAgent:
         # reply is judged against it, not against a floor that commands
         # finishing meanwhile moved on.
         self._stream_cursor = self._done_cmd_seq
+        # checkout_gate=1: this build refuses a launch into one of its
+        # own PR checkouts unless the PR is trusted or the command
+        # carries trust_checkout (``_execute``). Without it the hub
+        # withholds such a launch (``HubState.command_frame``).
         url = (
             f"{self.hub}/v1/agent/commands"
             f"?machine={self.machine_id}&last={self._stream_cursor}"
+            "&checkout_gate=1"
         )
         req = urllib.request.Request(url, headers=_headers(self.cred, None))
         try:
@@ -1959,6 +1964,15 @@ class RemoteAgent:
             if op == "launch":
                 harness = str(data.get("harness") or "")
                 cwd = str(data.get("cwd") or "")
+                # The hub's PR-checkout gate, on this machine's own
+                # ~/.swe/worktrees: a fork's head can carry config a
+                # harness runs as it starts.
+                if data.get("trust_checkout") is not True:
+                    from swe.github import pulls as gh_pulls
+
+                    refused = gh_pulls.checkout_refusal(cwd, self.home)
+                    if refused:
+                        return False, refused, False
                 # Same pre-launch snapshot the hub takes: any session
                 # that exists must not be adopted.
                 known = catalog_mod.known_session_ids(

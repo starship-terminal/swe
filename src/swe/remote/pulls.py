@@ -15,6 +15,12 @@ open of the PR still starting: ``409 open_pending``) and answers
 behind that launch id:
 
 1. read the PR (``github/pulls.py``), for the prompt and the title;
+   unless ``github/pulls.checkout_trusted`` passes it (a head branch
+   in the base repo, or a trusted author whose own fork holds the
+   branch) or the body sent
+   ``trust_checkout: true``, the launch fails here, before any
+   checkout or harness: a fork's head can carry project config
+   (hooks, MCP servers) a harness runs as it starts;
 2. ``manage.pr_worktree``: the repo's mirror (cloned on first use),
    then a detached ``refs/pull/<n>/head`` checkout under
    ``~/.swe/worktrees``. A second open of the same PR resumes in
@@ -187,7 +193,10 @@ def detail(state, owner: str, name: str, number_raw: str,
             lambda: gh_pulls.author_association(pinned, number),
             refresh=_refresh(args), ok=bool)
         pr = {**pr, "worktree": worktree, "association": association}
-        pr = {**pr, "suggested_prompt": gh_pulls.build_prompt(
+        # A page entry cached before head_owner or cross_repository was
+        # read carries "" or no key: checkout_trusted fails it closed.
+        pr = {**pr, "checkout_trusted": gh_pulls.checkout_trusted(pr),
+              "suggested_prompt": gh_pulls.build_prompt(
             pinned, pr, worktree, limit=protocol.MAX_LAUNCH_PROMPT)}
         value = {**value, "pr": pr}
     return 200, {**base, **value, "fetched_at": at}
@@ -196,7 +205,11 @@ def detail(state, owner: str, name: str, number_raw: str,
 # ------------------------------------------------------------------ open
 
 def parse_body(body) -> dict:
-    """Validate an open body ``{harness, prompt?}``; ValueError on bad."""
+    """Validate an open body ``{harness, prompt?, model?, effort?,
+    trust_checkout?}``; ValueError on bad. ``trust_checkout`` is a
+    strict bool, false when absent: true is the owner's word that an
+    agent may start in this PR's checkout even when
+    ``github/pulls.checkout_trusted`` says no."""
     if not isinstance(body, dict):
         raise ValueError("body must be a JSON object")
     harness = body.get("harness")
@@ -213,13 +226,15 @@ def parse_body(body) -> dict:
             f"prompt is over {protocol.MAX_LAUNCH_PROMPT} characters")
     return {"harness": harness, "prompt": prompt if prompt.strip() else "",
             "model": protocol._launch_value(body, "model"),
-            "effort": protocol._launch_value(body, "effort")}
+            "effort": protocol._launch_value(body, "effort"),
+            "trust_checkout": protocol._launch_bool(body, "trust_checkout")}
 
 
 def request(state, owner: str, name: str, number_raw: str,
             body) -> tuple[int, dict]:
-    """``POST /v1/pulls/<o>/<r>/<n>/open {harness, prompt?}`` →
-    ``(status, payload)``, the resolve shape."""
+    """``POST /v1/pulls/<o>/<r>/<n>/open {harness, prompt?, model?,
+    effort?, trust_checkout?}`` → ``(status, payload)``, the resolve
+    shape."""
     if body is None:
         return 400, protocol.error("bad_body", "unreadable JSON body")
     repo = _repo_arg(owner, name)
@@ -294,7 +309,10 @@ def _prepare_and_launch(state, launch_id: str, repo: str, number: int,
 
     fetched = gh_pulls.fetch(repo, number, state.home)
     pr = fetched.data if fetched.status == "ok" else None
-    if pr is None and not cmd["prompt"]:
+    if pr is None and not cmd["prompt"] and cmd.get("trust_checkout"):
+        # No PR and no prompt leaves nothing to start with. Only the
+        # owner's trust_checkout reaches this: without it the gate
+        # below refuses an unreadable PR with the review note.
         return (f"Couldn't read {repo}#{number}: "
                 f"{fetched.error or fetched.status}")
     title = f"{repo}#{number}"
@@ -305,6 +323,13 @@ def _prepare_and_launch(state, launch_id: str, repo: str, number: int,
     origin = tasks_mod.pull_ref(repo, number, pr)
     state.settle_launch(launch_id, title=title, origin=origin)
     tasks_mod.launch_linked(state, launch_id, origin)
+
+    # Before the checkout exists, let alone a harness in it: a fork's
+    # head can carry hooks or an MCP server a harness runs on start, so
+    # only a trusted PR, or the owner's explicit trust_checkout, opens.
+    if not cmd.get("trust_checkout") and not gh_pulls.checkout_trusted(pr):
+        return gh_pulls.untrusted_checkout_note(
+            repo, number, pr, fetched.error or fetched.status)
 
     if not manage.mirror_path(repo, state.home).is_dir():
         note("Cloning mirror…")
