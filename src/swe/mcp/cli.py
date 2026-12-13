@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 
@@ -1161,6 +1161,38 @@ def get_tool_servers(tool_name: str) -> dict:
     return loader(cfg["path"])
 
 
+def _entries_now(tool_name: str) -> dict | None:
+    """The servers ``tool_name``'s config holds, read strictly: ``{}`` for
+    a missing file, None for one that cannot be read (it does not parse
+    or decode). ``get_tool_servers`` gives ``{}`` for both, which a caller
+    about to act on "no entries" cannot use.
+
+    None is exactly the files the saver refuses to write over. A file
+    that parses with a servers value that is no object holds no entries,
+    and the saver replaces that value: ``{}``."""
+    cfg = get_tool_config(tool_name)
+    if not cfg:
+        return None
+    path = cfg["path"]
+    try:
+        # Absent only when there is nothing at the path: ``exists()`` is
+        # also False for a file it cannot stat (a link loop), which is a
+        # file that cannot be read, not an empty one.
+        os.stat(path)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        if cfg.get("io_type") == "toml_region":
+            return load_codex_servers(path)
+        # As the loader and the saver read it, an empty file included.
+        servers = load_json(path, empty_ok=cfg.get("empty_ok", False)).get(cfg["key"], {})
+    except (CorruptConfigurationError, OSError):
+        return None
+    return servers if isinstance(servers, dict) else {}
+
+
 def get_tool_format(tool_name: str) -> str:
     if is_hub(tool_name):
         return "standard"
@@ -1843,11 +1875,22 @@ def gate_confirms(gate_canonical, port: int, filters, wait) -> bool:
             and wait())
 
 
-def safe_rules(fmt, hub_data: dict, enabled: bool, on: list, held: dict, kinds) -> set[str]:
+def safe_rules(fmt, hub_data: dict, enabled: bool, on: list, held: dict, kinds,
+               port: int | None = None) -> set[str]:
     """The rules ``fmt`` grants when the ``warp-gate`` entry in ``held`` is
     taken to reach every service it may serve: right even if warp-gate
     withholds nothing, so writing one never needs ``gate_confirms``."""
-    return fmt.rules(mcp_permissions.plan(hub_data, enabled, on, held, kinds))
+    return fmt.rules(mcp_permissions.plan(hub_data, enabled, on, held, kinds, port=port))
+
+
+def _off_lists(hub_data) -> dict[str, list[str]]:
+    """``disabled_map`` as ``hub_data`` (the hub, read again) says."""
+    state = hub_data.get("swe") if isinstance(hub_data, dict) else None
+    disabled = state.get("disabled") if isinstance(state, dict) else None
+    if not isinstance(disabled, dict):
+        return {}
+    return {str(k): [str(n) for n in v]
+            for k, v in disabled.items() if isinstance(v, list)}
 
 
 def gate_withheld(gate_canonical, off: dict) -> frozenset:
@@ -1957,25 +2000,25 @@ def cmd_sync(args):
     args, json_view = take_json_flag(list(args))
     # A --gateway-only preview also says what it leaves for a full sync.
     catch_up = "--gateway-only" in args and "--dry-run" in args
-    if not json_view:
-        if not catch_up:
-            return _sync(args, None)
-        report = {"source": None, "dry_run": True, "selected": [], "targets": []}
-        code = _sync(args, report)
-        if not code:
-            _print_catch_up(_catch_up(args, report))
-        return code
-    # --json: stdout holds one document, so everything the sync says on the
-    # way goes to stderr, and nobody is at a terminal to pick or confirm.
     report = {"source": None, "dry_run": "--dry-run" in args,
               "selected": [], "targets": []}
+    if not json_view:
+        code = _sync(args, report)
+        if not code and catch_up:
+            _print_catch_up(_catch_up(args, report))
+        return code or _rules_stuck_status(report)
+    # --json: stdout holds one document, so everything the sync says on the
+    # way goes to stderr, and nobody is at a terminal to pick or confirm.
     with redirect_stdout(sys.stderr):
         code = _sync([*args, "--no-interactive"], report)
+        stuck = 0 if code else _rules_stuck_status(report)
     if code:
         return code
     if catch_up:
         report["catch_up"] = _catch_up(args, report)
-    return emit(report)
+    # The document goes out either way: it names the file and the rules.
+    emit(report)
+    return stuck
 
 
 def _catch_up(args: list[str], gate_report: dict) -> dict:
@@ -2364,7 +2407,12 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     perm_on = sorted(n for n, cfg in source_servers.items() if gateway_defaults.is_shared(cfg))
     perm_ledger = mcp_permissions.load_ledger() if hub_source else {}
     perm_kinds: dict[str, dict | None] = {}
-    if hub_source and gateway["enabled"] and any(
+    # Read here for a dry run only. A real run reads them when it settles
+    # each harness's rules, under the lock: warp-gate owns a tool's kind
+    # and can change it (a read made a write) with the hub left as it is,
+    # and the kind read here would then put back a rule a newer sync took
+    # out for that tool.
+    if hub_source and dry_run and gateway["enabled"] and any(
             mcp_permissions.format_for(t) for t in targets):
         perm_kinds.update(mcp_permissions.prefetch(
             mcp_permissions.needs_index(hub_data, perm_on), mcp_permissions.kinds_from_gate))
@@ -2453,10 +2501,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # --gateway-only run that takes it out hands the harness what the
     # entry reached, so no shared server goes out of reach.
     entry_before = {}
+    # And what that entry did not reach: the off list of the harness it
+    # names (G39). Taking the entry out hands back only what it reached.
+    withheld_before: dict[str, frozenset] = {}
     for target in targets:
         held = held_servers[target].get(gate_name)
-        entry_before[target] = isinstance(held, dict) and gateway_defaults.is_single_entry(
-            get_mcp_handler(target).parse(held))
+        held = get_mcp_handler(target).parse(held) if isinstance(held, dict) else None
+        entry_before[target] = gateway_defaults.is_single_entry(held)
+        withheld_before[target] = gate_withheld(held, disabled)
 
     def _gate_copy(target: str, name: str) -> bool:
         """Whether a --gateway-only run hands ``target`` the definition of
@@ -2471,7 +2523,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         held = held_servers[target].get(name)
         if isinstance(held, dict):
             return gateway_defaults.is_gateway_entry(name, get_mcp_handler(target).parse(held))
-        return ((name in reached and entry_before[target] and not gate_plans[target]["in_place"])
+        return ((name in reached and name not in withheld_before[target]
+                 and entry_before[target] and not gate_plans[target]["in_place"])
                 or _handed_back(target, name))
 
     def _handed_back(target: str, name: str) -> bool:
@@ -2665,6 +2718,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
 
     def _settle(target: str) -> None:
         """One target's part of the run: plan, write, report."""
+        # Read again under the lock for each harness (below), and kept for
+        # the next: the ledger as the last harness wrote it.
+        nonlocal perm_ledger
         target_cfg = get_tool_config(target)
         target_servers = held_servers[target]
         # What the file holds now, before this run plans over it.
@@ -2676,6 +2732,10 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         uncovered = gate["uncovered"]
         entry_stays = gate["stays"]
         kept = kept_off[target]
+        # The warp-gate entry as the file held it: put back when a grant
+        # the new one does not justify cannot be taken out (below).
+        gate_before = json.loads(json.dumps(target_servers.get(gate_name)))
+        gate_left = None
         if gate["action"] == "removed":
             # Out before the conflicts are counted: under a hub name
             # conflict the hub's own server is about to take the name.
@@ -2883,78 +2943,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             (target_servers, added, updated, skipped, gateway_removed, via_gateway,
              unsupported) = _gateway_only_result(
                 target, original, target_servers, source_servers, source, entry_before[target],
-                reached, {n for n in target_selected if _handed_back(target, n)})
+                reached - withheld_before[target],
+                {n for n in target_selected if _handed_back(target, n)})
         connected = gate["in_place"] and gate["wanted"]
-        # What the entry the harness holds after the run reaches: every
-        # service the gateway serves, less its off list when the entry
-        # names it (warp-gate's G22).
-        held_gate = target_servers.get(gate_name)
-        off_now = {**disabled, target: [*disabled.get(target, []), *kept]}
-        reached_through = [n for n in gate_services if n not in gate_withheld(
-            target_handler.parse(held_gate) if isinstance(held_gate, dict) else None,
-            off_now)] if connected else []
-        # The allow rules (G36), from the entries the file holds after the
-        # run: an entry format (Codex) changes target_servers for the save
-        # below, a settings file is written here.
-        perm_change = None
-        perm_unindexed: list[str] = []
-        perm_format = mcp_permissions.format_for(target) if hub_source else None
-        perm_want: set[str] = set()
-        perm_first: set[str] = set()
-        perm_held_back = 0
-        if perm_format is not None:
-            held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
-                              if isinstance(e, dict)}
-            # Worked out from what the harness reaches: an entry naming it
-            # is served nothing on its off list.
-            perm_withheld = gate_withheld(held_canonical.get(gate_name), off_now)
-            perm_plan = mcp_permissions.plan(
-                hub_data, gateway["enabled"], perm_on, held_canonical, _perm_kinds,
-                withheld=perm_withheld)
-            perm_unindexed = perm_plan.unindexed
-
-            def _record(rules: list, target: str = target) -> None:
-                perm_ledger[target] = rules
-                mcp_permissions.save_ledger(perm_ledger)
-
-            perm_want = perm_format.rules(perm_plan)
-            perm_first = perm_want
-            if not dry_run:
-                try:
-                    perm_held = set(perm_format.held(
-                        perm_format.path(target_cfg["path"]), target_servers))
-                except mcp_permissions.Unwritable:
-                    perm_held = None  # reconcile says so
-                if perm_held is not None and perm_withheld:
-                    # A rule that comes only because warp-gate withholds a
-                    # service is written once it is known to (G39): in
-                    # every run that would add one, the first included,
-                    # whatever an earlier run did. Until then the harness
-                    # keeps the rules it held and gets only those right
-                    # whatever warp-gate serves; the next sync adds the rest.
-                    safe = safe_rules(perm_format, hub_data, gateway["enabled"], perm_on,
-                                      held_canonical, _perm_kinds)
-                    if (perm_want - perm_held - safe
-                            and not gate_confirms(held_canonical.get(gate_name),
-                                                  gateway["port"], _filters_now(),
-                                                  _reloaded)):
-                        perm_held_back = len(perm_want - perm_held - safe)
-                        perm_want = perm_want & (perm_held | safe)
-                perm_first = perm_want
-                if perm_held is not None and not perm_format.writes_servers():
-                    # A rules file apart from the harness file: rules that
-                    # go are taken out now, rules that come are written
-                    # once the harness file holds the entries they are for
-                    # (below), so a save that fails never leaves a grant
-                    # its entry does not justify (an entry moving to name
-                    # the harness, say).
-                    perm_first = perm_want & perm_held
-            perm_change = mcp_permissions.reconcile(
-                perm_format, perm_format.path(target_cfg["path"]), target_servers,
-                perm_first, perm_ledger.get(target, []), dry_run,
-                record=_record)
-        perm_servers_changed = bool(perm_change and perm_change.changed
-                                    and perm_format.writes_servers())
         # With the token on, what the gateway entries this harness holds
         # after the run send: "written" (every one sends the token),
         # "stale" (one this run did not rewrite still sends another or
@@ -2991,63 +2982,276 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         # the run leaves as it is has its mode tightened after it.
         cfg_path = target_cfg["path"]
         loose = private_mode_change(cfg_path)
-        row = None
-        if report is not None:
-            row = {"name": target, "added": added,
-                   "updated": updated, "skipped": skipped,
-                   "pruned": pruned, "unsupported": unsupported,
-                   "via_gateway": via_gateway,
-                   "gateway_entry": gate["action"],
-                   "gateway_services": reached_through,
-                   "gateway_removed": gateway_removed,
-                   "gateway_kept_off": kept,
-                   "gateway_header": gateway_header,
-                   "disabled": held_off,
-                   "local_only": not remote_ok,
-                   "permissions": (perm_change.shown(perm_format)
-                                   .to_json(perm_unindexed)
-                                   if perm_change else None),
-                   "mode_tightened": None}
-            report["targets"].append(row)
-
         gate_changed = gate["action"] in ("added", "updated", "removed")
-        if dry_run:
-            # The in-memory map already holds adds, skips and prunes —
-            # adoption's preview reads it instead of the untouched file.
-            planned_servers[target] = dict(target_servers)
-        elif (added or updated or pruned or gateway_removed or gate_changed
-              or perm_servers_changed):
-            saver = get_tool_saver(target)
-            if saver is not None:
-                # A save that raises: the run's handler takes this
-                # target's marks back with every other one not written.
-                saver(target_servers, target_cfg["path"])
-                # Written: its marks stand from here, whatever fails after
-                # (its allow rules, the ledger, the report).
-                written.add(target)
-            elif kept:
-                # No way to write its entry: its marks come back out.
-                _mark_many({target: kept}, off=False)
-        if (perm_change is not None and not dry_run and perm_first != perm_want
-                and perm_change.unwritable is None):
-            # The rules that come, now that the harness file is written.
-            more = mcp_permissions.reconcile(
-                perm_format, perm_format.path(target_cfg["path"]), target_servers,
-                perm_want, perm_change.ours, False, record=_record)
-            perm_change = mcp_permissions.Change(
-                more.added, sorted({*perm_change.removed, *more.removed}), more.ours,
-                more.unwritable, more.note, perm_change.changed or more.changed)
-            if row is not None:
-                row["permissions"] = perm_change.shown(perm_format).to_json(perm_unindexed)
-        if perm_change is not None and not dry_run:
-            # After the harness file: a crash between the two leaves a rule
-            # sync wrote unrecorded, which then reads as the user's.
-            if perm_ledger.get(target, []) != perm_change.ours:
-                if perm_change.ours:
-                    perm_ledger[target] = perm_change.ours
-                else:
-                    perm_ledger.pop(target, None)
-                mcp_permissions.save_ledger(perm_ledger)
+        # The allow rules (G36), from the entries the file holds after the
+        # run: an entry format (Codex) changes target_servers for the save
+        # below, a settings file is written here.
+        perm_change = None
+        perm_unindexed: list[str] = []
+        perm_format = mcp_permissions.format_for(target) if hub_source else None
+        perm_want: set[str] = set()
+        perm_first: set[str] = set()
+        perm_held_back = 0
+        # The off lists the rules and the report read (G39): the hub's as
+        # this run read it, and this run's marks for the harness.
+        perm_off = {**disabled, target: sorted({*disabled.get(target, []), *kept})}
+        with ExitStack() as perm_guard:
+            if perm_format is not None:
+                perm_path = perm_format.path(target_cfg["path"])
+                # Why this harness's rules cannot be settled now, if so.
+                perm_blocked = None
+                perm_hub, perm_enabled, perm_shared = hub_data, gateway["enabled"], perm_on
+                if not dry_run:
+                    # This run read the hub, the ledger and the harness
+                    # files at its start, and a picker may have sat open
+                    # since: a change made meanwhile (a service shared with
+                    # reads ask, say) and its own sync have already taken
+                    # rules out, which the hub as read then would put back.
+                    # So the rules follow the hub, the ledger and the rules
+                    # in place as they read now, under the ledger's lock
+                    # until this harness's rules and the ledger are written:
+                    # two runs settle a harness one after the other, and
+                    # the later one has read whatever hub the earlier wrote
+                    # its rules from, or a newer one.
+                    perm_guard.enter_context(mcp_permissions.locked_ledger())
+                    perm_hub = load_json(MCP_SOURCE_FILE)
+                    perm_enabled, perm_shared = _rule_inputs(perm_hub)
+                    # The off lists too, as the hub reads now: what the
+                    # entry is served follows them (warp-gate's G22).
+                    now_off = _off_lists(perm_hub)
+                    perm_off = {**now_off,
+                                target: sorted({*now_off.get(target, []), *kept})}
+                    # A service whose index could not be read for an
+                    # earlier harness of this run is not asked again: no
+                    # index means no rule by name, which only prompts, and
+                    # a warp-gate that is slow to answer would otherwise
+                    # be waited on once per harness.
+                    perm_unread = {sid for sid, kinds in perm_kinds.items() if kinds is None}
+                    perm_kinds.clear()
+                    perm_kinds.update(dict.fromkeys(perm_unread))
+                    if perm_enabled:
+                        perm_kinds.update(mcp_permissions.prefetch(
+                            [sid for sid in mcp_permissions.needs_index(perm_hub, perm_shared)
+                             if sid not in perm_unread],
+                            mcp_permissions.kinds_from_gate))
+                    # Strictly: a ledger that cannot be read stops the run
+                    # here, before this harness is written, as any file
+                    # sync would have to write over unread does.
+                    perm_ledger = mcp_permissions.read_ledger()
+                    # The entries the file holds now, read strictly. A file
+                    # that does not read (a half-made edit) is not an
+                    # empty one, and the entries this run holds for it
+                    # may be older than what it holds, or all "new" where
+                    # the first read gave nothing. Its rules and their
+                    # ledger records are left as they are, and the run
+                    # says so: nothing is recorded for a save that cannot
+                    # go through, and no record is dropped for a rule
+                    # still in the file.
+                    entries_now = _entries_now(target)
+                    if entries_now is None:
+                        perm_blocked = f"{target_cfg['path']} cannot be read"
+                    elif not (added or updated or pruned or gateway_removed or gate_changed):
+                        # This run changes no entry here, so the file keeps
+                        # the entries it holds now, another run's included
+                        # (a service added and shared meanwhile): the rules
+                        # are worked out for those, not for the entries read
+                        # at the start. An entry format saves them back
+                        # with its rules.
+                        target_servers = entries_now
+                    perm_format.refresh(perm_path, target_servers)
+                held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
+                                  if isinstance(e, dict)}
+                perm_port = gateway_defaults.settings_of(perm_hub)["port"]
+                # Worked out from what the harness reaches: an entry naming
+                # it is served nothing on its off list.
+                perm_withheld = gate_withheld(held_canonical.get(gate_name), perm_off)
+                perm_plan = mcp_permissions.plan(
+                    perm_hub, perm_enabled, perm_shared, held_canonical, _perm_kinds,
+                    withheld=perm_withheld, port=perm_port)
+                perm_unindexed = perm_plan.unindexed
+
+                def _record(rules: list, target: str = target) -> None:
+                    perm_ledger[target] = rules
+                    mcp_permissions.save_ledger(perm_ledger)
+
+                # What sync owned before this harness's record, for a save
+                # that fails after the record: nothing it planned is sync's.
+                perm_owned = sorted(set(perm_ledger.get(target, [])))
+                perm_want = perm_format.rules(perm_plan)
+                perm_first = perm_want
+                if not dry_run and perm_blocked is None:
+                    try:
+                        perm_held = set(perm_format.held(perm_path, target_servers))
+                    except mcp_permissions.Unwritable:
+                        perm_held = None  # reconcile says so
+                    if perm_withheld:
+                        # A rule that is right only because warp-gate
+                        # withholds a service (G39) is held only while
+                        # warp-gate says it filters, at the port the entry
+                        # goes to, and is added only in a run that has also
+                        # seen it read the off lists. Without that the
+                        # harness gets only the rules right whatever
+                        # warp-gate serves; a later sync adds the rest. A
+                        # rules file that did not read is no proof of what
+                        # it holds: nothing of the kind is added to it.
+                        safe = safe_rules(perm_format, perm_hub, perm_enabled, perm_shared,
+                                          held_canonical, _perm_kinds, port=perm_port)
+                        depends = perm_want - safe
+                        held_now = perm_held if perm_held is not None else set()
+                        entry_now = held_canonical.get(gate_name)
+                        if depends and not (
+                                perm_held is not None and _filters_now() is True
+                                and gateway_defaults.entry_port(entry_now) == gateway["port"]):
+                            keep = safe
+                        elif depends - held_now and not gate_confirms(
+                                entry_now, gateway["port"], _filters_now(), _reloaded):
+                            keep = safe | held_now
+                        else:
+                            keep = perm_want
+                        perm_held_back = len(perm_want - keep)
+                        perm_want = perm_want & keep
+                    perm_first = perm_want
+                    if perm_held is not None and not perm_format.writes_servers():
+                        # A rules file apart from the harness file: rules
+                        # that go are taken out now, rules that come are
+                        # written once the harness file holds the entries
+                        # they are for (below), so a save that fails never
+                        # leaves a grant its entry does not justify.
+                        perm_first = perm_want & perm_held
+                perm_change = mcp_permissions.reconcile(
+                    perm_format, perm_path, target_servers,
+                    perm_first, perm_ledger.get(target, []),
+                    dry_run or perm_blocked is not None, record=_record)
+                if perm_blocked is not None:
+                    # As for a rule file that cannot be read: nothing was
+                    # written, what sync owned is still sync's, and
+                    # ``added`` and ``removed`` say what was not done, as
+                    # far as the entries read at the start can tell.
+                    perm_change.unwritable = str(perm_path)
+                    perm_change.note = perm_blocked
+                    perm_change.unverified = (perm_change.unverified
+                                              or perm_format.writes_servers())
+                    perm_change.ours = sorted(set(perm_ledger.get(target, [])))
+                    if perm_format.writes_servers():
+                        # The rules are in the file that cannot be read, so
+                        # which of them it still holds is unknown: every one
+                        # the ledger holds that is wanted no longer counts
+                        # as not removed. A rule file of its own was read,
+                        # and a rule it no longer holds is not reported.
+                        perm_change.removed = sorted(
+                            set(perm_change.ours) - perm_format.rules(perm_plan))
+                if (not dry_run and perm_change.unwritable and perm_first != perm_want
+                        and perm_blocked is None):
+                    # The rules that would have come after the save could
+                    # not either: the report names them too, to add by hand.
+                    whole = mcp_permissions.reconcile(
+                        perm_format, perm_path, target_servers, perm_want,
+                        perm_ledger.get(target, []), True)
+                    perm_change.added = sorted({*perm_change.added, *whole.added})
+                if (not dry_run and perm_change.unwritable and perm_change.removed
+                        and gate["action"] in ("added", "updated")):
+                    # A grant the new entry does not justify could not be
+                    # taken out (the rules file is read-only, say): the
+                    # entry stays as it was, so the grant still meets the
+                    # reach it was written for, and the marks that went
+                    # in for the new entry come back out (G39).
+                    if gate_before is None:
+                        target_servers.pop(gate_name, None)
+                    else:
+                        target_servers[gate_name] = gate_before
+                    if kept:
+                        _mark_many({target: kept}, off=False)
+                    gate_left = gate["action"]
+                    gate = {**gate, "action": None}
+                    gate_changed = False
+                    kept = []
+                    perm_off = {**perm_off, target: [n for n in perm_off.get(target, [])
+                                                     if n not in kept_off[target]]}
+            perm_servers_changed = bool(perm_change and perm_change.changed
+                                        and perm_format.writes_servers())
+            # What the entry the harness holds after the run reaches: every
+            # service the gateway serves, less its off list when the entry
+            # names it (warp-gate's G22).
+            held_gate = target_servers.get(gate_name)
+            held_gate = (target_handler.parse(held_gate)
+                         if isinstance(held_gate, dict) else None)
+            reached_through = [n for n in gate_services
+                               if n not in gate_withheld(held_gate, perm_off)] if (
+                connected and gateway_defaults.is_single_entry(held_gate)) else []
+            row = None
+            if report is not None:
+                row = {"name": target, "added": added,
+                       "updated": updated, "skipped": skipped,
+                       "pruned": pruned, "unsupported": unsupported,
+                       "via_gateway": via_gateway,
+                       "gateway_entry": gate["action"],
+                       "gateway_services": reached_through,
+                       "gateway_removed": gateway_removed,
+                       "gateway_kept_off": kept,
+                       "gateway_header": gateway_header,
+                       "disabled": held_off,
+                       "local_only": not remote_ok,
+                       "permissions": (perm_change.shown(perm_format)
+                                       .to_json(perm_unindexed)
+                                       if perm_change else None),
+                       "mode_tightened": None}
+                report["targets"].append(row)
+
+            if dry_run:
+                # The in-memory map already holds adds, skips and prunes —
+                # adoption's preview reads it instead of the untouched file.
+                planned_servers[target] = dict(target_servers)
+            elif (added or updated or pruned or gateway_removed or gate_changed
+                  or perm_servers_changed):
+                saver = get_tool_saver(target)
+                if saver is not None:
+                    try:
+                        # A save that raises: the run's handler takes this
+                        # target's marks back with every other one not
+                        # written.
+                        saver(target_servers, target_cfg["path"])
+                    except OSError as exc:
+                        if added or updated or pruned or gateway_removed or gate_changed:
+                            raise
+                        # Only the rules changed (an entry format) and the
+                        # write failed: a rule file that could not be
+                        # written, as for any other format. What sync owns
+                        # stays recorded; a removal it owed fails the run.
+                        perm_change.unwritable = str(perm_path)
+                        perm_change.note = str(exc)
+                        perm_change.changed = False
+                        perm_change.ours = perm_owned
+                        if row is not None:
+                            row["permissions"] = (perm_change.shown(perm_format)
+                                                  .to_json(perm_unindexed))
+                    else:
+                        # Written: its marks stand from here, whatever
+                        # fails after (its allow rules, the ledger, the
+                        # report).
+                        written.add(target)
+                elif kept:
+                    # No way to write its entry: its marks come back out.
+                    _mark_many({target: kept}, off=False)
+            if (perm_change is not None and not dry_run and perm_first != perm_want
+                    and perm_change.unwritable is None):
+                # The rules that come, now that the harness file is written.
+                more = mcp_permissions.reconcile(
+                    perm_format, perm_path, target_servers,
+                    perm_want, perm_change.ours, False, record=_record)
+                perm_change = mcp_permissions.Change(
+                    more.added, sorted({*perm_change.removed, *more.removed}), more.ours,
+                    more.unwritable, more.note, perm_change.changed or more.changed)
+                if row is not None:
+                    row["permissions"] = perm_change.shown(perm_format).to_json(perm_unindexed)
+            if perm_change is not None and not dry_run:
+                # After the harness file: a crash between the two leaves a rule
+                # sync wrote unrecorded, which then reads as the user's.
+                if perm_ledger.get(target, []) != perm_change.ours:
+                    if perm_change.ours:
+                        perm_ledger[target] = perm_change.ours
+                    else:
+                        perm_ledger.pop(target, None)
+                    mcp_permissions.save_ledger(perm_ledger)
 
         mode_note = None
         if loose is not None:
@@ -3127,6 +3331,10 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if perm_change is not None:
             parts.extend(_permission_parts(perm_change.shown(perm_format), perm_unindexed,
                                            dry_run))
+        if gate_left:
+            parts.append(f"warp-gate entry left as it was ({gate_left} not written): a rule it "
+                         f"would no longer justify could not be taken out of "
+                         f"{sanitize(str(perm_change.unwritable))}")
         if perm_held_back:
             parts.append(f"{perm_held_back} allow rule(s) held back until warp-gate confirms "
                          f"it serves from the off lists: run the sync again")
@@ -3140,6 +3348,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
 
         if parts:
             status = c('cyan', '•') if dry_run else c('green', '✓')
+            if perm_change is not None and perm_change.stuck and not dry_run:
+                status = c('yellow', '!')
             print(f"\n  {status} {target}: {', '.join(parts)}")
         else:
             print(f"\n  {target}: nothing changed")
@@ -3150,6 +3360,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if not dry_run and any(kept_off.values()):
             _mark_many(kept_off, off=True)
             if gateway["filters"] is True:
+                # Asked after the marks, always: no answer from before them
+                # stands for them.
+                reloaded.clear()
                 _reloaded()
         for target in targets:
             _settle(target)
@@ -3161,13 +3374,72 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     return _finish(0)
 
 
+def rules_stuck(report: dict | None) -> list[dict]:
+    """The harnesses a finished sync left holding an allow rule it should
+    have taken out (G36): ``[{"harness", "path", "rules"}]``, from the
+    report's ``permissions`` rows. The rule file could not be written or
+    read, so a tool the hub now asks about still runs without a prompt.
+    A rule that could not be added is not one: that tool only asks. A dry
+    run tried nothing, so it has none."""
+    if not report or report.get("dry_run"):
+        return []
+    out = []
+    for row in report.get("targets") or []:
+        rules = row.get("permissions") or {}
+        if rules.get("unwritable") and rules.get("removed"):
+            out.append({"harness": row["name"], "path": rules["unwritable"],
+                        "rules": list(rules["removed"])})
+    return out
+
+
+def rules_stuck_words(stuck: list[dict]) -> str:
+    """One sentence per harness in ``rules_stuck``'s list."""
+    return " ".join(
+        f"{row['harness']}: could not take {', '.join(row['rules'])} out of {row['path']}, "
+        "so tools it allows may still run without a prompt." for row in stuck
+    ) + " Make the file writable and sync again, or take the rule out by hand."
+
+
+def _rules_stuck_status(report: dict) -> int:
+    """``swe mcp sync``'s exit status for a run that finished: 1, with the
+    reason said, when it left a rule ``rules_stuck`` names."""
+    stuck = rules_stuck(report)
+    if not stuck:
+        return 0
+    print(c("red", f"\n  Not done. {rules_stuck_words(stuck)}"))
+    return 1
+
+
+def _rule_inputs(hub_data: dict) -> tuple[bool, list[str]]:
+    """Whether the gateway is on, and every service warp-gate serves, as
+    ``hub_data`` reads: what the allow rules (G36) follow. The gateway's
+    own entry, kept in the hub by an older swe, is no service."""
+    servers = hub_data.get(MCP_SOURCE_KEY)
+    servers = servers if isinstance(servers, dict) else {}
+    gate_name = gateway_defaults.GATE_NAME
+    shared = sorted(
+        n for n, cfg in servers.items() if gateway_defaults.is_shared(cfg)
+        and not (n == gate_name and gateway_defaults.is_single_entry(normalize_server(cfg))))
+    return gateway_defaults.settings_of(hub_data)["enabled"], shared
+
+
 def _permission_parts(change, unindexed: list[str], dry_run: bool) -> list[str]:
     """What a sync says about one harness's allow rules (G36)."""
     parts = []
     if change.unwritable:
-        todo = [f"add {r}" for r in change.added] + [f"remove {r}" for r in change.removed]
+        # A rule sync wrote that is wanted no longer and is still there
+        # is said apart: it is why the run is not done.
+        stuck = [] if dry_run else change.stuck
+        todo = [f"add {r}" for r in change.added]
+        todo += [] if stuck else [f"remove {r}" for r in change.removed]
         what = f"; by hand: {', '.join(todo)}" if todo else ""
         parts.append(f"allow rules left as they are: {change.note}{what}")
+        if stuck and change.unverified:
+            # The file could not be read: it may no longer hold the rule.
+            parts.append(f"may still be allowed without a prompt (not checked): "
+                         f"{', '.join(stuck)}")
+        elif stuck:
+            parts.append(f"still allowed without a prompt: {', '.join(stuck)}")
     elif change.added or change.removed:
         said = []
         if change.added:
@@ -4071,6 +4343,8 @@ MCP_HELP = {
   CLI get permissions.allow rules, Codex approval_mode keys. ask writes
   none.
   swe removes only rules it wrote (~/.swe/data/mcp-permissions.json).
+  When it cannot take one of them out (a read-only rule file), the run
+  says which rule still lets tools run without a prompt and exits 1.
 
 {c('bold', 'Flags')}
   --only=a,b,...      Copy only servers matching these names or globs
@@ -4741,105 +5015,134 @@ def _switch_through_gate(target: str, name: str, turn_off: bool, change, undo) -
         held = canon(servers)
         plan = mcp_permissions.plan(
             hub_data, settings["enabled"], perm_on, held, _kinds,
-            withheld=gate_withheld(held.get(gateway_defaults.GATE_NAME), {target: off}))
+            withheld=gate_withheld(held.get(gateway_defaults.GATE_NAME), {target: off}),
+            port=settings["port"])
         return fmt.rules(plan)
 
     off_now = set(disabled_map().get(target, []))
     off_after = off_now | {name} if turn_off else off_now - {name}
-    ledger = mcp_permissions.load_ledger()
+    failed = (mcp_permissions.Unwritable, OSError, CorruptConfigurationError)
+    # One harness's rules and the ledger change under the ledger's lock, as
+    # a sync settles them (G36): the two never write over each other.
+    with mcp_permissions.locked_ledger():
+        try:
+            ledger = mcp_permissions.read_ledger()
+        except CorruptConfigurationError as exc:
+            return f"its allow rules cannot be settled: {exc}"
 
-    def _record(rules: list) -> None:
-        ledger[target] = rules
-        mcp_permissions.save_ledger(ledger)
+        def _record(rules: list) -> None:
+            ledger[target] = rules
+            mcp_permissions.save_ledger(ledger)
 
-    def settle(want: set[str], dry_run: bool):
+        def settle(want: set[str], dry_run: bool):
+            servers = get_tool_servers(target)
+            change_ = mcp_permissions.reconcile(fmt, path, servers, want,
+                                                ledger.get(target, []), dry_run,
+                                                record=_record)
+            if not dry_run and change_.unwritable is None:
+                if change_.changed and fmt.writes_servers():
+                    get_tool_saver(target)(servers, cfg["path"])
+                if ledger.get(target, []) != change_.ours:
+                    if change_.ours:
+                        ledger[target] = change_.ours
+                    else:
+                        ledger.pop(target, None)
+                    mcp_permissions.save_ledger(ledger)
+            return change_
+
+        def why(change_) -> str:
+            # The file, always: a write that failed says only its errno.
+            where, note = str(change_.unwritable or path), change_.note
+            said = note if note and where in note else (f"{where}: {note}" if note else where)
+            return f"its allow rules cannot be written: {said}"
+
         servers = get_tool_servers(target)
-        change_ = mcp_permissions.reconcile(fmt, path, servers, want, ledger.get(target, []),
-                                            dry_run, record=_record)
-        if not dry_run and change_.unwritable is None:
-            if change_.changed and fmt.writes_servers():
-                get_tool_saver(target)(servers, cfg["path"])
-            if ledger.get(target, []) != change_.ours:
-                if change_.ours:
-                    ledger[target] = change_.ours
-                else:
-                    ledger.pop(target, None)
-                mcp_permissions.save_ledger(ledger)
-        return change_
-
-    def why(change_) -> str:
-        return f"its allow rules cannot be written: {change_.note or change_.unwritable}"
-
-    servers = get_tool_servers(target)
-    want_after = wanted(servers, off_after)
-    preview = settle(want_after, dry_run=True)
-    if preview.unwritable:
-        return why(preview)
-    if ((preview.added or preview.removed) and not fmt.writes_servers()
-            and not mcp_permissions.writable(path)):
-        return f"its allow rules cannot be written: {path} is read-only"
-    failed = (mcp_permissions.Unwritable, OSError)
-    # 1. The grants that go, while the service is still as it was.
-    try:
-        held_rules = set(fmt.held(path, servers))
-        first = settle(want_after & held_rules, dry_run=False)
-    except failed as exc:
-        return f"its allow rules cannot be written: {path}: {exc}"
-    if first.unwritable:
-        return why(first)
-    problem = None
-    # 2. The off list, and on the way off, whatever entry of its own the
-    # harness held for the server. A write that fails here is put back
-    # like a failed step 3.
-    try:
-        change()
-    except (OSError, ValueError) as exc:
-        problem = f"the change could not be written: {exc}"
-    # 3. The grants that come, now that the service is as it will be.
-    try:
+        want_after = wanted(servers, off_after)
+        preview = settle(want_after, dry_run=True)
+        if preview.unwritable:
+            return why(preview)
+        if ((preview.added or preview.removed) and not fmt.writes_servers()
+                and not mcp_permissions.writable(path)):
+            return f"its allow rules cannot be written: {path} is read-only"
+        # What a failure puts back, byte for byte: the rules file, the
+        # harness file (Codex keeps its approvals there) and the ledger.
+        # Worked out again instead, the rules could gain a grant this
+        # toggle was never confirmed for.
+        before = {f: (f.read_bytes() if f.exists() else None)
+                  for f in {Path(path), Path(cfg["path"])}}
+        ledger_before = {h: list(r) for h, r in ledger.items()}
+        problem = None
+        changing = False
+        try:
+            # 1. The grants that go, while the service is still as it was.
+            first = settle(want_after & set(fmt.held(path, servers)), dry_run=False)
+            if first.unwritable:
+                problem = why(first)
+        except failed as exc:
+            problem = f"its allow rules cannot be written: {path}: {exc}"
         if problem is None:
-            servers_now = get_tool_servers(target)
-            want_last = wanted(servers_now, off_after)
-            held_now = set(fmt.held(path, servers_now))
-            if settings["enabled"] and want_last - held_now:
-                # Withholding a service can widen what the others allow.
-                # Such a rule waits until warp-gate is known to withhold
-                # it (``gate_confirms``): only one that filters by harness
-                # does (one rolled back to before its G22 ignores the name
-                # and the list), at the port the entry goes to, once it
-                # serves from the new list. A rule right whatever it
-                # serves needs none of that.
-                held_c = canon(servers_now)
-                safe = safe_rules(fmt, hub_data, settings["enabled"], perm_on, held_c, _kinds)
-                if want_last - held_now - safe:
-                    port = settings["port"]
-                    token = (gateway_defaults.read_token()
-                             if gateway_defaults.token_on(hub_data) else None)
-                    if not gate_confirms(
-                            held_c.get(gateway_defaults.GATE_NAME), port,
-                            gateway_defaults.filters_by_harness(
-                                gateway_defaults.health_features(port)),
-                            lambda: gateway_defaults.wait_for_reload(port, token)):
-                        # Nothing wider until a sync confirms it.
-                        want_last = want_last & (held_now | safe)
-            last = settle(want_last, dry_run=False)
-            if last.unwritable:
-                problem = why(last)
-    except failed as exc:
-        problem = f"its allow rules cannot be written: {path}: {exc}"
-    if problem is None:
-        return None
-    try:
-        undo()
-    except (OSError, ValueError):
-        pass  # the problem below names what is left to set right
-    try:
-        settle(wanted(get_tool_servers(target), off_now), dry_run=False)
-    except failed:
-        # Best effort: a rule step 1 took out and this cannot put back
-        # leaves the harness asking about one more tool, never fewer.
-        pass
-    return problem
+            # 2. The off list, and on the way off, whatever entry of its own
+            # the harness held for the server.
+            changing = True
+            try:
+                change()
+            except (OSError, ValueError) as exc:
+                problem = f"the change could not be written: {exc}"
+        if problem is None:
+            # 3. The grants that come, now that the service is as it will be.
+            try:
+                servers_now = get_tool_servers(target)
+                want_last = wanted(servers_now, off_after)
+                held_now = set(fmt.held(path, servers_now))
+                if settings["enabled"] and want_last - held_now:
+                    # Withholding a service can widen what the others
+                    # allow. Such a rule waits until warp-gate is known to
+                    # withhold it (``gate_confirms``): only one that
+                    # filters by harness does (one rolled back to before
+                    # its G22 ignores the name and the list), at the port
+                    # the entry goes to, once it serves from the new list.
+                    # A rule right whatever it serves needs none of that.
+                    held_c = canon(servers_now)
+                    safe = safe_rules(fmt, hub_data, settings["enabled"], perm_on, held_c,
+                                      _kinds, port=settings["port"])
+                    if want_last - held_now - safe:
+                        port = settings["port"]
+                        token = (gateway_defaults.read_token()
+                                 if gateway_defaults.token_on(hub_data) else None)
+                        if not gate_confirms(
+                                held_c.get(gateway_defaults.GATE_NAME), port,
+                                gateway_defaults.filters_by_harness(
+                                    gateway_defaults.health_features(port)),
+                                lambda: gateway_defaults.wait_for_reload(port, token)):
+                            # Nothing wider until a sync confirms it.
+                            want_last = want_last & (held_now | safe)
+                last = settle(want_last, dry_run=False)
+                if last.unwritable:
+                    problem = why(last)
+            except failed as exc:
+                problem = f"its allow rules cannot be written: {path}: {exc}"
+        if problem is None:
+            return None
+        if changing:
+            try:
+                undo()
+            except (OSError, ValueError):
+                pass  # the files below are put back all the same
+        # Best effort, each on its own: what cannot be put back is what the
+        # problem names.
+        for f, data in before.items():
+            try:
+                if data is None:
+                    f.unlink(missing_ok=True)
+                elif not f.exists() or f.read_bytes() != data:
+                    atomic_write_text(f, data.decode("utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
+        try:
+            mcp_permissions.save_ledger(ledger_before)
+        except OSError:
+            pass
+        return problem
 
 
 def cmd_disable(args):
@@ -4896,6 +5199,17 @@ def cmd_disable(args):
     # Reached through a warp-gate entry naming the harness: its off list
     # is the switch, and its allow rules follow (G39).
     gate_targets: list[str] = []
+    # Harnesses whose own entry for the server cannot be taken out (no
+    # copy can be kept, no way to write the file): reached through their
+    # warp-gate entry too, they are not switched off at all, since the
+    # off list alone would leave the entry of their own working.
+    refused: list[str] = []
+
+    def refuse(target: str) -> None:
+        if target in gate_targets:
+            gate_targets.remove(target)
+            refused.append(target)
+
     for target in targets:
         servers = get_tool_servers(target)
         if _named_through_gate(target, name, hub_now, gate_settings):
@@ -4912,6 +5226,7 @@ def cmd_disable(args):
         if saver is None:
             if not json_view:
                 print(f"  {target}: cannot write {target}'s config — skipped")
+            refuse(target)
             continue
         raw = dict(servers[name])
         held_url = get_mcp_handler(target).parse(raw).get("url")
@@ -4921,6 +5236,7 @@ def cmd_disable(args):
             # and its copy may carry the gateway's access token.
             print(f"  {target}: {name} is a gateway entry with no hub server behind it "
                   f"— remove it with: swe mcp remove {name} --from={target}", file=refusal)
+            refuse(target)
             continue
         if name in get_hub_servers() and held_url == gateway_defaults.url_for(
                 name, gateway_port):
@@ -4936,12 +5252,15 @@ def cmd_disable(args):
         if shielded_raw is None:
             print(f"  {target}: {name} holds a credential the secrets file "
                   f"cannot store — left alone", file=refusal)
+            refuse(target)
             continue
         holding[target] = servers
         shielded_raws[target] = shielded_raw
 
     if not holding and not gate_targets:
         print(f"{name} cannot be switched off anywhere.", file=refusal)
+        if json_view and refused:
+            emit(ToggleReply(name, disabled_in=[], failed_in=refused).to_json())
         return 1
 
     if name not in get_hub_servers():
@@ -4990,7 +5309,7 @@ def cmd_disable(args):
             get_tool_saver(target)(servers, get_tool_config(target)["path"])
 
     turned_off: list[str] = []
-    failed: list[str] = []
+    failed: list[str] = list(refused)
     for target in targets:
         if target in gate_targets:
             why = _switch_through_gate(target, name, True, lambda t=target: switch_off(t),

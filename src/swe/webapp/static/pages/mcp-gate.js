@@ -593,6 +593,27 @@ function gateModeLead(plan, on) {
 /* One harness's row: { text, skipped, changes }. A row that is skipped or
  * changes nothing is drawn muted. */
 function gateModeRow(row) {
+  const base = gateModeEntryRow(row);
+  // The allow rules the sync writes with the entries (G36).
+  const r = row.rules, words = [];
+  if (r && r.unwritable) {
+    words.push(`cannot write its allow rules in ${r.unwritable}${
+      r.removed.length ? ` (${gateJoin(r.removed)} would still be allowed without a prompt)` : ""}`);
+  } else if (r) {
+    if (r.added.length) words.push(`adds ${gatePlural(r.added.length, "allow rule", "allow rules")}`);
+    if (r.removed.length) words.push(`removes ${gatePlural(r.removed.length, "allow rule", "allow rules")}`);
+  }
+  if (!words.length) return base;
+  const changes = base.changes || !r.unwritable;
+  // A rule the sync could not take out: not a file change, and not a row
+  // to draw as one that stays the same.
+  const stuck = gateRulesStuck(row);
+  const text = base.text === "No change" ? gateCap(words.join(", "))
+    : `${base.text}${base.skipped ? "; " : ", "}${words.join(", ")}`;
+  return { text, skipped: base.skipped && !changes && !stuck, changes, stuck };
+}
+
+function gateModeEntryRow(row) {
   const entries = (n) => gatePlural(n, "per-server entry", "per-server entries");
   if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true, changes: false };
   // Its shared servers keep an entry each: skipped only with none to change.
@@ -645,9 +666,9 @@ function gateCatchUp(plan) {
 function gateModeBody(p) {
   const plan = p.plan, on = p.change.value === "single";
   const rows = plan.harnesses.map((r) => {
-    const { text, skipped, changes } = gateModeRow(r);
+    const { text, skipped, changes, stuck } = gateModeRow(r);
     const what = esc(text).replace(/\bwarp-gate\b/, '<code class="mono">warp-gate</code>');
-    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
+    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes || stuck ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
       <span class="mcp-gate-mode-what">${what}</span></li>`;
   }).join("");
   return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>
@@ -829,8 +850,46 @@ function gateClosePlan() {
   gateRepaint();
 }
 
+/* A harness's allow rules (G36) in a plan row. `rules` is null where the
+ * harness has no rule format; `path` is the file that holds them,
+ * `unwritable` that file when the sync could not write it, and `removed`
+ * then names rules still in it. */
+function gateRulesStuck(row) {
+  const r = row.rules;
+  return !!(r && r.unwritable && r.removed.length);
+}
+
+function gateRuleLines(row, done) {
+  const r = row.rules;
+  if (!r) return [];
+  const lines = [];
+  if (r.unwritable) {
+    lines.push([done ? "Could not write its allow rules in" : "Cannot write its allow rules in", r.unwritable]);
+    if (r.removed.length) lines.push([done ? "Still allowed without a prompt" : "Would still be allowed without a prompt", r.removed.join(", ")]);
+    if (r.added.length) lines.push(["Add by hand", r.added.join(", ")]);
+    return lines;
+  }
+  if (r.added.length) lines.push(["Adds allow rules", r.added.join(", ")]);
+  if (r.removed.length) lines.push(["Removes allow rules", r.removed.join(", ")]);
+  // The rules sit in another file than the entries for most harnesses.
+  if (lines.length && r.path && r.path !== row.path) lines.unshift(["Allow rules in", r.path]);
+  return lines;
+}
+
+/* Whether the sync changes a file of this harness: its config, or its
+ * allow rules. */
+function gateRowChanges(row) {
+  const r = row.rules;
+  return !!(row.changes || (r && !r.unwritable && (r.added.length || r.removed.length)));
+}
+
+/* Whether a row has something to say: a change, or a rule file to look at. */
+function gateRowShown(row) {
+  return gateRowChanges(row) || !!(row.rules && row.rules.unwritable);
+}
+
 /* One harness's line in a plan: what the sync does to its file. */
-function gatePlanLines(row) {
+function gatePlanLines(row, done) {
   const lines = [];
   const entry = {
     added: "Gets the warp-gate entry", updated: "Its warp-gate entry moves to the new port",
@@ -845,15 +904,19 @@ function gatePlanLines(row) {
   if (row.pruned.length) lines.push(["Removes", row.pruned.join(", ")]);
   if (row.skipped.length) lines.push(["Leaves as it is (changed in the harness)", row.skipped.join(", ")]);
   if (row.unsupported.length && row.entry !== "unsupported") lines.push(["Cannot take", row.unsupported.join(", ")]);
-  return lines;
+  return [...lines, ...gateRuleLines(row, done)];
 }
 
 function gatePlanRowHtml(row, done) {
   const mark = Fmt.mark(row.harness);
-  const lines = gatePlanLines(row);
+  const lines = gatePlanLines(row, done);
+  const badge = gateRulesStuck(row) ? "Not updated" : gateRowChanges(row) ? "Updated" : "Unchanged";
+  // The config file, unless only the allow rules change and they sit in
+  // another file, which its own line names.
+  const showFile = row.path && (row.changes || !row.rules || row.rules.path === row.path);
   return `<li class="mcp-plan-row"><div class="mcp-plan-head">${mcpGateMark(row.harness)}<span class="mcp-plan-name">${esc(mark.name)}</span>
-      ${done ? `<span class="badge">${row.changes ? "Updated" : "Unchanged"}</span>` : ""}</div>
-    ${row.path ? `<div class="mcp-plan-line"><span class="caption">File</span><code class="mcp-plan-path">${esc(row.path)}</code></div>` : ""}
+      ${done ? `<span class="badge">${badge}</span>` : ""}</div>
+    ${showFile ? `<div class="mcp-plan-line"><span class="caption">File</span><code class="mcp-plan-path">${esc(row.path)}</code></div>` : ""}
     ${lines.map(([what, which]) => `<div class="mcp-plan-line"><span class="caption">${esc(what)}</span>${
       which ? `<code class="mcp-plan-cmd">${esc(which)}</code>` : "<span></span>"}</div>`).join("")}</li>`;
 }
@@ -876,7 +939,7 @@ function gatePaintPlan() {
     let body = "";
     if (result) {
       const failed = result.failed || [];
-      const rows = (result.harnesses || []).filter((r) => r.changes);
+      const rows = (result.harnesses || []).filter(gateRowShown);
       body = `<p class="mcp-sentence">${gateSvg(failed.length || result.error ? "plug" : "check")}<span>${
         failed.length || result.error ? "The change is made, but not every harness file updated." : "Done."}</span></p>
         ${result.sync ? "" : `<p class="caption">${esc(result.note || "No harness file changed.")}</p>`}
@@ -888,13 +951,14 @@ function gatePaintPlan() {
     } else if (plan && p.copy.mode && plan.sync) {
       body = gateModeBody(p);
     } else if (plan) {
-      const shown = plan.harnesses.filter((r) => r.changes);
-      const same = plan.harnesses.filter((r) => !r.changes).map((r) => Fmt.mark(r.harness).name);
+      const shown = plan.harnesses.filter(gateRowShown);
+      const changing = shown.filter(gateRowChanges).length;
+      const same = plan.harnesses.filter((r) => !gateRowShown(r)).map((r) => Fmt.mark(r.harness).name);
       body = `<p class="caption">${esc(p.copy.lead(d))}</p>
         ${plan.sync ? "" : `<p class="mcp-sentence">${gateSvg("check")}<span>${esc(plan.note || "No harness file changes.")}</span></p>`}
         ${plan.sync && !shown.length && !plan.error ? `<p class="mcp-sentence">${gateSvg("check")}<span>No harness file changes.</span></p>` : ""}
-        ${shown.length ? `<div class="card-title">${shown.length === 1 ? "This file changes" : `These ${shown.length} files change`}</div>
-          <ul class="mcp-plan">${shown.map((r) => gatePlanRowHtml(r, false)).join("")}</ul>` : ""}
+        ${changing ? `<div class="card-title">${changing === 1 ? "This file changes" : `These ${changing} files change`}</div>` : ""}
+        ${shown.length ? `<ul class="mcp-plan">${shown.map((r) => gatePlanRowHtml(r, false)).join("")}</ul>` : ""}
         ${same.length ? `<p class="caption">No change in ${esc(same.join(", "))}.</p>` : ""}
         ${plan.sync ? gateCatchUpHtml(p) : ""}
         ${plan.error ? `<p class="error" role="alert">${esc(plan.error)}</p>` : ""}`;

@@ -442,6 +442,8 @@ class ModeChangeTest(AccessCase):
         self.waits.clear()
         self.sync("--gateway-only")
         self.assertEqual(len(self.waits), 1)
+        # The wait came first: the grant was not there while it ran.
+        self.assertFalse(self.waits[0][0])
         self.assertIn(READ_RULE, self.rules())
 
     def test_the_text_says_a_plain_entry_keeps_reach_once_named(self):
@@ -710,6 +712,8 @@ class ToggleTest(AccessCase):
         self.waits.clear()
         self.sync("--gateway-only")
         self.assertEqual(len(self.waits), 1)
+        # The wait came first: the grant was not there while it ran.
+        self.assertFalse(self.waits[0][0])
         self.assertIn(READ_RULE, self.rules())
 
     def test_enable_json_names_the_rules_file_on_stderr(self):
@@ -834,6 +838,9 @@ class ToggleTest(AccessCase):
         before_off = self.off()
         self.claude_rules.chmod(stat.S_IRUSR)
         self.addCleanup(self.claude_rules.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        if os.access(self.claude_rules, os.W_OK):
+            # A runner with root's rights writes it all the same.
+            self.skipTest("this runner can write a read-only file")
         code, out, err = self.run_cli("enable", "svc", "--for=claude")
         self.assertEqual(code, 1)
         self.assertIn(str(self.claude_rules), out + err)
@@ -1299,6 +1306,103 @@ class ConfirmedGrantMatrixTest(AccessCase):
         self.assertEqual(broken[:8], [])
 
 
+class HeldGrantTest(AccessCase):
+    """The same invariant for rules already held: after a sync, a harness
+    holds a rule that is right only because warp-gate withholds a service
+    only if that sync saw warp-gate say it filters, at the port its entry
+    goes to. And a rules file whose first read failed gets none added."""
+
+    granted = ToggleRulesMatrixTest.granted
+    RULES = ToggleRulesMatrixTest.RULES
+
+    def confirmed_grant(self, harness: str) -> None:
+        self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+        for path in [*self.paths.values(), *(self.home / r for r in self.RULES.values())]:
+            path.unlink(missing_ok=True)
+        self.features, self.reload_answers = ["harness"], True
+        self.go_single(**{harness: ["api", "docs"]})
+        self.assertIn("call_read_tool", self.granted(harness))
+
+    def test_a_held_grant_goes_once_warp_gate_stops_filtering(self):
+        import itertools
+
+        broken = []
+        for harness, answer in itertools.product(("claude", "cursor", "codex"),
+                                                 ("confirms", "no filter", "down", "old port")):
+            label = f"{harness} {answer}"
+            self.confirmed_grant(harness)
+            self.features = {"no filter": [], "down": None}.get(answer, ["harness"])
+            if answer == "old port":
+                self.edit_hub(lambda d: d["gateway"].update(port=PORT + 1))
+            self.waits.clear()
+            # Narrowed: the entry stays as it is, named, at its port.
+            self.sync("--only=api")
+            got = "call_read_tool" in self.granted(harness)
+            if got != (answer == "confirms"):
+                broken.append(f"call_read_tool {'kept' if got else 'gone'}: {label}")
+            if answer == "confirms" and self.waits:
+                broken.append(f"a held grant waited for a reload: {label}")
+        self.assertEqual(broken, [])
+
+    def test_a_rules_file_whose_first_read_failed_gets_no_such_grant(self):
+        from swe.mcp import permissions
+
+        self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+        self.reload_answers = False
+        self.go_single(claude=["api", "docs"])
+        self.assertNotIn(READ_RULE, self.rules())
+        self.reload_answers = True
+        held = permissions.SettingsAllowList.held
+        calls = []
+
+        def flaky(fmt, path, servers):
+            calls.append(path)
+            if len(calls) == 1:
+                raise permissions.Unwritable(f"{path} is busy")
+            return held(fmt, path, servers)
+
+        with patch.object(permissions.SettingsAllowList, "held", flaky):
+            self.cli._sync(["swe", "claude", "--no-interactive", "--no-adopt",
+                            "--gateway-only"], None)
+        self.assertNotIn(READ_RULE, self.rules())
+
+    def test_a_grant_the_new_entry_does_not_justify_keeps_the_old_entry(self):
+        # claude's entry names cursor, whose list has svc off: it reaches
+        # api and docs, and call_read_tool is allowed. A sync that would
+        # name claude (svc reached) must take that grant out first; with
+        # the rules file read-only it cannot, so the entry stays.
+        self.write_hub(mode="single", services={"svc": {"reads": "ask"}},
+                       off={"cursor": ["svc"], "claude": []})
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        self.sync("--only=api")
+        self.assertIn(READ_RULE, self.rules())
+        self.claude_rules.chmod(stat.S_IRUSR)
+        self.addCleanup(self.claude_rules.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        if os.access(self.claude_rules, os.W_OK):
+            self.skipTest("this runner can write a read-only file")
+        before_off = self.off()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli.cmd_sync(["swe", "claude", "--no-interactive", "--no-adopt"])
+        # The rule sync owes cannot come out: the run is not done (G36).
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertEqual(self.servers("claude")["warp-gate"], {"url": f"{PLAIN}?for=cursor"})
+        self.assertIn(READ_RULE, self.rules())
+        self.assertEqual(self.off(), before_off)
+        self.assertIn("warp-gate entry left as it was", out.getvalue())
+
+    def test_going_back_to_per_server_hands_back_only_what_the_entry_reached(self):
+        # claude's entry names cursor, whose list has docs off: it never
+        # reached docs, so the way back gives it none.
+        self.write_hub(mode="single", off={"cursor": ["docs"]})
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        before = self.reach("claude")
+        self.assertEqual(before, {"api", "svc"})
+        self.edit_hub(lambda d: d["gateway"].update(mode="per_server"))
+        self.sync("--gateway-only")
+        self.assertEqual(sorted(self.servers("claude")), ["api", "svc"])
+        self.assertEqual(self.reach("claude"), before)
+
 class MarksStandWithTheirFileTest(AccessCase):
     """Invariant (G39): after a sync, a target holds the marks the run
     made for it exactly when its harness file was written with the entry
@@ -1380,7 +1484,10 @@ class FailedDisableTest(AccessCase):
     ``api`` (its own copy with no warp-gate entry; the named entry alone;
     the named entry and a copy re-added while ``api`` is off) x the mark
     was there already or not x a harness with a rules format or none x
-    what fails (the hub write, the harness file, the rules file)."""
+    what fails (the hub write, the harness file, the rules file, the
+    ledger, keeping a copy of the harness's own entry). And the other side:
+    a harness the command reports in ``disabled_in`` reaches ``api`` by no
+    road (no entry of its own, on its off list)."""
 
     def test_a_failed_disable_leaves_the_harness_as_it_was(self):
         import itertools
@@ -1391,7 +1498,7 @@ class FailedDisableTest(AccessCase):
         broken = []
         rows = itertools.product(("copy only", "entry only", "entry and copy"),
                                  (False, True), (True, False),
-                                 ("hub", "harness file", "rules file"))
+                                 ("hub", "harness file", "rules file", "ledger", "backup"))
         for shape, marked, has_format, fails in rows:
             if shape == "entry only" and marked:
                 continue  # off already: nothing to switch, nothing to fail
@@ -1445,6 +1552,11 @@ class FailedDisableTest(AccessCase):
                 patches.append(patch.object(self.cli, "_save_swe_state", side_effect=no_hub))
             elif fails == "harness file":
                 patches.append(patch.object(self.cli, "get_tool_saver", side_effect=no_save))
+            elif fails == "ledger":
+                patches.append(patch.object(permissions, "save_ledger",
+                                            side_effect=OSError(28, "No space left on device")))
+            elif fails == "backup":
+                patches.append(patch.object(self.cli, "_shielded_copy", return_value=None))
             else:
                 patches.append(patch.object(permissions.SettingsAllowList, "apply",
                                             broken_apply))
@@ -1465,7 +1577,11 @@ class FailedDisableTest(AccessCase):
                      self.paths["claude"].read_bytes(),
                      self.claude_rules.read_bytes() if self.claude_rules.exists() else None)
             if "claude" in (data.get("disabled_in") or []):
-                continue  # nothing it wrote failed (no rule to change, say)
+                # Nothing it wrote failed (no rule to change, say): then the
+                # harness reaches api by no road.
+                if "api" in self.servers("claude") or "api" not in self.off().get("claude", []):
+                    broken.append(f"reported off, still reached: {label}")
+                continue
             if code == 0:
                 broken.append(f"exit 0 without turning it off: {label}")
             for what, b, a in zip(("marks", "kept copies", "harness file", "rules"),
@@ -1474,6 +1590,79 @@ class FailedDisableTest(AccessCase):
                     broken.append(f"{what} changed: {label}")
         self.assertEqual(broken[:8], [])
 
+
+
+class FailedToggleRulesTest(AccessCase):
+    """Invariant (G39): a toggle that fails for a connected harness leaves
+    its allow rules, the ledger, its file and its off list exactly as they
+    were, the rules it took out in its first step included; nothing is
+    worked out again on the way back (that could add a grant the toggle
+    was never confirmed for). Rows: harness (rules apart; in the harness
+    file for Codex) x verb (``disable svc`` adds ``call_read_tool``,
+    ``enable svc`` takes it out first) x what fails (the rules write, the
+    ledger, the hub)."""
+
+    granted = ToggleRulesMatrixTest.granted
+    RULES = ToggleRulesMatrixTest.RULES
+
+    def test_a_failed_toggle_puts_every_file_back(self):
+        import itertools
+        from swe.mcp import permissions
+
+        broken = []
+        rows = itertools.product(("claude", "cursor", "codex"), ("disable", "enable"),
+                                 ("rules write", "ledger", "hub"))
+        for harness, verb, fails in rows:
+            label = f"{harness} {verb} svc, {fails} fails"
+            self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+            for path in [*self.paths.values(), *(self.home / r for r in
+                                                 ToggleRulesMatrixTest.RULES.values())]:
+                path.unlink(missing_ok=True)
+            self.go_single(**{harness: ["api", "docs", "svc"]})
+            if verb == "enable":
+                self.run_cli("disable", "svc", f"--for={harness}")
+            files = [self.paths[harness], self.hub,
+                     *(self.home / r for r in ToggleRulesMatrixTest.RULES.values()),
+                     permissions.ledger_path()]
+
+            def snap():
+                state = self.hub_data().get("swe") or {}
+                return ({f: f.read_bytes() for f in files[2:] if f.exists()},
+                        self.paths[harness].read_bytes(),
+                        sorted((state.get("disabled") or {}).get(harness, [])),
+                        self.granted(harness))
+            before = snap()
+            fmt = type(permissions.format_for(harness))
+            apply = fmt.apply
+
+            def broken_apply(fmt_, path, servers, add, remove, ours, apply=apply):
+                if add or remove:
+                    raise OSError(28, "No space left on device")
+                return apply(fmt_, path, servers, add, remove, ours)
+
+            if fails == "rules write":
+                failing = patch.object(fmt, "apply", broken_apply)
+            elif fails == "ledger":
+                failing = patch.object(permissions, "save_ledger",
+                                       side_effect=OSError(28, "No space left on device"))
+            else:
+                failing = patch.object(self.cli, "_save_swe_state",
+                                       side_effect=OSError(30, "Read-only file system"))
+            try:
+                with failing:
+                    code, out, err = self.run_cli(verb, "svc", f"--for={harness}", "--json")
+            except Exception as exc:  # noqa: BLE001
+                broken.append(f"raised {exc!r}: {label}")
+                continue
+            data = json.loads(out)["data"] if out.strip() else {}
+            if harness not in (data.get("failed_in") or []):
+                continue  # nothing it needed failed
+            after = snap()
+            for what, b, a in zip(("rules and ledger", "harness file", "off list", "grants"),
+                                  before, after):
+                if a != b:
+                    broken.append(f"{what} changed: {label}")
+        self.assertEqual(broken[:8], [])
 
 class HealthProbeTest(unittest.TestCase):
     """``gateway.health_features`` against a real loopback server."""

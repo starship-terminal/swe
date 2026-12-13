@@ -1755,6 +1755,10 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             if row["gateway_services"] != want_services:
                 broken.append(f"gateway_services {row['gateway_services']}, want "
                               f"{want_services}: {label}")
+            # The state this run left: the catch-up check below starts from
+            # it, not from what the later sync of rule 3 leaves.
+            left = {f: (f.read_text() if f.exists() else None)
+                    for f in (self.cursor, self.hub, self.desktop, self.rules, self.ledger)}
             # 3, later: once warp-gate filters, an entry that went in at
             # this run reaches what the harness reached before it.
             if added:
@@ -1786,6 +1790,11 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             # run changes reach by exactly the shared servers its preview's
             # catch_up row names for the harness.
             if self.catch_up is not None and not self.catch_up["error"]:
+                for f, text in left.items():
+                    if text is None:
+                        f.unlink(missing_ok=True)
+                    else:
+                        f.write_text(text)
                 named = {n for row in self.catch_up["targets"] if row["name"] == "cursor"
                          for n in row["added"] if n in self.SHARED}
                 now = {n: handler.parse(e) for n, e in
@@ -1793,7 +1802,19 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                 off_now = set(((json.loads(self.hub.read_text()).get("swe") or {})
                                .get("disabled") or {}).get("cursor", []))
                 reach_now = self.given(now, sorted(off_now))
-                self.sync(dict(case, selection=(), force=True))
+                _, full_rows = self.sync(dict(case, selection=(), force=True))
+                # And entry for entry, servers that are not shared included:
+                # what the preview's catch_up row said the full run changes.
+                said = next((row for row in self.catch_up["targets"]
+                             if row["name"] == "cursor"),
+                            {"added": [], "updated": [], "removed": []})
+                did = full_rows.get("cursor") or {}
+                done = {"added": sorted(did.get("added") or []),
+                        "updated": sorted(did.get("updated") or []),
+                        "removed": sorted({*(did.get("gateway_removed") or []),
+                                           *(did.get("pruned") or [])})}
+                if {k: sorted(said[k]) for k in done} != done:
+                    broken.append(f"catch_up said {said}, the full sync did {done}: {label}")
                 full = {n: handler.parse(e) for n, e in
                         json.loads(self.cursor.read_text())["mcpServers"].items()}
                 off_full = set(((json.loads(self.hub.read_text()).get("swe") or {})
