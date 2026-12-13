@@ -33,12 +33,8 @@ struct TaskSessionSheet: View {
     /// harness last used in the picked folder.
     @State private var rows: [SessionRow] = []
     /// A pull task's PR as the hub reads it (`GET /v1/pulls/<o>/<r>/<n>`),
-    /// fetched when the sheet opens; nil with `pullRead` set is a PR
-    /// the hub couldn't read, which asks too.
-    @State private var pull: PullDetail?
-    @State private var pullRead = false
-    /// Start is waiting on that read.
-    @State private var checking = false
+    /// fetched when the sheet opens and again after a failed launch.
+    @State private var trust = PullTrustRead()
     /// The trust confirm is up.
     @State private var askingTrust = false
 
@@ -138,7 +134,7 @@ struct TaskSessionSheet: View {
             if let machine { refillModel(on: machine) }
         }
         .onDisappear { launch?.cancel() }
-        .task { if pullRoute != nil, !pullRead { await readPull() } }
+        .task { await trust.load(readPull) }
     }
 
     /// The Model menu after a harness change; `ModelSelection.follow`
@@ -147,14 +143,11 @@ struct TaskSessionSheet: View {
         model.follow(harness, on: machine)
     }
 
-    /// Reads the pull task's PR for its `checkout_trusted`. A failed
-    /// read leaves `pull` nil, and Start asks.
-    private func readPull() async {
-        guard let client = app.client, let r = pullRoute else { return }
-        let read = try? await client.pull(repo: r.repo, number: r.number).pr
-        guard !Task.isCancelled else { return }
-        pull = read
-        pullRead = true
+    /// Reads the pull task's PR for its `checkout_trusted`; nil for any
+    /// other task, which `tapStart` never asks about.
+    private func readPull(refresh: Bool) async throws -> PullDetail? {
+        guard let client = app.client, let r = pullRoute else { return nil }
+        return try await client.pull(repo: r.repo, number: r.number, refresh: refresh).pr
     }
 
     /// Start: a pull task waits for the PR read, then asks first when
@@ -162,13 +155,8 @@ struct TaskSessionSheet: View {
     private func tapStart(_ machine: Machine) {
         launch = Task {
             if pullRoute != nil {
-                if !pullRead {
-                    checking = true
-                    await readPull()
-                    checking = false
-                }
-                guard !Task.isCancelled else { return }
-                if PullTrust.asks(pull) {
+                guard let asks = await trust.asks(readPull) else { return }
+                if asks {
                     askingTrust = true
                     return
                 }
@@ -218,7 +206,7 @@ struct TaskSessionSheet: View {
     }
 
     private func startSection(_ machine: Machine) -> some View {
-        let ready = harness != nil && (worktreeLaunch || folder != nil) && !checking
+        let ready = harness != nil && (worktreeLaunch || folder != nil) && !trust.checking
         return VStack(alignment: .leading, spacing: 8) {
             LaunchStartButton(flow: flow, ready: ready, footnote: footnote(machine)) {
                 tapStart(machine)
@@ -227,14 +215,14 @@ struct TaskSessionSheet: View {
         // An alert, not a confirmation dialog: on current iOS that one
         // draws as a popover on the button with no Cancel row, and
         // this choice needs both answers on screen.
-        .alert(PullTrust.title(pull), isPresented: $askingTrust) {
+        .alert(PullTrust.title(trust.pr), isPresented: $askingTrust) {
             Button(PullTrust.confirmButton, role: .destructive) {
                 launch = Task { await start(machine, trustCheckout: true) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             if let r = pullRoute {
-                Text(PullTrust.message(repo: r.repo, number: r.number, pr: pull,
+                Text(PullTrust.message(repo: r.repo, number: r.number, pr: trust.pr,
                                        harness: harness.map { NewSessionOptions.name($0, on: machine, sessions: rows) } ?? "The harness",
                                        machine: machine.displayName))
             }
@@ -268,6 +256,9 @@ struct TaskSessionSheet: View {
             post = { try await client.startSession(machine: machine.id, harness: harness, cwd: folder, prompt: text, model: pick) }
         }
         let key = await flow.run(post: post, fetch: { try await client.launch($0) })
+        // A failed launch may be the hub's own trust check saying no:
+        // the next Start reads the PR again.
+        if case .failed = flow.phase { trust.invalidate() }
         if !worktreeLaunch, let launchId = flow.launchId {
             // A worktree launch's `origin` links on adoption; a plain
             // one links here, and keeps linking after this sheet is

@@ -311,10 +311,12 @@ public struct HubClient: Sendable {
     /// `GET /v1/pulls/<o>/<r>/<n>`, for what the Open-in-session confirm
     /// reads: the author, the head repo's owner, and `checkout_trusted`.
     /// Nil is a PR `gh` couldn't read; `PrTrust.asks` treats it, and a
-    /// thrown error, as untrusted.
+    /// thrown error, as untrusted. Always `refresh=1`: Start decides
+    /// on what GitHub says now, not on the hub's minute-old copy, so a
+    /// retry after a refused launch never repeats a stale answer.
     public func pullTrust(owner: String, repo: String, number: Int) async throws -> PrTrust.Source? {
         let path = "/v1/pulls/\(Self.encodeKey(owner))/\(Self.encodeKey(repo))/\(number)"
-        return try await send(request("GET", path), as: HubPullTrustReply.self).pr
+        return try await send(request("GET", path, query: ["refresh": "1"]), as: HubPullTrustReply.self).pr
     }
 
     /// `GET /v1/folders?path=`: subfolders of `path` (the hub user's home

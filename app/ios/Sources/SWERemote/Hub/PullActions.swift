@@ -140,3 +140,55 @@ enum PullTrust {
         return value
     }
 }
+
+/// What a launch sheet knows about a pull request's checkout trust, and
+/// when it has to read again. Start decides on a read in hand: the
+/// detail page's own, or one the sheet fetched as it opened. A launch
+/// that fails may be the hub's own check saying no (the open route
+/// settles that as a failed launch), so `invalidate` drops the read
+/// and the next Start fetches a new one past the hub's cache.
+@MainActor @Observable
+final class PullTrustRead {
+    /// The PR as last read. Nil with `current` set is a PR the hub
+    /// couldn't read, which asks.
+    private(set) var pr: PullDetail?
+    /// Whether `pr` is a read Start may decide on.
+    private(set) var current: Bool
+    /// Start is waiting on a read.
+    private(set) var checking = false
+    /// The next read goes past the hub's minute cache.
+    private var refresh = false
+
+    init(_ known: PullDetail? = nil) {
+        pr = known
+        current = known != nil
+    }
+
+    /// Reads the PR unless a current read is in hand. `fetch` takes
+    /// whether to refresh; a read that throws lands as nil.
+    func load(_ fetch: (Bool) async throws -> PullDetail?) async {
+        guard !current else { return }
+        let read = try? await fetch(refresh)
+        guard !Task.isCancelled else { return }
+        pr = read
+        current = true
+    }
+
+    /// A launch failed: nothing read so far decides the next Start.
+    func invalidate() {
+        current = false
+        refresh = true
+    }
+
+    /// Whether Start must ask first, reading the PR when nothing
+    /// current is in hand. Nil when the wait was cancelled.
+    func asks(_ fetch: (Bool) async throws -> PullDetail?) async -> Bool? {
+        if !current {
+            checking = true
+            await load(fetch)
+            checking = false
+            guard current else { return nil }
+        }
+        return PullTrust.asks(pr)
+    }
+}

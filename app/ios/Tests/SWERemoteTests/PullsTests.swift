@@ -356,3 +356,65 @@ final class PullActionsTests: XCTestCase {
         XCTAssertEqual(rerunBody["failed"] as? Bool, true)
     }
 }
+
+/// The launch sheets' trust read: what Start decides on, and when it
+/// reads the PR again.
+@MainActor
+final class PullTrustReadTests: XCTestCase {
+    private func pr(_ fields: String) throws -> PullDetail {
+        try Hub.decoder.decode(PullDetail.self, from: Data("""
+        {"number": 5, "title": "Fix the thing", "base": "main", "state": "open", \(fields)}
+        """.utf8))
+    }
+
+    func testAReadInHandDecidesWithoutFetching() async throws {
+        var fetches = 0
+        let trusted = PullTrustRead(try pr(#""checkout_trusted": true"#))
+        let asks = await trusted.asks { _ in fetches += 1; return nil }
+        XCTAssertEqual(asks, false)
+        let fork = PullTrustRead(try pr(#""checkout_trusted": false"#))
+        let forkAsks = await fork.asks { _ in fetches += 1; return nil }
+        XCTAssertEqual(forkAsks, true)
+        XCTAssertEqual(fetches, 0)
+    }
+
+    func testWithNothingInHandStartReadsFirst() async throws {
+        // The task sheet: no detail until it fetches one, from the cache.
+        var refreshes: [Bool] = []
+        let trusted = try pr(#""checkout_trusted": true"#)
+        let read = PullTrustRead()
+        XCTAssertFalse(read.current)
+        let asks = await read.asks { refreshes.append($0); return trusted }
+        XCTAssertEqual(asks, false)
+        XCTAssertEqual(refreshes, [false])
+        XCTAssertFalse(read.checking)
+        // That read stands for the next Start.
+        _ = await read.asks { refreshes.append($0); return trusted }
+        XCTAssertEqual(refreshes, [false])
+    }
+
+    func testAReadThatFailsOrFindsNothingAsks() async throws {
+        let thrown = PullTrustRead()
+        let afterThrow = await thrown.asks { _ in throw HubError(status: 502, code: "upstream", message: "down") }
+        XCTAssertEqual(afterThrow, true)
+        XCTAssertNil(thrown.pr)
+        let missing = PullTrustRead()
+        let afterNil = await missing.asks { _ in nil }
+        XCTAssertEqual(afterNil, true)
+    }
+
+    func testAFailedLaunchMakesTheNextStartReadAgainPastTheCache() async throws {
+        // Read as trusted, the launch fails (the hub's own check may
+        // have said no), and by the next Start it is a fork's.
+        var refreshes: [Bool] = []
+        let read = PullTrustRead(try pr(#""checkout_trusted": true"#))
+        let fork = try pr(#""checkout_trusted": false, "author": "octocat", "head_owner": "mallory", "cross_repository": true"#)
+        read.invalidate()
+        XCTAssertFalse(read.current)
+        let asks = await read.asks { refreshes.append($0); return fork }
+        XCTAssertEqual(asks, true)
+        XCTAssertEqual(refreshes, [true])
+        // The confirm names what the fresh read found.
+        XCTAssertEqual(read.pr?.headOwner, "mallory")
+    }
+}

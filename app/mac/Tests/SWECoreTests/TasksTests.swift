@@ -981,6 +981,8 @@ extension HubStubbed {
         #expect(fork == PrTrust.Source(author: "octocat", headOwner: "octocat", crossRepository: true, checkoutTrusted: false))
         #expect(PrTrust.asks(fork))
         #expect(HubStub.requests.last?.httpMethod == "GET")
+        // Past the hub's cache: a retry never repeats a stale answer.
+        #expect(HubStub.query(try #require(HubStub.requests.last)) == ["refresh": "1"])
         #expect(!PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 10)))
         #expect(PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 11)))
         #expect(PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 12)))
