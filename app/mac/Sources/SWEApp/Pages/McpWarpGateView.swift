@@ -44,9 +44,6 @@ struct McpWarpGateView: View {
     @State private var connecting = false
     @State private var change: WarpGateChange?
     @State private var selected: WarpGateService?
-    /// The service whose sheet opens straight into its sign-in: a
-    /// catalogue card's or an on card's "Sign in".
-    @State private var signingIn: String?
     @State private var addingCustom = false
     /// Why a catalogue entry could not be added, by id: warp-gate's words,
     /// which name the step that failed and the log file.
@@ -75,9 +72,21 @@ struct McpWarpGateView: View {
         }
     }
 
+    /// Opens a service's sheet; with `signingIn`, also runs its sign-in,
+    /// which the sheet follows. The run is the model's, so it goes on if
+    /// the sheet closes. A service just added owes the sync that hands it
+    /// out: its preview opens once it is signed in.
     private func open(_ service: WarpGateService, signingIn start: Bool = false) {
-        signingIn = start ? service.id : nil
         selected = service
+        guard start else { return }
+        let id = service.id
+        Task {
+            await model.signIn(id, swe: app.swe)
+            if model.signIns[id]?.outcome == .signedIn, let owed = model.owed, owed.service == id {
+                change = owed
+            }
+        }
+        WarpGateDebug.signInStarted(id, model: model)
     }
 
     /// The hub's servers reached at a URL, from the grid's own read: swe
@@ -109,7 +118,7 @@ struct McpWarpGateView: View {
             WarpGateConnectSheet(model: model) { change = $0 }
         }
         .cardSheet(item: $selected) { service in
-            WarpGateServiceSheet(initial: service, model: model, startSignIn: signingIn == service.id) { change = $0 }
+            WarpGateServiceSheet(initial: service, model: model) { change = $0 }
         }
         .cardSheet(isPresented: $addingCustom) {
             WarpGateAddCustomSheet(model: model) { name in

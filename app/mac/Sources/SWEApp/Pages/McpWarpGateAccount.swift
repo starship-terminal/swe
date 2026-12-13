@@ -165,7 +165,7 @@ enum WarpGateDebug {
     static var scrollsToBottom: Bool { parts["bottom"] != nil }
 
     /// With `cancel`, presses Cancel once the browser step waits.
-    @MainActor static func sheetOpened(_ id: String, model: WarpGateModel) {
+    @MainActor static func signInStarted(_ id: String, model: WarpGateModel) {
         guard parts["cancel"] != nil, sheet?.id == id else { return }
         Task { @MainActor in
             for _ in 0..<600 {

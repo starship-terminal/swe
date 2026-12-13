@@ -59,6 +59,40 @@ import Testing
         }
     }
 
+    @Test func aFieldOfAnUnexpectedShapeCostsOnlyThatField() {
+        #expect(WarpGateSignInEvent.parse(#"{"event": "url", "url": "https://a.example.test/x", "timeout_s": 299.5}"#)
+                == .url(URL(string: "https://a.example.test/x")!, timeoutSeconds: 299))
+        #expect(WarpGateSignInEvent.parse(#"{"event": "url", "url": "https://a.example.test/x", "timeout_s": "soon"}"#)
+                == .url(URL(string: "https://a.example.test/x")!, timeoutSeconds: nil))
+        // A step row with no id is dropped, the rest stay; a string n reads as its place.
+        #expect(WarpGateSignInEvent.parse(
+            #"{"event": "start", "action": "login", "service": "s", "steps": [{"n": 1}, {"id": "b", "n": "2", "title": "B"}]}"#)
+                == .start(action: "login", service: "s", steps: [.init(id: "b", n: 1, title: "B")]))
+        // A later warp-gate's field of another type on a state line keeps the state.
+        guard case .state(let result)? = WarpGateSignInEvent.parse(
+            #"{"event": "state", "id": 7, "status": {"x": 1}, "url": 3, "data": {"state": "signed in", "service": "s"}}"#)
+        else {
+            Issue.record("the state line was dropped")
+            return
+        }
+        #expect(result.state == WarpGateSignInResult.signedIn)
+    }
+
+    @Test func aRunStoppedBeforeWarpGateSaidSoReadsStopped() {
+        var early = WarpGateSignInRun(action: .login, service: "s")
+        early.end(status: 130, stderr: "")
+        #expect(early.outcome == .stopped)
+        var cancelled = WarpGateSignInRun(action: .login, service: "s")
+        cancelled.cancelling = true
+        cancelled.end(status: 2, stderr: "Traceback (most recent call last): KeyboardInterrupt")
+        #expect(cancelled.outcome == .stopped)
+        #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: cancelled)?.headline == "Stopped")
+        // Without Cancel, the same exit is a failure with what swe said.
+        var failed = WarpGateSignInRun(action: .login, service: "s")
+        failed.end(status: 2, stderr: "boom")
+        #expect(failed.outcome == .failed("boom"))
+    }
+
     @Test func aStepLinesEmptyDetailIsNoDetailAndStoppedIsAStatus() {
         #expect(WarpGateSignInEvent.parse(#"{"event": "step", "id": "save", "n": 4, "status": "done", "detail": ""}"#)
                 == .step(id: "save", n: 4, status: .done, detail: nil))
@@ -624,6 +658,24 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         #expect(WarpGateSignInEvent.parse(lines[1]) == .url(URL(string: "https://auth.example.test/a")!, timeoutSeconds: 300))
         #expect(lines.last.flatMap(WarpGateSignInEvent.parse).map { if case .state(let r) = $0 { r.state } else { "" } } == "stopped")
         #expect(result?.status == 130)
+    }
+}
+
+extension WarpGateSignInProcessTests {
+    /// Cancel pressed before swe starts: it never starts, and the run
+    /// reads as stopped.
+    @Test func cancelBeforeTheStartLaunchesNothing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "warp-gate-early-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let marker = folder.appending(path: "ran")
+        let script = folder.appending(path: "swe")
+        try "#!/bin/sh\ntouch '\(marker.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let runner = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])
+        let result = try await runner.stream(["mcp"], started: { $0.interrupt() }, line: { _ in })
+        #expect(result.status == WarpGateSignInRun.stoppedStatus)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 }
 

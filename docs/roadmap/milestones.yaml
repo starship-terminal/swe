@@ -580,7 +580,7 @@
 
 - id: G37
   title: "Warp-Gate sign-in: swe mcp gateway login and logout, and the Mac app's Account, Tools and Information sections"
-  status: doing
+  status: done
   depends_on: [G26, G28, G36]
   owns:
     - "src/swe/mcp/gateway_commands.py"

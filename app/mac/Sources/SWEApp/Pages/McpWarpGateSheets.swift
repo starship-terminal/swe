@@ -16,8 +16,6 @@ struct WarpGateServiceSheet: View {
     @Environment(\.dismissSheet) private var dismiss
     var initial: WarpGateService
     var model: WarpGateModel
-    /// Runs the sign-in as the sheet opens: a card's "Sign in".
-    var startSignIn = false
     /// Opens the sync preview for a switch that changes harness files.
     var preview: (WarpGateChange) -> Void
 
@@ -79,11 +77,10 @@ struct WarpGateServiceSheet: View {
                 update: { Task { await update() } },
                 remove: { confirmingRemove = true }))
             .task { await loadTools(refresh: false) }
-            .task {
-                if startSignIn { run(.login) }
-                WarpGateDebug.sheetOpened(service.id, model: model)
-            }
             .background { if WarpGateDebug.scrollsToBottom { WarpGateDebugScroll() } }
+            // A run that ended while no sheet showed it gives way to the
+            // service list's word.
+            .onAppear { model.clearSignIn(service.id) }
             // A run that is over is forgotten with the sheet; one still
             // running goes on, and the sheet shows it when opened again.
             .onDisappear { model.clearSignIn(service.id) }

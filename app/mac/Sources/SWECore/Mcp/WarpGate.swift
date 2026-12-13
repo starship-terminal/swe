@@ -1704,10 +1704,12 @@ public final class WarpGateModel {
     public private(set) var signIns: [String: WarpGateSignInRun] = [:]
     private var interrupters: [String: SignInInterrupter] = [:]
 
-    /// A sign-in or sign-out is running for some service. One at a time:
-    /// each may open the browser, and each reloads warp-gate's service.
+    /// A sign-in or sign-out is running for some service, until its swe
+    /// process is over (a run reads as ended at its state line, a moment
+    /// before). One at a time: each may open the browser, and each reloads
+    /// warp-gate's service.
     public var signingIn: String? {
-        signIns.first { !$0.value.ended }?.key
+        interrupters.keys.first
     }
 
     /// Runs `swe mcp gateway login|logout ID --events`, following its
@@ -1743,13 +1745,19 @@ public final class WarpGateModel {
             run.cancelling = signIns[service]?.cancelling ?? false
             signIns[service] = run
         }
-        switch await process.value {
+        let outcome = await process.value
+        run.cancelling = signIns[service]?.cancelling ?? false
+        switch outcome {
         case .success(let result): run.end(status: result.status, stderr: result.stderr)
         case .failure(let error): run.fail(error.localizedDescription)
         }
         run.cancelling = false
-        signIns[service] = run
-        interrupters[service] = nil
+        // Only this run's own entries: nothing else can have replaced them
+        // while its process ran, but a later change must not be undone.
+        if interrupters[service] === interrupter {
+            signIns[service] = run
+            interrupters[service] = nil
+        }
         await load(swe: swe)
     }
 

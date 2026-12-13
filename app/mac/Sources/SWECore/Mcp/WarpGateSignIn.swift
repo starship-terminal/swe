@@ -225,11 +225,22 @@ public enum WarpGateSignInEvent: Equatable, Sendable {
     case url(URL, timeoutSeconds: Int?)
     case state(WarpGateSignInResult)
 
+    /// Each field read on its own: one in a shape this app does not
+    /// expect (a later warp-gate's) costs that field, not the event.
     private struct Raw: Decodable {
         struct StepRow: Decodable {
             let id: String
             let n: Int?
             let title: String?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id)
+                n = (try? c.decodeIfPresent(Int.self, forKey: .n)) ?? nil
+                title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil
+            }
+
+            private enum CodingKeys: String, CodingKey { case id, n, title }
         }
 
         let event: String
@@ -243,6 +254,26 @@ public enum WarpGateSignInEvent: Equatable, Sendable {
         let url: String?
         let timeoutS: Int?
         let data: WarpGateSignInResult?
+
+        private enum CodingKeys: String, CodingKey {
+            case event, action, service, steps, id, n, status, detail, url, timeoutS, data
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            func field<T: Decodable>(_ key: CodingKeys) -> T? { (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil }
+            event = try c.decode(String.self, forKey: .event)
+            action = field(.action)
+            service = field(.service)
+            steps = (field(.steps) as [LossyRow<StepRow>]?)?.compactMap(\.value)
+            id = field(.id)
+            n = field(.n)
+            status = field(.status)
+            detail = field(.detail)
+            url = field(.url)
+            timeoutS = field(.timeoutS) ?? (field(.timeoutS) as Double?).map { Int($0) }
+            data = field(.data)
+        }
     }
 
     /// The event a line holds, or nil for a line that is not one this app
@@ -318,6 +349,9 @@ public struct WarpGateSignInRun: Equatable, Sendable {
         self.action = action
         self.service = service
     }
+
+    /// warp-gate's (and swe's) exit status for a stopped run.
+    public static let stoppedStatus: Int32 = 130
 
     public var ended: Bool { result != nil || failure != nil }
 
@@ -397,6 +431,12 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// what swe said, or a plain sentence when it said nothing.
     public mutating func end(status: Int32, stderr: String) {
         guard result == nil, failure == nil else { return }
+        // Stopped before warp-gate could say so (Cancel before it started,
+        // or as it started): exit 130, or any end after Cancel.
+        if status == Self.stoppedStatus || (cancelling && status != 0) {
+            result = WarpGateSignInResult(state: WarpGateSignInResult.stopped, service: service)
+            return
+        }
         let said = SweClient.plain(stderr)
         if status == 127, let missing = SweClient.envNotFoundName(stderr) {
             failure = SweError.notInstalled(missing).localizedDescription
@@ -631,6 +671,9 @@ final class ProcessInterrupter: WarpGateInterruptible, @unchecked Sendable {
         if now { interrupt() }
     }
 
+    /// Cancel came before the process started.
+    var wasAsked: Bool { lock.withLock { asked } }
+
     func interrupt() {
         let target = lock.withLock { () -> Process? in
             asked = true
@@ -694,6 +737,16 @@ extension ProcessRunner: StreamingCommandRunning {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CommandResult, Error>) in
                 let group = DispatchGroup()
                 let stderr = StderrBox()
+                // Handed over first, so a Cancel already pressed reaches
+                // it: then nothing starts and the run ends stopped.
+                started(interrupter)
+                if interrupter.wasAsked {
+                    try? out.fileHandleForWriting.close()
+                    try? err.fileHandleForWriting.close()
+                    continuation.resume(returning: CommandResult(
+                        status: WarpGateSignInRun.stoppedStatus, stdout: Data(), stderr: ""))
+                    return
+                }
                 group.enter()
                 process.terminationHandler = { _ in group.leave() }
                 do {
@@ -711,7 +764,6 @@ extension ProcessRunner: StreamingCommandRunning {
                     return
                 }
                 interrupter.attach(process)
-                started(interrupter)
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     let splitter = LineSplitter()
