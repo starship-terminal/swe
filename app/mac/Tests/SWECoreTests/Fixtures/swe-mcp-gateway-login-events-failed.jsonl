@@ -1,0 +1,11 @@
+{"event": "start", "action": "login", "service": "pd__wispr", "title": "Sign in to pd__wispr", "steps": [{"id": "discover", "n": 1, "title": "Find the sign-in server"}, {"id": "register", "n": 2, "title": "Register warp-gate"}, {"id": "browser", "n": 3, "title": "Sign in in your browser"}, {"id": "save", "n": 4, "title": "Save the sign-in"}, {"id": "revoke_previous", "n": 5, "title": "Revoke the previous sign-in"}, {"id": "reload", "n": 6, "title": "Reload it in the gateway"}, {"id": "check", "n": 7, "title": "Check the connection"}]}
+{"event": "step", "id": "discover", "n": 1, "status": "done", "detail": "auth.example.test"}
+{"event": "step", "id": "register", "n": 2, "status": "done", "detail": "new client for this sign-in"}
+{"event": "step", "id": "browser", "n": 3, "status": "waiting", "detail": "opening your browser"}
+{"event": "url", "url": "https://auth.example.test/authorize?response_type=code&client_id=fake-client", "timeout_s": 300}
+{"event": "step", "id": "browser", "n": 3, "status": "failed", "detail": "the sign-in server answered 400: invalid_client"}
+{"event": "step", "id": "save", "n": 4, "status": "skipped", "detail": null}
+{"event": "step", "id": "revoke_previous", "n": 5, "status": "skipped", "detail": null}
+{"event": "step", "id": "reload", "n": 6, "status": "skipped", "detail": null}
+{"event": "step", "id": "check", "n": 7, "status": "skipped", "detail": null}
+{"event": "state", "data": {"state": "not signed in", "service": "pd__wispr", "steps": [{"id": "discover", "title": "Find the sign-in server", "status": "done", "detail": "auth.example.test"}, {"id": "register", "title": "Register warp-gate", "status": "done", "detail": "new client for this sign-in"}, {"id": "browser", "title": "Sign in in your browser", "status": "failed", "detail": "the sign-in server answered 400: invalid_client"}, {"id": "save", "title": "Save the sign-in", "status": "skipped", "detail": null}, {"id": "revoke_previous", "title": "Revoke the previous sign-in", "status": "skipped", "detail": null}, {"id": "reload", "title": "Reload it in the gateway", "status": "skipped", "detail": null}, {"id": "check", "title": "Check the connection", "status": "skipped", "detail": null}], "refused": null, "lines": ["No sign-in was saved."], "title": "pd__wispr", "host": "api.example.test", "retry": "warp-gate login pd__wispr", "signed_in_at": null}}

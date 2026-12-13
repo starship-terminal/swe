@@ -18,16 +18,29 @@ for this file on a throwaway PATH. It never touches launchd or a port.
   ``reads`` and ``writes`` with warp-gate's defaults filled in;
 - ``add <id>`` writes the hub entry a pulled built-in service gets
   (its progress on stderr, the result alone on stdout), and ``update
-  <id>`` answers as a checkout that moved to a new commit.
+  <id>`` answers as a checkout that moved to a new commit;
+- ``login <id>`` and ``logout <id>`` answer as warp-gate's sign-in does
+  (its G15 "Explicit sign-in state" and the ``--events`` contract): the
+  steps, then one declared state and its exit status, as text, as one
+  ``--json`` document (the steps on stderr) or as ``--events`` JSON
+  Lines. ``sign-in.json`` in the work folder steers it:
+  ``{"fail": "<step id>"}`` fails that step, ``{"wait": true}`` holds
+  the browser step (after writing ``waiting`` in the work folder) until
+  a ``proceed`` file appears or SIGINT/SIGTERM stops the run, which then
+  ends ``stopped`` with exit 130. An id that is not in the manifest ends
+  ``not signed in`` before step 1.
 """
 
 import json
 import os
 import pathlib
+import signal
 import sys
+import time
 
 CAPTURED = pathlib.Path(__file__).resolve().parent / "warp_gate"
-KNOWN = ("services", "tools", "set", "mode", "install", "uninstall", "add", "update")
+KNOWN = ("services", "tools", "set", "mode", "install", "uninstall", "add", "update",
+         "login", "logout")
 CHECKOUTS = "/srv/checkouts"
 # What ``set`` reports for a setting the service has none stored for.
 SET_DEFAULTS = {"expose": "on_demand", "reads": "allow", "writes": "ask"}
@@ -54,6 +67,8 @@ def main(argv: list[str]) -> int:
     if sub not in KNOWN:
         sys.stderr.write(f"warp-gate: error: argument command: invalid choice: {sub!r}\n")
         return 2
+    if sub in ("login", "logout"):
+        return sign_in(sub, plain[0], argv, manifest, work)
 
     def edit_gateway(change) -> dict:
         data = json.loads(manifest.read_text())
@@ -134,6 +149,117 @@ def main(argv: list[str]) -> int:
     edit_gateway(lambda g: g.update(enabled=False))
     print("stopped the gateway and removed /tmp/fake/com.starship-terminal.warp-gate.plist")
     return 0
+
+
+SIGN_IN_STEPS = [("discover", "Find the sign-in server"), ("register", "Register warp-gate"),
+                 ("browser", "Sign in in your browser"), ("save", "Save the sign-in"),
+                 ("revoke_previous", "Revoke the previous sign-in"),
+                 ("reload", "Reload it in the gateway"), ("check", "Check the connection")]
+SIGN_OUT_STEPS = [("revoke", "Revoke the sign-in"), ("delete", "Delete the sign-in file"),
+                  ("reload", "Reload it in the gateway")]
+SIGN_IN_DETAILS = {"discover": "auth.example.test", "register": "new client for this sign-in",
+                   "browser": "browser opened, answered after 4 s",
+                   "save": "~/.warp-gate/oauth/{id}.json, mode 600",
+                   "revoke_previous": "there was no earlier sign-in",
+                   "reload": "restarted {id} on port 8478", "check": "12 tools: 9 read, 3 write",
+                   "revoke": "auth.example.test", "delete": "~/.warp-gate/oauth/{id}.json"}
+# The address the browser step opens: the authorization server's, with
+# low-entropy stand-ins for what the real one carries.
+SIGN_IN_URL = "https://auth.example.test/authorize?response_type=code&client_id=fake-client"
+SIGNED_IN_AT = 1765584000
+
+
+class Stopped(Exception):
+    """SIGINT or SIGTERM: warp-gate ends the run as ``stopped``."""
+
+
+def sign_in(sub: str, sid: str, argv: list[str], manifest, work: pathlib.Path) -> int:
+    """warp-gate's ``login`` or ``logout`` as its contract prints them."""
+    events = "--events" in argv
+    as_json = "--json" in argv
+    steer = json.loads((work / "sign-in.json").read_text()) if (work / "sign-in.json").exists() else {}
+    known = sid in (json.loads(manifest.read_text()).get("mcpServers") or {})
+    plan = SIGN_IN_STEPS if sub == "login" else SIGN_OUT_STEPS
+    title = "Sign in to" if sub == "login" else "Sign out of"
+
+    def emit(event: dict) -> None:
+        if events:
+            print(json.dumps(event), flush=True)
+
+    def say(text: str) -> None:
+        # The text lines: stdout alone, stderr beside a document, none
+        # beside events.
+        if not events:
+            print(text, file=sys.stderr if as_json else sys.stdout, flush=True)
+
+    def raise_stopped(signum, _frame):
+        raise Stopped()
+
+    signal.signal(signal.SIGINT, raise_stopped)
+    signal.signal(signal.SIGTERM, raise_stopped)
+    emit({"event": "start", "action": sub, "service": sid, "title": f"{title} {sid}",
+          "steps": [{"id": i, "n": n, "title": t} for n, (i, t) in enumerate(plan, 1)]})
+    say(f"{title} {sid} at api.example.test")
+    steps = []
+    state = None
+
+    def step(n: int, sid_: str, name: str, status: str, detail) -> None:
+        steps.append({"id": sid_, "title": name, "status": status, "detail": detail})
+        emit({"event": "step", "id": sid_, "n": n, "status": status, "detail": detail})
+        say(f"  {n}. {name:<30}{status:<9}{detail or ''}")
+
+    if not known:
+        state = "not signed in"
+        for n, (i, t) in enumerate(plan, 1):
+            step(n, i, t, "skipped", None)
+        refusal = f"not in the manifest: {sid}"
+    else:
+        refusal = None
+        failed = False
+        try:
+            for n, (i, t) in enumerate(plan, 1):
+                if failed:
+                    step(n, i, t, "skipped", None)
+                    continue
+                if i == "browser":
+                    emit({"event": "step", "id": i, "n": n, "status": "waiting",
+                          "detail": "opening your browser"})
+                    emit({"event": "url", "url": SIGN_IN_URL, "timeout_s": 300})
+                    say(f"  {n}. {t:<30}waiting  opening your browser; if it does not open, visit:")
+                    say(f"     {SIGN_IN_URL}")
+                    if steer.get("wait"):
+                        (work / "waiting").write_text("1")
+                        deadline = time.monotonic() + 30
+                        while not (work / "proceed").exists() and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                if steer.get("fail") == i:
+                    step(n, i, t, "failed", "the sign-in server answered 400: invalid_client")
+                    failed = True
+                    continue
+                step(n, i, t, "done", SIGN_IN_DETAILS[i].format(id=sid))
+            if sub == "login":
+                state = "not signed in" if failed else "signed in"
+            else:
+                state = "sign-out incomplete" if failed else "signed out"
+        except Stopped:
+            state = "stopped"
+            done = {s["id"] for s in steps}
+            for n, (i, t) in enumerate(plan, 1):
+                if i not in done:
+                    step(n, i, t, "stopped" if not any(s["status"] == "stopped" for s in steps)
+                         else "skipped", None)
+    data = {"state": state, "service": sid, "steps": steps, "refused": None,
+            "lines": [refusal] if refusal else (["No sign-in was saved."] if state != "signed in" else
+                                                ["The access token lasts 1 h and refreshes on its own."]),
+            "title": sid, "host": "api.example.test",
+            "retry": None if state in ("signed in", "signed out") else f"warp-gate {sub} {sid}"}
+    if sub == "login":
+        data["signed_in_at"] = SIGNED_IN_AT if state == "signed in" else None
+    emit({"event": "state", "data": data})
+    say(f"State: {state}")
+    if as_json:
+        print(json.dumps({"schema": 1, "data": data}, indent=2), flush=True)
+    return {"signed in": 0, "signed out": 0, "no sign-in needed": 0, "stopped": 130}.get(state, 1)
 
 
 if __name__ == "__main__":

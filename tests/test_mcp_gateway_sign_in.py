@@ -1,0 +1,305 @@
+"""``swe mcp gateway login`` and ``logout``: thin wrappers over warp-gate's
+sign-in that pass its output through unchanged and keep its exit status.
+
+The fake warp-gate (``tests/fixtures/fake_warp_gate.py``) answers as
+warp-gate's G15 "Explicit sign-in state" and its ``--events`` contract
+do. The in-process tests check what swe passes on and prints; the
+subprocess tests check that a signal sent to swe stops warp-gate, which
+still prints how the run ended, and write the Mac app's fixtures.
+"""
+
+import io
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+
+from tests.test_mcp_gateway import MAC_FIXTURES, _env, fake_gate, gate_calls
+
+HUB = {"mcpServers": {
+    "pd__wispr": {"url": "https://api.example.test/mcp", "shared": True},
+    "so__hn": {"command": "node", "args": ["/srv/hn.js"], "shared": True},
+}, "gateway": {"enabled": True, "services": {"pd__wispr": {"auth": "oauth"}}}}
+
+SIGN_IN_IDS = ["discover", "register", "browser", "save", "revoke_previous", "reload", "check"]
+
+
+class SignInInProcessTest(unittest.TestCase):
+    def setUp(self):
+        from swe.mcp import cli as mcp_cli
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.hub.write_text(json.dumps(HUB) + "\n")
+        self.gate_path, self.work = fake_gate(self.home)
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": self.gate_path,
+                                          "FAKE_WARP_GATE_DIR": str(self.work)}),
+                  patch.object(mcp_cli, "MCP_SOURCE_FILE", self.hub)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_cmd(self, *args):
+        from swe.mcp.gateway_commands import cmd_gateway
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cmd_gateway(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def steer(self, **how):
+        (self.work / "sign-in.json").write_text(json.dumps(how))
+
+    def reply(self, sub, **reply):
+        (self.work / "reply.json").write_text(json.dumps({sub: reply}))
+
+    # -- the three forms --------------------------------------------------
+
+    def test_json_is_the_document_unchanged_with_the_steps_on_stderr(self):
+        code, out, err = self.run_cmd("login", "pd__wispr", "--json")
+        self.assertEqual(code, 0)
+        document = json.loads(out)
+        self.assertEqual(document["schema"], 1)
+        data = document["data"]
+        self.assertEqual(data["state"], "signed in")
+        self.assertEqual([s["id"] for s in data["steps"]], SIGN_IN_IDS)
+        self.assertEqual(data["signed_in_at"], 1765584000)
+        self.assertIn("1. Find the sign-in server", err)
+        self.assertIn("State: signed in", err)
+        # Byte for byte what warp-gate printed.
+        self.assertTrue(out.startswith('{\n  "schema": 1,'))
+
+    def test_events_are_passed_on_line_by_line_unchanged(self):
+        code, out, err = self.run_cmd("login", "pd__wispr", "--events", "--no-browser")
+        self.assertEqual((code, err), (0, ""))
+        events = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual(events[0]["event"], "start")
+        self.assertEqual([s["id"] for s in events[0]["steps"]], SIGN_IN_IDS)
+        self.assertEqual([e["event"] for e in events].count("url"), 1)
+        self.assertEqual(events[-1]["event"], "state")
+        self.assertEqual(events[-1]["data"]["state"], "signed in")
+        self.assertEqual(gate_calls(self.work),
+                         [["login", "pd__wispr", "--no-browser", "--events",
+                           f"--manifest={self.hub}"]])
+
+    def test_a_failed_step_ends_not_signed_in_with_exit_1(self):
+        self.steer(fail="browser")
+        code, out, _ = self.run_cmd("login", "pd__wispr", "--events")
+        self.assertEqual(code, 1)
+        events = [json.loads(line) for line in out.splitlines()]
+        steps = {e["id"]: e["status"] for e in events if e["event"] == "step"}
+        self.assertEqual(steps["browser"], "failed")
+        self.assertEqual(steps["check"], "skipped")
+        self.assertEqual(events[-1]["data"]["state"], "not signed in")
+
+    def test_an_id_not_in_the_manifest_ends_not_signed_in(self):
+        code, out, _ = self.run_cmd("login", "ghost", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["data"]["state"], "not signed in")
+
+    def test_logout(self):
+        code, out, _ = self.run_cmd("logout", "pd__wispr", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)["data"]
+        self.assertEqual(data["state"], "signed out")
+        self.assertEqual([s["id"] for s in data["steps"]], ["revoke", "delete", "reload"])
+        self.steer(fail="revoke")
+        code, out, _ = self.run_cmd("logout", "pd__wispr", "--events")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.splitlines()[-1])["data"]["state"],
+                         "sign-out incomplete")
+
+    # -- refusals ---------------------------------------------------------
+
+    def test_usage_refusals_run_no_warp_gate(self):
+        for args in (["login"], ["login", "a", "b"], ["login", "a", "--json", "--events"],
+                     ["login", "a", "--bogus"], ["logout", "a", "--no-browser"],
+                     ["login", "a", "--no-browser", "--no-browser"],
+                     ["login", "a", "--events", "--events"]):
+            code, out, err = self.run_cmd(*args)
+            self.assertEqual(code, 1, args)
+            machine = "--json" in args or "--events" in args
+            self.assertIn("Usage:", err if machine else out, args)
+            if machine:
+                self.assertEqual(out, "", args)
+        self.assertEqual(gate_calls(self.work), [])
+
+    def test_no_warp_gate_on_path(self):
+        with patch.dict(os.environ, {"PATH": str(self.home / "nothing-here")}):
+            for args in (["login", "pd__wispr"], ["login", "pd__wispr", "--events"],
+                         ["logout", "pd__wispr", "--json"]):
+                code, out, err = self.run_cmd(*args)
+                self.assertEqual(code, 1, args)
+                said = out if len(args) == 2 else err
+                self.assertIn("warp-gate is not on PATH", said, args)
+                if len(args) > 2:
+                    self.assertEqual(out, "", args)
+
+    def test_a_warp_gate_without_login_is_named_with_the_update_it_needs(self):
+        self.reply("login", code=2, stderr=(
+            "usage: warp-gate [-h] {serve,status,services} ...\n"
+            "warp-gate: error: argument command: invalid choice: 'login'\n"))
+        code, out, err = self.run_cmd("login", "pd__wispr", "--events")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the warp-gate on PATH has no `login` command: update warp-gate", err)
+        self.assertNotIn("usage:", err)
+
+    def test_a_warp_gate_without_events_is_named_with_the_update_it_needs(self):
+        self.reply("logout", code=2, stderr=(
+            "usage: warp-gate logout [-h] [--json] id\n"
+            "warp-gate logout: error: unrecognized arguments: --events\n"))
+        code, out, err = self.run_cmd("logout", "pd__wispr", "--events")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the warp-gate on PATH does not take --events for `logout`: update "
+                      "warp-gate", err)
+        self.assertNotIn("usage:", err)
+
+    def test_a_usage_line_with_another_status_is_passed_on(self):
+        self.reply("login", code=1, stderr="usage: not argparse after all\n", stdout="")
+        code, _, err = self.run_cmd("login", "pd__wispr", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "usage: not argparse after all\n")
+
+    def test_add_passes_on_no_sign_in_and_no_browser(self):
+        code, out, _ = self.run_cmd("add", "so__new", "--no-sign-in", "--no-browser", "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(gate_calls(self.work)[-1],
+                         ["add", "so__new", "--no-sign-in", "--no-browser", "--json",
+                          f"--manifest={self.hub}"])
+        code, out, _ = self.run_cmd("add", "so__new", "--sign-in", "--json")
+        self.assertEqual(code, 1)
+
+    def test_the_relay_restores_the_signal_handlers(self):
+        before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+        self.run_cmd("login", "pd__wispr", "--json")
+        self.assertEqual((signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)),
+                         before)
+
+
+class SignInSubprocessTest(unittest.TestCase):
+    """``python -m swe.mcp gateway login|logout`` as the Mac app runs it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.path, self.work = fake_gate(self.home)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.hub.write_text(json.dumps(HUB) + "\n")
+
+    def env(self) -> dict:
+        env = _env(self.home, self.path)
+        env["FAKE_WARP_GATE_DIR"] = str(self.work)
+        return env
+
+    def start(self, *args) -> subprocess.Popen:
+        proc = subprocess.Popen([sys.executable, "-m", "swe.mcp", "gateway", *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=self.env())
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        return proc
+
+    def wait_for(self, path: pathlib.Path, timeout: float = 30) -> None:
+        deadline = time.monotonic() + timeout
+        while not path.exists():
+            if time.monotonic() > deadline:
+                self.fail(f"{path.name} never appeared")
+            time.sleep(0.02)
+
+    def check_signal_stops_the_run(self, signum: int, form: str) -> str:
+        (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+        proc = self.start("login", "pd__wispr", form)
+        if form == "--events":
+            # The events reach swe's stdout while warp-gate still waits.
+            seen = []
+            while not seen or seen[-1]["event"] != "url":
+                line = proc.stdout.readline()
+                self.assertTrue(line, "swe's stdout closed before the url event")
+                seen.append(json.loads(line))
+            self.assertEqual(seen[-1]["timeout_s"], 300)
+        self.wait_for(self.work / "waiting")
+        proc.send_signal(signum)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 130, err)
+        return out
+
+    def test_sigterm_to_swe_stops_warp_gate_which_says_stopped(self):
+        out = self.check_signal_stops_the_run(signal.SIGTERM, "--events")
+        last = json.loads(out.splitlines()[-1])
+        self.assertEqual(last["event"], "state")
+        self.assertEqual(last["data"]["state"], "stopped")
+
+    def test_sigint_to_swe_stops_a_json_run_with_its_document(self):
+        out = self.check_signal_stops_the_run(signal.SIGINT, "--json")
+        self.assertEqual(json.loads(out)["data"]["state"], "stopped")
+
+    def test_text_is_warp_gates_own_and_the_exit_status_follows_the_state(self):
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr"],
+                                capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("  1. Find the sign-in server", result.stdout)
+        self.assertTrue(result.stdout.rstrip().endswith("State: signed in"))
+        self.assertEqual(gate_calls(self.work), [["login", "pd__wispr", f"--manifest={self.hub}"]])
+        (self.work / "sign-in.json").write_text(json.dumps({"fail": "save"}))
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr"],
+                                capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("State: not signed in", result.stdout)
+
+    def test_proceeding_ends_signed_in(self):
+        (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+        proc = self.start("login", "pd__wispr", "--events")
+        self.wait_for(self.work / "waiting")
+        (self.work / "proceed").write_text("1")
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(out.splitlines()[-1])["data"]["state"], "signed in")
+
+    # -- the Mac app's fixtures -------------------------------------------
+
+    def check_fixture(self, name: str, *args, code: int = 0, steer: dict | None = None) -> str:
+        """Run ``swe mcp gateway <args>`` and hold its stdout to the Mac
+        fixture ``name``. Refresh with ``SWE_REFRESH_FIXTURES=1``."""
+        if steer is not None:
+            (self.work / "sign-in.json").write_text(json.dumps(steer))
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", *args],
+                                capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertEqual(result.returncode, code, result.stderr)
+        target = MAC_FIXTURES / name
+        if os.environ.get("SWE_REFRESH_FIXTURES"):
+            target.write_text(result.stdout)
+        self.assertEqual(result.stdout, target.read_text(), f"{name} is not what swe prints")
+        return result.stdout
+
+    def test_fixture_login_events_signed_in(self):
+        self.check_fixture("swe-mcp-gateway-login-events.jsonl", "login", "pd__wispr", "--events")
+
+    def test_fixture_login_events_failed(self):
+        self.check_fixture("swe-mcp-gateway-login-events-failed.jsonl", "login", "pd__wispr",
+                           "--events", code=1, steer={"fail": "browser"})
+
+    def test_fixture_logout_events(self):
+        self.check_fixture("swe-mcp-gateway-logout-events.jsonl", "logout", "pd__wispr",
+                           "--events")
+
+    def test_nothing_secret_is_printed(self):
+        for args in (("login", "pd__wispr", "--events"), ("login", "pd__wispr", "--json"),
+                     ("logout", "pd__wispr", "--events")):
+            result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", *args],
+                                    capture_output=True, text=True, env=self.env(), timeout=60)
+            for word in ("access_token", "refresh_token", "code_verifier", "client_secret"):
+                self.assertNotIn(word, result.stdout + result.stderr, args)
+
+
+if __name__ == "__main__":
+    unittest.main()

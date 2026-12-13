@@ -10,18 +10,21 @@ LaunchAgent by ``warp-gate install``. swe keeps the manifest side:
 writes the gateway URLs, and ``status`` reads the daemon's ``/status``
 endpoint.
 
-``services``, ``tools``, ``set``, ``add``, ``update``, ``mode``,
-``install`` and ``uninstall`` run the ``warp-gate`` found on PATH against
-swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
+``services``, ``tools``, ``set``, ``add``, ``update``, ``login``,
+``logout``, ``mode``, ``install`` and ``uninstall`` run the ``warp-gate``
+found on PATH against swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
 it: with no binary on PATH each of them says so and exits 1.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 
@@ -640,19 +643,29 @@ def _run_gate_live(argv: list[str], timeout: float) -> int:
         raise GateError(f"could not run {binary}: {exc}") from exc
 
 
+# What ``add`` passes on besides the id: ``--force`` for a service that
+# looks stateful, and for a service warp-gate signs in to, ``--no-sign-in``
+# (add it marked, sign in later with ``login``) or ``--no-browser`` (print
+# the sign-in address only).
+ADD_FLAGS = ("--force", "--no-sign-in", "--no-browser")
+
+
 def _add(args: list[str]) -> int:
     """``swe mcp gateway add <catalogue id>``: warp-gate pulls and builds
-    a built-in service's code, writes its hub entry and turns it on.
+    a built-in service's code, writes its hub entry and turns it on. For
+    a hosted service that needs a browser sign-in, warp-gate runs it
+    too, unless ``--no-sign-in``.
 
     Only the catalogue form is passed on. A server of your own goes in
     with ``swe mcp add``, which owns the hub's checks and its secrets,
     and is shared with ``swe mcp gateway share``.
     """
     args, json_view = take_json_flag(list(args))
-    flags = [a for a in args if a == "--force"]
+    flags = [a for a in args if a in ADD_FLAGS]
     ids = [a for a in args if not a.startswith("-")]
     if len(ids) != 1 or len(flags) + len(ids) != len(args):
-        return _usage("swe mcp gateway add <catalogue id> [--force] [--json]", json_view)
+        return _usage("swe mcp gateway add <catalogue id> [--force] [--no-sign-in] "
+                      "[--no-browser] [--json]", json_view)
     try:
         if not json_view:
             if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S):
@@ -706,6 +719,139 @@ def _update(args: list[str]) -> int:
     sys.stderr.write(proc.stderr or "")
     emit(data)
     return 0
+
+
+# -- login / logout -------------------------------------------------------
+
+# The flags each sign-in command passes on besides ``--json`` and
+# ``--events``: ``--no-browser`` prints the sign-in address and opens no
+# browser.
+SIGN_IN_FLAGS = {"login": ("--no-browser",), "logout": ()}
+# The two output forms, one at a time: ``--json`` is warp-gate's one
+# document on stdout (the steps on stderr as they happen), ``--events``
+# its JSON Lines as they happen.
+SIGN_IN_FORMS = ("--json", "--events")
+
+
+def _exit_status(returncode: int) -> int:
+    """A child's status as a shell reports it: 128 + N for signal N."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int, str]:
+    """Run ``warp-gate <argv>`` and relay it while it runs, for a command
+    that waits on the user (a browser sign-in): no time limit, and SIGINT
+    or SIGTERM sent to swe goes on to warp-gate, which ends the run as
+    ``stopped`` and still prints how it ended.
+
+    warp-gate runs in a process group of its own, so a Ctrl-C at the
+    terminal reaches it once, through swe, rather than twice. stdin is
+    closed: the sign-in reads nothing from the terminal.
+
+    ``stdout_mode``: ``inherit`` (the text form, straight to the
+    terminal), ``lines`` (each line written on as it arrives, flushed:
+    ``--events``) or ``capture`` (returned whole: ``--json``). stderr is
+    relayed as it arrives, except argparse's refusal of a command or flag
+    this warp-gate was built before, which is replaced by a plain line.
+
+    Returns ``(exit status, captured stdout)``.
+    """
+    from swe.mcp.cli import MCP_SOURCE_FILE
+
+    binary = warp_gate_path()
+    if binary is None:
+        raise GateError(NOT_ON_PATH)
+    command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
+    # warp-gate is a Python program: unbuffered, its lines reach a pipe
+    # as it prints them.
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    try:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                errors="replace", env=env, process_group=0)
+    except OSError as exc:
+        raise GateError(f"could not run {binary}: {exc}") from exc
+
+    def forward(signum, _frame) -> None:
+        try:
+            proc.send_signal(signum)
+        except (ProcessLookupError, OSError):
+            pass
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous[signum] = signal.signal(signum, forward)
+
+    # argparse's refusal starts with its usage line and comes before
+    # anything else: held until the exit status says what it was.
+    held: list[str] = []
+
+    def relay_stderr() -> None:
+        holding = None
+        for line in iter(proc.stderr.readline, ""):
+            if holding is None:
+                holding = line.startswith("usage:")
+            if holding:
+                held.append(line)
+            else:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+
+    reader = threading.Thread(target=relay_stderr, daemon=True)
+    reader.start()
+    captured = ""
+    try:
+        if stdout_mode == "lines":
+            for line in iter(proc.stdout.readline, ""):
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        elif stdout_mode == "capture":
+            captured = proc.stdout.read()
+        returncode = proc.wait()
+        reader.join()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    said = "".join(held)
+    if said and returncode == 2 and not captured:
+        done = subprocess.CompletedProcess(command, 2, "", said)
+        raise GateError(_failure(sub, done))
+    sys.stderr.write(said)
+    return _exit_status(returncode), captured
+
+
+def _sign_in(sub: str, args: list[str]) -> int:
+    """``swe mcp gateway login|logout <id>``: warp-gate's sign-in or
+    sign-out of a hosted service, passed through as it prints it.
+
+    The output is warp-gate's own, unchanged: its steps and one declared
+    state (``signed in``, ``not signed in``, ``stopped``, ``no sign-in
+    needed``, ``signed out`` or ``sign-out incomplete``), and its exit
+    status by that state (0, 1 or 130). warp-gate keeps the sign-in in
+    ``~/.warp-gate/oauth`` and never prints a token, a code or a query
+    value; swe reads none of it and logs nothing.
+    """
+    flags = SIGN_IN_FLAGS[sub]
+    forms = [a for a in args if a in SIGN_IN_FORMS]
+    machine = bool(forms)
+    usage = (f"swe mcp gateway {sub} <id>{''.join(f' [{f}]' for f in flags)} "
+             "[--json|--events]")
+    ids = [a for a in args if not a.startswith("-")]
+    passed = [a for a in args if a in flags]
+    if (len(ids) != 1 or len(forms) > 1 or len(set(passed)) != len(passed)
+            or len(ids) + len(forms) + len(passed) != len(args)):
+        return _usage(usage, machine)
+    mode = {"--json": "capture", "--events": "lines"}.get(forms[0] if forms else "", "inherit")
+    try:
+        code, captured = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
+    except GateError as exc:
+        return _refuse(str(exc), machine)
+    if captured:
+        sys.stdout.write(captured)
+        sys.stdout.flush()
+    return code
 
 
 # -- connect / disconnect -------------------------------------------------
@@ -851,6 +997,8 @@ def cmd_gateway(args: list[str]) -> int:
         "set": _set,
         "add": _add,
         "update": _update,
+        "login": lambda a: _sign_in("login", a),
+        "logout": lambda a: _sign_in("logout", a),
         "mode": _mode,
         "install": lambda a: _install(a, "install"),
         "uninstall": lambda a: _install(a, "uninstall"),

@@ -537,7 +537,18 @@ _COMMAND_FLAGS: dict[str, list[tuple[str, str]]] = {
     ],
     "mcp gateway add": [
         ("--force", "Add a service that looks stateful anyway"),
+        ("--no-sign-in", "Add a service that needs a sign-in without signing in"),
+        ("--no-browser", "Print the sign-in address instead of opening a browser"),
         ("--json", "Machine-readable output"),
+    ],
+    "mcp gateway login": [
+        ("--no-browser", "Print the sign-in address instead of opening a browser"),
+        ("--json", "One JSON document at the end"),
+        ("--events", "One JSON line per step as it happens"),
+    ],
+    "mcp gateway logout": [
+        ("--json", "One JSON document at the end"),
+        ("--events", "One JSON line per step as it happens"),
     ],
     "mcp gateway services": [
         ("--json", "Machine-readable output"),
@@ -742,6 +753,8 @@ _NESTED_FLAGS: dict[str, dict[str, str]] = {
         "gateway unshare": "mcp gateway unshare",
         "gateway add": "mcp gateway add",
         "gateway update": "mcp gateway install",
+        "gateway login": "mcp gateway login",
+        "gateway logout": "mcp gateway logout",
         "gateway services": "mcp gateway services",
         "gateway tools": "mcp gateway tools",
         "gateway set": "mcp gateway set",
@@ -914,6 +927,8 @@ _NESTED_SUBCOMMANDS: dict[tuple[str, str], list[tuple[str, str]]] = {
         ("set", "Reach a service on demand, or list its tools everywhere"),
         ("add", "Add a built-in service: pull its code, build it, turn it on"),
         ("update", "Pull a built-in service's code again, rebuild, restart it"),
+        ("login", "Sign in to a hosted service in the browser"),
+        ("logout", "Sign out of a hosted service"),
         ("mode", "Print or set what sync writes: per_server or single"),
         ("install", "Run warp-gate under launchd and turn the gateway on"),
         ("uninstall", "Stop warp-gate and turn the gateway off"),

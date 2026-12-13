@@ -3977,6 +3977,9 @@ MCP_HELP = {
                                       How a service's tools are reached, and whether its reads and writes run unasked
   {c('cyan', 'swe mcp gateway add <catalogue id>')}   Add a built-in service: pull its code, build it, turn it on
   {c('cyan', 'swe mcp gateway update <id>')}          Pull a built-in service's code again, rebuild, restart it
+  {c('cyan', 'swe mcp gateway login <id> [--no-browser]')}
+                                      Sign in to a hosted service in the browser
+  {c('cyan', 'swe mcp gateway logout <id>')}          Sign out of it
   {c('cyan', 'swe mcp gateway mode [per_server|single]')}
                                       Print or set what sync writes into a harness
   {c('cyan', 'swe mcp gateway install')}              Run warp-gate under launchd and turn the gateway on
@@ -3997,9 +4000,9 @@ MCP_HELP = {
   (github.com/starship-terminal/warp-gate), found on PATH; swe does not
   bundle it. swe keeps the manifest side: share/unshare edit "shared",
   and status reads the daemon's /status endpoint. services, tools, set,
-  add, update, mode, install and uninstall run that warp-gate against
-  the hub file and pass on what it prints. With no warp-gate on PATH
-  each of them says so and exits 1.
+  add, update, login, logout, mode, install and uninstall run that
+  warp-gate against the hub file and pass on what it prints. With no
+  warp-gate on PATH each of them says so and exits 1.
 
   add takes an id from the catalogue (services lists the ones not added
   yet). warp-gate clones the service's repository into
@@ -4009,6 +4012,18 @@ MCP_HELP = {
   rebuilds and restarts the service. Neither changes a harness file: run
   the sync add prints. A server of your own goes in with swe mcp add,
   then swe mcp gateway share.
+
+  login and logout run warp-gate's sign-in and sign-out for a hosted
+  service that needs one (auth oauth in services). warp-gate prints each
+  step with how it ended, then one state: signed in, not signed in,
+  stopped, no sign-in needed, signed out or sign-out incomplete. The
+  exit status follows the state: 0, 1, or 130 for stopped. Ctrl-C (or
+  SIGTERM to swe) is passed to warp-gate, which stops the run and still
+  says how it ended. warp-gate keeps the sign-in in ~/.warp-gate/oauth
+  and never prints a token; swe reads none of it. --json prints
+  warp-gate's one document at the end (the steps on stderr as they
+  happen); --events prints one JSON line per change as it happens
+  (start, step, url, state). add signs in too, unless --no-sign-in.
 
   services adds one row per harness: connected (its config holds the one
   warp-gate entry), supported (false for a config that takes local
@@ -4055,6 +4070,9 @@ MCP_HELP = {
 
 {c('bold', 'Flags')}
   --force             share, add: go on for a server that looks stateful
+  --no-sign-in        add: add a service that needs a sign-in, unsigned
+  --no-browser        add, login: print the sign-in address, open no browser
+  --events            login, logout: one JSON line per step as it happens
   --expose=<how>      set: on_demand (found through search) or listed
   --reads=<how>       set: allow, ask or off for the service's read-only tools
   --writes=<how>      set: allow, ask or off for its other tools
@@ -4073,6 +4091,8 @@ MCP_HELP = {
   swe mcp gateway set dv__github --reads=allow --writes=ask
   swe mcp gateway add so__hn
   swe mcp gateway update so__hn
+  swe mcp gateway login pd__wispr
+  swe mcp gateway logout pd__wispr --json
   swe mcp gateway mode single
   swe mcp sync swe --all --force --dry-run
   swe mcp gateway disconnect cursor""",

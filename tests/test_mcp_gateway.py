@@ -970,7 +970,8 @@ class WarpGateCommandsTest(unittest.TestCase):
                      ("so__hn", "--key=K")):
             code, out, err = self.run_cmd("add", *args, "--json")
             self.assertEqual((code, out), (1, ""), args)
-            self.assertIn("swe mcp gateway add <catalogue id> [--force] [--json]", err, args)
+            self.assertIn("swe mcp gateway add <catalogue id> [--force] [--no-sign-in] "
+                          "[--no-browser] [--json]", err, args)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.hub.read_text(), before)
 
