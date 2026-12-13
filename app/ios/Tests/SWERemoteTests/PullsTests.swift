@@ -417,4 +417,34 @@ final class PullTrustReadTests: XCTestCase {
         // The confirm names what the fresh read found.
         XCTAssertEqual(read.pr?.headOwner, "mallory")
     }
+
+    func testAReadThatPredatesAFailedLaunchIsDropped() async throws {
+        // The sheet's opening read is slow. Start reads on its own,
+        // the launch fails, and only then does the opening read land:
+        // it must not put the old answer back.
+        let stale = try pr(#""checkout_trusted": true"#)
+        let fork = try pr(#""checkout_trusted": false"#)
+        let read = PullTrustRead()
+        let started = AsyncStream<Void>.makeStream()
+        let gate = AsyncStream<Void>.makeStream()
+        let opening = Task {
+            await read.load { _ in
+                started.continuation.yield()
+                for await _ in gate.stream { break }
+                return stale
+            }
+        }
+        for await _ in started.stream { break }
+        let first = await read.asks { _ in stale }
+        XCTAssertEqual(first, false)
+        read.invalidate()
+        gate.continuation.yield()
+        await opening.value
+        XCTAssertFalse(read.current, "the late read predates the failure")
+
+        var refreshes: [Bool] = []
+        let asks = await read.asks { refreshes.append($0); return fork }
+        XCTAssertEqual(asks, true)
+        XCTAssertEqual(refreshes, [true])
+    }
 }

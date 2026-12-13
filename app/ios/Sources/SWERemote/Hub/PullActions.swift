@@ -158,6 +158,9 @@ final class PullTrustRead {
     private(set) var checking = false
     /// The next read goes past the hub's minute cache.
     private var refresh = false
+    /// Bumped by `invalidate`: a read that began before it is not the
+    /// fresh one the failure asked for, however late it lands.
+    private var epoch = 0
 
     init(_ known: PullDetail? = nil) {
         pr = known
@@ -165,19 +168,25 @@ final class PullTrustRead {
     }
 
     /// Reads the PR unless a current read is in hand. `fetch` takes
-    /// whether to refresh; a read that throws lands as nil.
+    /// whether to refresh; a read that throws lands as nil. A read
+    /// that a failed launch overtook is dropped: the sheet's opening
+    /// read can still be in flight when Start's own read has already
+    /// led to that failure.
     func load(_ fetch: (Bool) async throws -> PullDetail?) async {
         guard !current else { return }
+        let began = epoch
         let read = try? await fetch(refresh)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, began == epoch else { return }
         pr = read
         current = true
     }
 
-    /// A launch failed: nothing read so far decides the next Start.
+    /// A launch failed: nothing read so far, landed or still in
+    /// flight, decides the next Start.
     func invalidate() {
         current = false
         refresh = true
+        epoch += 1
     }
 
     /// Whether Start must ask first, reading the PR when nothing
