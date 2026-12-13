@@ -239,7 +239,9 @@ class CodexAppServerAdapter:
         self._spec = spec
         self._sink = sink
         self._state = wire.ThreadState(spec.session_key, clock=self._clock,
-                                       caps=self._caps, run_id=self._run_id)
+                                       caps=self._caps, run_id=self._run_id,
+                                       cwd=spec.cwd,
+                                       home=os.path.expanduser("~"))
         if spec.effort:
             self._overrides["effort"] = spec.effort
         try:

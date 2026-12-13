@@ -159,7 +159,7 @@ class TestClaudeReplays(unittest.TestCase):
         events = self.replay("subagent")
         tasks = _of(events, "task.updated")
         self.assertEqual([t["data"]["status"] for t in tasks],
-                         ["running", "running", "completed"])
+                         ["running", "completed"])
         turn = _of(events, "turn.started")[0]["turn_id"]
         for task in tasks:
             data = task["data"]
@@ -171,8 +171,10 @@ class TestClaudeReplays(unittest.TestCase):
         steps = [e for e in _of(events, "tool.started")
                  if e["data"].get("task_id") == task_id]
         self.assertEqual([s["data"]["name"] for s in steps], ["Read"])
-        # The title follows task_progress.
-        self.assertEqual(tasks[-1]["data"]["title"], "Reading notes.txt")
+        # The title is the task's own description; task_progress names
+        # a step ("Reading notes.txt") and never renames it.
+        self.assertEqual({t["data"]["title"] for t in tasks},
+                         {"Read first line of notes.txt"})
 
     def test_stop_task_ends_it_stopped(self):
         events = self.replay("stop_task")

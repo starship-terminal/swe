@@ -352,27 +352,12 @@
   "data": {
    "call_id": "toolu_02",
    "name": "Read",
-   "summary": "Read · /work/notes.txt",
+   "summary": "Read · notes.txt",
    "input": {
     "file_path": "/work/notes.txt",
     "limit": 1
    },
    "task_id": "adc1d2120c3aeb5a9"
-  }
- },
- {
-  "v": 2,
-  "type": "task.updated",
-  "session": "fixture:1",
-  "seq": 0,
-  "ts": 1760000008.274,
-  "data": {
-   "task_id": "adc1d2120c3aeb5a9",
-   "kind": "subagent",
-   "status": "running",
-   "parent_turn_id": "t-00000001-1",
-   "title": "Reading notes.txt",
-   "can_stop": true
   }
  },
  {
@@ -400,7 +385,7 @@
    "kind": "subagent",
    "status": "completed",
    "parent_turn_id": "t-00000001-1",
-   "title": "Reading notes.txt",
+   "title": "Read first line of notes.txt",
    "can_stop": false
   }
  },
@@ -590,7 +575,7 @@
   "data": {
    "call_id": "toolu_03",
    "name": "Read",
-   "summary": "Read · /work/notes.txt",
+   "summary": "Read · notes.txt",
    "input": {
     "file_path": "/work/notes.txt",
     "limit": 1

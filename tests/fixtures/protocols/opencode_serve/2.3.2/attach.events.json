@@ -464,7 +464,7 @@
   "data": {
    "call_id": "call_02",
    "name": "shell",
-   "summary": "shell · python3 - <<'PY'",
+   "summary": "shell · python3 - <<'PY' (+15 lines)",
    "input": {
     "command": "python3 - <<'PY'\nfrom PIL import Image\nimg=Image.open('square.png').convert('RGBA')\n# sample center pixels\nw,h=img.size\npixels=[img.getpixel((w//2+i,h//2+j)) for i in range(-2,3) for j in range(-2,3)]\n# average ignoring fully transparent\nimport numpy as np\narr=np.array([p for p in pixels if p[3]>0])\nprint('size',img.size)\nif len(arr)==0:\n    print('no opaque')\nelse:\n    rgb=arr[:,:3].mean(axis=0)\n    print('avg rgb',rgb)\nPY",
     "workdir": "/work"
@@ -687,7 +687,7 @@
   "data": {
    "call_id": "call_03",
    "name": "shell",
-   "summary": "shell · python3 - <<'PY'",
+   "summary": "shell · python3 - <<'PY' (+12 lines)",
    "input": {
     "command": "python3 - <<'PY'\nimport imageio.v2 as imageio\nimg=imageio.imread('square.png')\nprint(img.shape, img.dtype)\n# compute mean of non-transparent if alpha exists\nimport numpy as np\nif img.shape[-1]==4:\n    mask=img[...,3]>0\n    rgb=img[mask][...,:3]\nelse:\n    rgb=img[...,:3]\nprint('mean',rgb.mean(axis=0))\nPY",
     "workdir": "/work"
