@@ -681,14 +681,23 @@ class TestOpen(_Base):
                     view["note"])
 
     def test_unreadable_pr_without_a_prompt_fails(self):
+        # Without the owner's word the gate answers, with the review
+        # note; with it there is still no PR and no prompt to start on.
         missing = gh.GhResult("not-found", error="no such PR")
-        with self._stubs(fetched=missing) as (wt, ln):
-            _s, body = self._open({"harness": "claude"})
-        view = self._view(body["launch_id"])
-        self.assertEqual(view["state"], "failed")
-        self.assertIn("Couldn't read o/r#5", view["note"])
-        wt.assert_not_called()
-        ln.assert_not_called()
+        for ack, want in (
+                ({}, "Not started: swe couldn't read o/r#5 (no such PR)"),
+                ({"trust_checkout": True}, "Couldn't read o/r#5: no such PR")):
+            with self.subTest(ack=ack):
+                with self._stubs(fetched=missing) as (wt, ln):
+                    _s, body = self._open({"harness": "claude", **ack})
+                view = self._view(body["launch_id"])
+                self.assertEqual(view["state"], "failed")
+                self.assertTrue(view["note"].startswith(want), view["note"])
+                if not ack:
+                    self.assertIn("swe gh pr worktree 5 --repo=o/r",
+                                  view["note"])
+                wt.assert_not_called()
+                ln.assert_not_called()
 
     def test_worktree_failure_fails_the_launch(self):
         fail = lambda *a, **k: gh.GhResult(  # noqa: E731

@@ -309,7 +309,10 @@ def _prepare_and_launch(state, launch_id: str, repo: str, number: int,
 
     fetched = gh_pulls.fetch(repo, number, state.home)
     pr = fetched.data if fetched.status == "ok" else None
-    if pr is None and not cmd["prompt"]:
+    if pr is None and not cmd["prompt"] and cmd.get("trust_checkout"):
+        # No PR and no prompt leaves nothing to start with. Only the
+        # owner's trust_checkout reaches this: without it the gate
+        # below refuses an unreadable PR with the review note.
         return (f"Couldn't read {repo}#{number}: "
                 f"{fetched.error or fetched.status}")
     title = f"{repo}#{number}"
