@@ -1501,10 +1501,68 @@ public final class GitHubModel {
         }
     }
 
+    /// The Open in session waiting on the user's "Open anyway": set by
+    /// `prSessionCleared` when the PR's checkout is one swe doesn't
+    /// trust. The page's confirm clears it.
+    public var prSessionAsk: PrSessionAsk?
+    /// The ask this model last raised. "Open anyway" is honoured for
+    /// it alone, and once: the page clears `prSessionAsk` as its alert
+    /// goes away, which can be before the button's action runs.
+    private var raisedAsk: PrSessionAsk?
+
+    /// Open in session's checkout, the only way the app gets a PR
+    /// checkout to start a harness in: the path once the PR is read and
+    /// trusted, else nil (with `prSessionAsk` set when it must ask, or
+    /// `sessionError` when the checkout failed).
+    public func prSessionCheckout(repo: String, pr: Int, harness: Harness, swe: SweClient) async -> String? {
+        guard await prSessionCleared(repo: repo, pr: pr, harness: harness, swe: swe) else { return nil }
+        return await prWorktree(repo: repo, pr: pr, swe: swe)
+    }
+
+    /// The confirm's "Open anyway": the checkout for exactly the PR
+    /// that was asked about. An ask this model did not raise, or one
+    /// already used, gets nothing.
+    public func prSessionCheckout(confirming ask: PrSessionAsk, swe: SweClient) async -> String? {
+        guard let raised = raisedAsk, raised == ask else { return nil }
+        raisedAsk = nil
+        return await prWorktree(repo: ask.repo, pr: ask.number, swe: swe)
+    }
+
+    /// Whether Open in session may make PR `pr`'s checkout and start
+    /// `harness` in it without asking. A harness loads a checkout's
+    /// project config as it starts (hooks, MCP servers), and a fork's
+    /// head is whatever the fork's owner pushed, so the PR is read
+    /// first (`swe gh pr view --json`): `checkout_trusted` true clears
+    /// it, and anything else, a failed read included, sets
+    /// `prSessionAsk` and returns false. No checkout is made either way.
+    /// While one ask is on screen a second is dropped, never swapped
+    /// in under the alert: its PR has to be opened again.
+    func prSessionCleared(repo: String, pr: Int, harness: Harness, swe: SweClient) async -> Bool {
+        let key = "\(repo)#\(pr)"
+        guard !worktreeBusy.contains(key) else { return false }
+        worktreeBusy.insert(key)
+        defer { worktreeBusy.remove(key) }
+        let detail: GhPrDetail?
+        do {
+            detail = try await swe.ghPrView(repo: repo, ref: "\(pr)").pr
+        } catch is CancellationError {
+            return false
+        } catch {
+            detail = nil
+        }
+        guard PrTrust.asks(detail) else { return true }
+        guard prSessionAsk == nil else { return false }
+        let ask = PrSessionAsk(repo: repo, number: pr, harness: harness, pr: detail)
+        raisedAsk = ask
+        prSessionAsk = ask
+        return false
+    }
+
     /// `swe gh pr worktree`: fetch the PR head into the shared mirror
     /// and keep a detached checkout for it. Returns the checkout path,
-    /// or nil with `sessionError` set.
-    public func prWorktree(repo: String, pr: Int, swe: SweClient) async -> String? {
+    /// or nil with `sessionError` set. Not public: the app reaches it
+    /// through `prSessionCheckout`, behind the trust check.
+    func prWorktree(repo: String, pr: Int, swe: SweClient) async -> String? {
         let key = "\(repo)#\(pr)"
         guard !worktreeBusy.contains(key) else { return nil }
         worktreeBusy.insert(key)

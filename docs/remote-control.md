@@ -1453,8 +1453,16 @@ branch) equals `author`, ignoring case, both non-empty
 (`github/pulls.checkout_trusted`). A blank or missing `head_owner` (a
 deleted fork, or a row the Repositories page cached before the field
 was read) never counts. When it is false an open without
-`trust_checkout: true` fails (below), so a client should warn and ask
-first. `400 bad_repo` for a malformed owner/repo, `422 bad_pr` for a
+`trust_checkout: true` fails (below), so every client warns and asks
+first: the web app's Open in session panel and Tasks page, the phone's
+Pulls tab and Tasks tab, and the Mac's Tasks page read this flag, show
+a confirm that names the author, the fork's owner, the harness and the
+machine, and send `trust_checkout: true` only from its "Open anyway".
+Anything but a true (a false, a missing key from an older hub, a PR
+that could not be read) asks. The Mac's Repositories page starts the
+harness in the user's own terminal without the hub, so it reads the
+same flag from `swe gh pr view --json` and asks before it makes the
+checkout. `400 bad_repo` for a malformed owner/repo, `422 bad_pr` for a
 non-number, `404 not_pinned` for a repo the hub doesn't pin; a `gh`
 failure answers `200 {status, pr: null, error}` — the row's `status`
 carries `gh`'s word (`not-found`, `upstream-error`), so the client

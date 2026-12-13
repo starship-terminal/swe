@@ -310,6 +310,11 @@ apiAnswers.push(
       changed_files: 2, updated_at: 0, body: "" } } }],
   ["/v1/app/repositories?repo=o%2Fr", { status: 200, data: { machine: "hub",
     github: { status: "ok" }, repo: "o/r", surfaces: {}, limits: {}, fetched_at: 0 } }],
+  // A branch in the repo itself: the hub trusts its checkout, so the
+  // panel never asks (REPOS_TRUST_FLOW walks the confirm).
+  ["/v1/pulls/o/r/7", { status: 200, data: { status: "ok",
+    pr: { number: 7, author: "me", head_owner: "o", cross_repository: false,
+      association: "OWNER", checkout_trusted: true } } }],
   ["/v1/launches/", { status: 200, data: { state: "untracked" } }]);
 fetchRoutes.push(
   ["/v1/app/repositories/worktree", { status: 200,
@@ -386,6 +391,298 @@ fetchRoutes.push(
     await tick();
     return fetchCalls.filter((c) => c.path === "/v1/sessions").pop();
   });
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+# What every trust flow reads: GET /v1/pulls/o/r/7 answers ``pull``,
+# which each step rewrites, and ``apiPaths`` records every read.
+TRUST_SETUP = HARNESSES + r"""
+const out = {};
+const pull = { status: 200, data: { status: "ok", pr: null } };
+const fork = (fields = {}) => ({ number: 7, author: "octocat", head_owner: "octocat",
+  cross_repository: true, association: "NONE", checkout_trusted: false, ...fields });
+const apiPaths = [];
+const answer = globalThis.api;
+globalThis.api = async (path) => { apiPaths.push(path); return answer(path); };
+const posts = (path) => fetchCalls.filter((c) => c.path === path);
+const SOURCE = "#7 is by octocat, and its branch lives in octocat's fork, which o/r doesn't control.";
+const RUNS = " Claude Code runs a checkout's hooks and MCP servers as it starts, on hub."
+  + " Open it only if you trust what's in the branch.";
+"""
+
+# repositories.js: Start on a PR the hub doesn't trust asks before the
+# checkout is made, Cancel changes nothing, and only Open anyway posts
+# ``trust_checkout: true``. A trusted PR starts as it always did.
+REPOS_TRUST_FLOW = TRUST_SETUP + r"""
+apiAnswers.push(
+  ["/v1/app/repositories?harnesses=1", { status: 200, data: { machine: "hub", harnesses } }],
+  ["/v1/app/repositories?repo=o%2Fr&pr=7", { status: 200, data: { machine: "hub",
+    github: { status: "ok" }, repo: "o/r", status: "ok", fetched_at: 0,
+    pr: { number: 7, title: "Fix the thing", repo: "o/r", state: "open", draft: false,
+      branch: "feat", base: "main", author: "octocat", url: "https://github.com/o/r/pull/7",
+      mergeable: "mergeable", merge_state: "clean", checks: "passing",
+      review_decision: "approved", labels: [], additions: 3, deletions: 1,
+      changed_files: 2, updated_at: 0, body: "" } } }],
+  ["/v1/app/repositories?repo=o%2Fr", { status: 200, data: { machine: "hub",
+    github: { status: "ok" }, repo: "o/r", surfaces: {}, limits: {}, fetched_at: 0 } }],
+  ["/v1/pulls/o/r/7", pull],
+  ["/v1/launches/", { status: 200, data: { state: "untracked" } }]);
+fetchRoutes.push(
+  ["/v1/app/repositories/worktree", { status: 200,
+    body: { repo: "o/r", number: 7, path: "/tmp/wt", head: "abc", created: true, machine: "hub" } }],
+  ["/v1/sessions", { status: 202, body: { launch_id: "L1", state: "pending" } }]);
+(async () => {
+  location.hash = "#/repositories?repo=o/r&pr=7";
+  PAGES.repositories();
+  await tick();
+  const d = created.get("gh-pr-sheet");
+  const q = (s) => d.querySelector(s);
+  const text = () => unesc(d._html);
+  /* A fresh panel over whatever ``pull`` answers now. */
+  const reopen = async () => {
+    if (q("#gh-session-trust-cancel")) { q("#gh-session-trust-cancel").onclick(); await tick(); }
+    if (q("#gh-session-cancel")) { q("#gh-session-cancel").onclick(); await tick(); }
+    q("#gh-session-open").onclick();
+    await tick();
+  };
+  const written = () => posts("/v1/app/repositories/worktree").length + posts("/v1/sessions").length;
+
+  // A stranger's fork: Start asks, and nothing is checked out.
+  pull.data.pr = fork();
+  await reopen();
+  out.readsTrust = apiPaths.includes("/v1/pulls/o/r/7");
+  out.quietBeforeStart = !d._html.includes("gh-trust");
+  q("#gh-session-start").onclick();
+  await tick();
+  out.asks = d._html.includes("gh-trust");
+  out.title = text().includes("This pull request comes from a fork");
+  out.words = text().includes(SOURCE + RUNS);
+  out.buttons = [!!q("#gh-session-trust-cancel"), !!q("#gh-session-trust-go"),
+    !q("#gh-session-start"), !q("#gh-session-cancel")];
+  out.cancelFocused = !!activeEl && activeEl.id === "gh-session-trust-cancel";
+  out.fieldsHeld = q("#gh-session-harness").disabled && q("#gh-session-prompt").disabled;
+  out.nothingBeforeConfirm = written() === 0;
+
+  // Cancel: the panel as it was, still nothing sent.
+  q("#gh-session-trust-cancel").onclick();
+  await tick();
+  out.cancelBack = !d._html.includes("gh-trust") && !!q("#gh-session-start")
+    && !q("#gh-session-start").disabled && !q("#gh-session-harness").disabled;
+  out.cancelSentNothing = written() === 0;
+
+  // Start again asks again; Open anyway is the owner's word.
+  q("#gh-session-start").onclick();
+  await tick();
+  out.asksAgain = d._html.includes("gh-trust") && written() === 0;
+  q("#gh-session-trust-go").onclick();
+  await tick();
+  out.worktreeAfterConfirm = posts("/v1/app/repositories/worktree").length === 1;
+  const anyway = posts("/v1/sessions").pop();
+  out.anywayBody = anyway && [anyway.body.trust_checkout, anyway.body.cwd, anyway.body.harness];
+  out.confirmGone = !d._html.includes("gh-trust");
+
+  // A trusted PR: no confirm, and the launch carries no key at all.
+  pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  const plain = posts("/v1/sessions").pop();
+  out.trustedNoAsk = !d._html.includes("gh-trust") && posts("/v1/sessions").length === 2;
+  out.trustedNoKey = !("trust_checkout" in plain.body);
+
+  // Fail closed: a hub too old to say, a PR gh couldn't read, a read
+  // that failed. Each asks before anything is sent.
+  const sent = written();
+  pull.data.pr = fork(); delete pull.data.pr.checkout_trusted;
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.oldHubAsks = d._html.includes("gh-trust") && written() === sent;
+  pull.data.pr = null;
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.unreadAsks = d._html.includes("gh-trust") && written() === sent;
+  out.unreadWords = text().includes("SWE couldn't check where this pull request comes from")
+    && text().includes("SWE couldn't read o/r#7 to check where its code comes from, so its branch may live in a fork o/r doesn't control." + RUNS);
+  pull.status = 502;
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.failedReadAsks = d._html.includes("gh-trust") && written() === sent;
+  pull.status = 200;
+
+  // Start pressed while the trust read is still in flight waits for
+  // it: nothing is posted, and the untrusted answer brings the confirm.
+  const before = written();
+  pull.data.pr = fork();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const direct = globalThis.api;
+  globalThis.api = async (path) => {
+    if (path.startsWith("/v1/pulls/")) await held;
+    return direct(path);
+  };
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.waitsForRead = text().includes("Checking the pull request…") && !d._html.includes("gh-trust")
+    && written() === before;
+  q("#gh-session-start") && q("#gh-session-start").onclick && q("#gh-session-start").onclick();
+  await tick();
+  out.secondStartWhileChecking = written() === before;
+  release();
+  await tick();
+  out.readLandsThenAsks = d._html.includes("gh-trust") && written() === before;
+  globalThis.api = direct;
+
+  // The hub's own check wins: a PR the panel read as trusted that the
+  // launch route refuses shows the note, and the next Start asks with
+  // what a fresh read finds, never with the record now in dispute.
+  const trusted = () => fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
+  const routes = fetchRoutes.splice(0, fetchRoutes.length);
+  fetchRoutes.push(routes[0], ["/v1/sessions", { status: 409, body: { error: { code: "untrusted_checkout",
+    message: "Not started: o/r#7 comes from a fork." } } }]);
+  pull.data.pr = trusted();
+  await reopen();
+  // Between the panel's read and the launch the head moved to mallory's fork.
+  pull.data.pr = fork({ head_owner: "mallory" });
+  apiPaths.length = 0;
+  q("#gh-session-start").onclick();
+  await tick();
+  out.refusalShown = !d._html.includes("gh-trust") && text().includes("Not started: o/r#7 comes from a fork.");
+  out.refusedRereads = apiPaths.includes("/v1/pulls/o/r/7?refresh=1");
+  q("#gh-session-start").onclick();
+  await tick();
+  out.refusedThenAsks = d._html.includes("gh-trust");
+  out.refusedNamesTheFreshRead = text().includes("its branch lives in mallory's fork");
+  // A fresh read that still says trusted, against the hub's refusal:
+  // the confirm claims no source.
+  pull.data.pr = trusted();
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.refusedUnknownSource = d._html.includes("gh-trust")
+    && text().includes("SWE couldn't check where this pull request comes from")
+    && text().includes("SWE couldn't read o/r#7 to check where its code comes from");
+  fetchRoutes.length = 0;
+  fetchRoutes.push(...routes);
+
+  // Someone else's fork under a maintainer's PR names both.
+  pull.data.pr = fork({ author: "alice", head_owner: "mallory", association: "OWNER" });
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.bothNamed = text().includes("#7 is by alice, and its branch lives in mallory's fork, which o/r doesn't control.");
+
+  // A login is data: markup in one never reaches the sheet as markup.
+  pull.data.pr = fork({ author: "<img src=x>", head_owner: "<b>x</b>" });
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.escaped = !d._html.includes("<img src=x>") && !d._html.includes("<b>x</b>")
+    && d._html.includes("&lt;img src=x&gt;");
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+# tasks.js: a pull task's New agent session asks the same way before
+# POST /v1/pulls/<o>/<r>/<n>/open; an issue task never reads the PR.
+TASKS_TRUST_FLOW = TRUST_SETUP + r"""
+const el = (id) => document.getElementById(id);
+const task = (kind, ref) => ({ id: `github:${kind}:o/r:${ref}`, source: "github", kind, ref,
+  title: "Fix the bug", repo: "o/r", state: "open", status: "Open",
+  sessions: [], launches: [], session_rows: [], launch_rows: [] });
+apiAnswers.push(
+  ["/v1/app/tasks?harnesses=1", { status: 200, data: { machine: "hub", harnesses } }],
+  ["/v1/app/tasks", { status: 200, data: { machine: "hub", github: { status: "ok" },
+    tasks: [task("pull", "7"), task("issue", "5")] } }],
+  ["/v1/pulls/o/r/7", pull],
+  ["/v1/launches/", { status: 200, data: { state: "untracked" } }]);
+fetchRoutes.push(
+  ["/v1/pulls/o/r/7/open", { status: 202, body: { launch_id: "L1", state: "pending" } }],
+  ["/v1/issues/resolve", { status: 202, body: { launch_id: "L2", state: "pending" } }]);
+(async () => {
+  const text = () => unesc(panel.innerHTML);
+  const asking = () => panel.innerHTML.includes("gh-trust");
+  const opens = () => posts("/v1/pulls/o/r/7/open");
+  const reopen = async (id) => {
+    location.hash = "#/tasks?task=" + id;
+    PAGES.tasks();
+    await tick();
+    if (el("tk-trust-cancel")) { el("tk-trust-cancel").onclick(); await tick(); }
+    if (el("tk-new-cancel")) { el("tk-new-cancel").onclick(); await tick(); }
+    el("tk-new").onclick();
+    await tick();
+  };
+
+  pull.data.pr = fork();
+  await reopen("github:pull:o/r:7");
+  out.readsTrust = apiPaths.includes("/v1/pulls/o/r/7");
+  el("tk-new-start").onclick();
+  await tick();
+  out.asks = asking();
+  out.words = text().includes("This pull request comes from a fork") && text().includes(SOURCE + RUNS);
+  out.buttons = [!!el("tk-trust-cancel"), !!el("tk-trust-go"), !el("tk-new-start")];
+  out.fieldsHeld = el("tk-harness").disabled && el("tk-prompt").disabled;
+  out.nothingBeforeConfirm = opens().length === 0;
+  el("tk-trust-cancel").onclick();
+  await tick();
+  out.cancelBack = !asking() && !!el("tk-new-start") && !el("tk-new-start").disabled && opens().length === 0;
+  el("tk-new-start").onclick();
+  await tick();
+  el("tk-trust-go").onclick();
+  await tick();
+  const anyway = opens().pop();
+  out.anywayBody = anyway && [anyway.body.trust_checkout, anyway.body.harness];
+  out.confirmGone = !asking();
+
+  pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
+  await reopen("github:pull:o/r:7");
+  el("tk-new-start").onclick();
+  await tick();
+  out.trustedNoAsk = !asking() && opens().length === 2;
+  out.trustedNoKey = !("trust_checkout" in opens().pop().body);
+
+  pull.data.pr = null;
+  await reopen("github:pull:o/r:7");
+  el("tk-new-start").onclick();
+  await tick();
+  out.unreadAsks = asking() && opens().length === 2
+    && text().includes("SWE couldn't read o/r#7 to check where its code comes from");
+
+  // The hub's own check wins. The panel read the PR as trusted, the
+  // open settles failed, and the PR is a fork's by the next Start: it
+  // reads again, past the hub's cache, and asks.
+  pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
+  await reopen("github:pull:o/r:7");
+  const launches = apiAnswers.find(([p]) => p === "/v1/launches/");
+  launches[1] = { status: 200, data: { state: "failed", note: "Not started: o/r#7 comes from a fork." } };
+  const sentBefore = opens().length;
+  el("tk-new-start").onclick();
+  await tick();
+  out.failedShown = !asking() && opens().length === sentBefore + 1
+    && text().includes("The session didn't start: Not started: o/r#7 comes from a fork.");
+  pull.data.pr = fork();
+  apiPaths.length = 0;
+  el("tk-new-start").onclick();
+  await tick();
+  out.failedThenRereads = apiPaths.includes("/v1/pulls/o/r/7?refresh=1");
+  out.failedThenAsks = asking() && opens().length === sentBefore + 1;
+  launches[1] = { status: 200, data: { state: "untracked" } };
+
+  // An issue resolves on a branch of the repo: no PR read, no confirm.
+  apiPaths.length = 0;
+  await reopen("github:issue:o/r:5");
+  el("tk-new-start").onclick();
+  await tick();
+  out.issueNoRead = !apiPaths.some((p) => p.startsWith("/v1/pulls/"));
+  const resolved = posts("/v1/issues/resolve").pop();
+  out.issueStarts = !asking() && !!resolved && !("trust_checkout" in resolved.body);
   process.stdout.write(JSON.stringify(out));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -909,6 +1206,58 @@ class TestLaunchModelMenu(unittest.TestCase):
         self.assertEqual(out["freshPrefill"], "gpt-5-codex")
         self.assertTrue(out["boxGone"])
         self.assertTrue(out["errorShown"], "the refusal should show in the sheet")
+
+    def assert_trust_confirm(self, out: dict):
+        """Open in session on a PR the hub doesn't trust: the shared
+        contract of the Repositories sheet and the Tasks page."""
+        self.assertTrue(out["readsTrust"], "the panel reads GET /v1/pulls/<o>/<r>/<n>")
+        self.assertTrue(out["asks"], "Start on an untrusted PR shows the confirm")
+        self.assertTrue(out["words"], "the confirm names the author, the fork, the harness and the machine")
+        self.assertTrue(all(out["buttons"]), "Cancel and Open anyway take the Start row's place")
+        self.assertTrue(out["fieldsHeld"], "the picks hold still while the confirm is up")
+        self.assertTrue(out["nothingBeforeConfirm"], "nothing is posted before the confirm")
+        self.assertTrue(out["cancelBack"], "Cancel puts the panel back and sends nothing")
+        self.assertTrue(out["confirmGone"])
+        self.assertTrue(out["trustedNoAsk"], "a trusted PR starts with no extra step")
+        self.assertTrue(out["trustedNoKey"], "a trusted PR's launch carries no trust_checkout key")
+        self.assertTrue(out["unreadAsks"], "a PR the hub couldn't read asks too")
+
+    def test_repositories_untrusted_pr_asks_before_the_checkout(self):
+        out = self.run_flow("repositories.js", REPOS_TRUST_FLOW)
+        self.assert_trust_confirm(out)
+        self.assertTrue(out["quietBeforeStart"], "no warning until Start is pressed")
+        self.assertTrue(out["title"])
+        self.assertTrue(out["cancelFocused"], "the confirm opens with focus on Cancel")
+        self.assertTrue(out["cancelSentNothing"])
+        self.assertTrue(out["asksAgain"], "a second Start asks again")
+        self.assertTrue(out["worktreeAfterConfirm"], "the checkout is made only after Open anyway")
+        self.assertEqual(out["anywayBody"], [True, "/tmp/wt", "claude"],
+                         "only Open anyway sends trust_checkout: true")
+        self.assertTrue(out["oldHubAsks"], "a hub too old to say reads as untrusted")
+        self.assertTrue(out["unreadWords"])
+        self.assertTrue(out["failedReadAsks"], "a failed read asks")
+        self.assertTrue(out["waitsForRead"], "Start before the read lands posts nothing")
+        self.assertTrue(out["secondStartWhileChecking"], "a second Start while checking posts nothing")
+        self.assertTrue(out["readLandsThenAsks"], "the read landing untrusted brings the confirm")
+        self.assertTrue(out["refusalShown"], "the hub's 409 note shows")
+        self.assertTrue(out["refusedThenAsks"], "after the hub's refusal the next Start asks")
+        self.assertTrue(out["refusedRereads"], "the refusal makes the panel read the PR again, past the cache")
+        self.assertTrue(out["refusedNamesTheFreshRead"], "the confirm names what the fresh read found")
+        self.assertTrue(out["refusedUnknownSource"],
+                        "a fresh read that disagrees with the refusal claims no source")
+        self.assertTrue(out["bothNamed"], "the author and the fork's owner are both named")
+        self.assertTrue(out["escaped"], "logins are escaped")
+
+    def test_tasks_untrusted_pull_asks_before_the_open(self):
+        out = self.run_flow("tasks.js", TASKS_TRUST_FLOW)
+        self.assert_trust_confirm(out)
+        self.assertEqual(out["anywayBody"], [True, "claude"],
+                         "only Open anyway sends trust_checkout: true")
+        self.assertTrue(out["failedShown"], "a failed launch shows the hub's note")
+        self.assertTrue(out["failedThenRereads"], "the next Start reads the PR again, past the cache")
+        self.assertTrue(out["failedThenAsks"], "and asks when the PR is no longer trusted")
+        self.assertTrue(out["issueNoRead"], "an issue task never reads a PR")
+        self.assertTrue(out["issueStarts"], "an issue starts as it always did")
 
     def test_repositories_resolve_issue(self):
         out = self.run_flow("repositories.js", ISSUE_FLOW)

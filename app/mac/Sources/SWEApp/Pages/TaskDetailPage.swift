@@ -32,6 +32,18 @@ struct TaskDetailPage: View {
     /// The running launch, so going back stops it before it can open a
     /// chat under a view that is gone.
     @State private var launchTask: Task<Void, Never>?
+    /// Start is reading a pull task's PR before it opens it.
+    @State private var checkingTrust = false
+    /// The Open-anyway confirm for a pull task whose checkout the hub
+    /// doesn't trust: what the hub read, nil for a PR it couldn't read.
+    @State private var trustAsk: TrustAsk?
+
+    /// One confirm: the PR it is about, as read when Start was pressed.
+    private struct TrustAsk {
+        let repo: String
+        let number: Int
+        let source: PrTrust.Source?
+    }
 
     // The Link session panel.
     /// `GET /v1/sessions` rows for the picker; nil while asking.
@@ -266,9 +278,9 @@ struct TaskDetailPage: View {
                 .fixedSize(horizontal: false, vertical: true)
             LaunchStatus(flow: flow)
             HStack(spacing: 8) {
-                LaunchFormButtons(flow: flow, ready: harness != nil, startTip: "Start the session",
+                LaunchFormButtons(flow: flow, ready: harness != nil && !checkingTrust, startTip: "Start the session",
                               cancel: { launchTask?.cancel(); panel = nil },
-                              start: { launchTask = Task { await start(task) } })
+                              start: { launchTask = Task { await startChecked(task) } })
             }
         }
         .padding(12)
@@ -276,6 +288,24 @@ struct TaskDetailPage: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius)
             .strokeBorder(Theme.borderStrong, lineWidth: 1))
         .onChange(of: harness) { prefillModel() }
+        // A pull task whose checkout the hub doesn't trust (a fork's
+        // branch): the hub starts nothing without `trust_checkout`,
+        // which only "Open anyway" sends.
+        .alert(PrTrust.title(trustAsk?.source),
+               isPresented: Binding(get: { trustAsk != nil },
+                                    set: { if !$0 { trustAsk = nil } }),
+               presenting: trustAsk) { ask in
+            Button(PrTrust.confirmButton, role: .destructive) {
+                // The owner's word is for the PR the confirm named.
+                guard task.kind == "pull", task.repo == ask.repo, task.number == ask.number else { return }
+                launchTask = Task { await start(task, trustCheckout: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { ask in
+            Text(PrTrust.message(repo: ask.repo, number: ask.number, source: ask.source,
+                                 harness: pickedHarness?.displayName ?? harness ?? "The harness",
+                                 place: .hub(model.machine)))
+        }
     }
 
     private func harnessUntracked(_ offered: [HubTaskHarness]) -> Bool {
@@ -328,11 +358,36 @@ struct TaskDetailPage: View {
         }
     }
 
+    /// Start: a pull task's PR is read first (`GET /v1/pulls/<o>/<r>/<n>`),
+    /// and one whose checkout the hub doesn't trust asks before
+    /// anything is posted. A read that fails asks too. An issue, and a
+    /// trusted PR, start at once.
+    private func startChecked(_ task: HubTaskRow) async {
+        guard task.kind == "pull" else { return await start(task, trustCheckout: false) }
+        guard let repo = task.repo, let number = task.number else { return }
+        let parts = repo.split(separator: "/", maxSplits: 1).map(String.init)
+        var source: PrTrust.Source?
+        if parts.count == 2 {
+            checkingTrust = true
+            source = try? await app.hub.withClient {
+                try await $0.pullTrust(owner: parts[0], repo: parts[1], number: number)
+            }
+            checkingTrust = false
+        }
+        guard !Task.isCancelled else { return }
+        if PrTrust.asks(source) {
+            trustAsk = TrustAsk(repo: repo, number: number, source: source)
+        } else {
+            await start(task, trustCheckout: false)
+        }
+    }
+
     /// Resolve an issue or open a pull on the hub: both routes stamp
     /// the launch's `origin`, so the adopted session links itself to
     /// this task. A started key swaps the page for the chat; any other
-    /// outcome reloads so the launch rows catch up.
-    private func start(_ task: HubTaskRow) async {
+    /// outcome reloads so the launch rows catch up. `trustCheckout` is
+    /// true only from the confirm's "Open anyway".
+    private func start(_ task: HubTaskRow, trustCheckout: Bool) async {
         guard let harness, let repo = task.repo, let number = task.number else { return }
         let hub = app.hub
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,7 +404,8 @@ struct TaskDetailPage: View {
                         return try await client.openPull(owner: parts[0], repo: parts[1],
                                                          number: number, harness: harness,
                                                          prompt: text.isEmpty ? nil : text,
-                                                         model: launchModel)
+                                                         model: launchModel,
+                                                         trustCheckout: trustCheckout)
                     }
                     return try await client.resolveIssue(repo: repo, number: number, harness: harness,
                                                          prompt: text.isEmpty ? nil : text, context: nil,
