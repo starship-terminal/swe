@@ -1374,7 +1374,10 @@ class RemoteAgent:
                     {"launch_id": lid},
                 ))
         body = {"machine_id": self.machine_id,
-                "rows": self._fit_rows(rows)}
+                "rows": self._fit_rows(rows),
+                # Harnesses this machine hasn't read yet: the hub keeps
+                # what it stored of them rather than drop it.
+                "loading_harnesses": self.catalog.loading_harnesses()}
         # The "/" menu's custom commands live on this machine's disk; send
         # them only when they changed, so the 10 s push stays small.
         try:
@@ -1413,8 +1416,10 @@ class RemoteAgent:
         and the hub never heard of a new session. Rows come newest
         first, so the oldest are the ones left out.
         """
-        base = len(json.dumps({"machine_id": self.machine_id, "rows": []},
-                              ensure_ascii=False).encode("utf-8"))
+        base = len(json.dumps({
+            "machine_id": self.machine_id, "rows": [],
+            "loading_harnesses": self.catalog.loading_harnesses(),
+        }, ensure_ascii=False).encode("utf-8"))
         total = base
         for n, row in enumerate(rows):
             # _post's json.dumps puts ", " between rows.

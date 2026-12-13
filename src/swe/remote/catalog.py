@@ -537,12 +537,17 @@ _PANE_NAME = re.compile(r"(?:swe|qv)-[0-9a-f]{1,32}")
 
 
 def merge_remote_rows(
-    home: Path | None, machine_id: str, rows: list[dict]
+    home: Path | None, machine_id: str, rows: list[dict],
+    loading: list[str] | None = None,
 ) -> list[dict]:
     """Persist a satellite's catalog push; rows get ``@mid`` keys.
 
     The file lets the hub keep showing a sleeping satellite's sessions
-    (marked offline) instead of dropping them on restart.
+    (marked offline) instead of dropping them on restart. ``loading``
+    names the harnesses the satellite hasn't read yet (``*``: none
+    read): the rows stored for those stay unless the push carries them,
+    so a satellite that has just started, or whose parser fails, doesn't
+    make its sessions look gone.
     """
     out = []
     for row in rows:
@@ -559,6 +564,9 @@ def merge_remote_rows(
         if "tmux" in row and not _PANE_NAME.fullmatch(str(row["tmux"] or "")):
             del row["tmux"]
         out.append(row)
+    if loading:
+        out += _stored_rows_of(home, machine_id, set(loading),
+                               {row["key"] for row in out})
     path = _satellite_dir(home)
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -568,6 +576,28 @@ def merge_remote_rows(
         )
     except OSError:
         pass
+    return out
+
+
+def _stored_rows_of(home: Path | None, machine_id: str, harnesses: set[str],
+                    skip: set[str]) -> list[dict]:
+    """The rows stored for ``machine_id`` whose harness is in
+    ``harnesses`` (``*``: every row), less the keys in ``skip``."""
+    path = _satellite_dir(home) / f"{_safe_mid(machine_id)}.json"
+    try:
+        stored = json.loads(path.read_text()).get("rows") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for row in stored:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "")
+        local, mid = protocol.split_remote_key(key)
+        if mid != machine_id or key in skip:
+            continue
+        if "*" in harnesses or local.partition(":")[0] in harnesses:
+            out.append(row)
     return out
 
 
@@ -983,6 +1013,17 @@ class Catalog:
             return sessions
         return sorted(sessions + kept, key=lambda s: s.timestamp,
                       reverse=True)
+
+    def loading_harnesses(self) -> list[str]:
+        """The harnesses whose sessions the rows may lack because no read
+        has listed them yet: ``["*"]`` before any read has finished, else
+        those whose parser has failed on every read (for up to
+        KEEP_FAILED_S). A client keeps what it held of these rather than
+        drop it (``GET /v1/sessions``'s ``loading_harnesses``)."""
+        never_read = self._never_read
+        if never_read is None:
+            return ["*"]
+        return sorted(never_read)
 
     @property
     def read_once(self) -> bool:

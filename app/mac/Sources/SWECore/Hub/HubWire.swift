@@ -102,6 +102,46 @@ struct HubSessionsResponse: Decodable {
     let sessions: [HubSessionRow]
     /// The same list `GET /v1/machines` answers; nil from an older hub.
     let machines: [HubMachine]?
+    /// The hub's own harnesses no read has listed yet; nil from an older hub.
+    let loadingHarnesses: [String]?
+}
+
+/// `GET /v1/sessions?partial=1`: the hub's rows, its machines, and the
+/// harnesses of its own sessions it hasn't read yet (`*`: none read, as
+/// just after it starts). Rows of those may be missing from `sessions`
+/// though the sessions exist.
+public struct HubSessionList: Sendable {
+    public var sessions: [HubSessionRow]
+    public var machines: [HubMachine]
+    public var loadingHarnesses: [String]
+
+    public init(sessions: [HubSessionRow], machines: [HubMachine] = [], loadingHarnesses: [String] = []) {
+        self.sessions = sessions
+        self.machines = machines
+        self.loadingHarnesses = loadingHarnesses
+    }
+
+    /// Whether `key` (a hub key) belongs to a harness the hub hasn't read
+    /// yet, so its absence from `sessions` proves nothing. Satellite keys
+    /// (`…@machine`) never do: the hub keeps those rows itself.
+    public func isLoading(_ key: String) -> Bool {
+        Self.isLoading(key, loadingHarnesses)
+    }
+
+    static func isLoading(_ key: String, _ harnesses: [String]) -> Bool {
+        guard !harnesses.isEmpty, !key.contains("@") else { return false }
+        if harnesses.contains("*") { return true }
+        let harness = key.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        return harnesses.contains(harness)
+    }
+
+    /// `sessions`, plus each row of `previous` that it lacks only because
+    /// its harness is still loading: kept rather than dropped.
+    public func keeping(_ previous: [HubSessionRow]) -> [HubSessionRow] {
+        guard !loadingHarnesses.isEmpty else { return sessions }
+        let listed = Set(sessions.map(\.key))
+        return sessions + previous.filter { !listed.contains($0.key) && isLoading($0.key) }
+    }
 }
 
 /// `GET /v1/inbox`: sessions waiting on someone, with the approval's

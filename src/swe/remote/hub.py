@@ -1381,6 +1381,12 @@ class HubState:
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
 
+    def loading_harnesses(self) -> list[str]:
+        """``Catalog.loading_harnesses`` while the catalog loop runs; a
+        hub without one (tests, a satellite's state) has none."""
+        return self.catalog.loading_harnesses() \
+            if self._catalog_running else []
+
     def catalog_unlisted(self) -> bool:
         """True while the catalog loop runs but no read has finished:
         the rows are empty, so a whole list now would tell a client
@@ -2646,10 +2652,14 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/sessions":
             self._state.fresh_catalog()
-            if self._state.catalog_unlisted():
-                # An empty list would read as "every session is gone":
-                # clients drop open chats, staged files and read marks
-                # for rows it lacks. 503 keeps what they have.
+            # ``partial=1``: the client keeps the rows it held of each
+            # harness in ``loading_harnesses``, so a list that lacks them
+            # is safe to send it. Without it, a list before any read is
+            # 503: an empty one reads as "every session is gone" (clients
+            # drop open chats, staged files and read marks for rows it
+            # lacks).
+            partial = str((args.get("partial") or [""])[0]) in {"1", "true"}
+            if not partial and self._state.catalog_unlisted():
                 self._send_error(
                     503, "catalog_loading",
                     "the hub is still reading its sessions; try again "
@@ -2661,6 +2671,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "machines": list(
                     catalog_mod.peek_machines(self._state.home).values()
                 ),
+                "loading_harnesses": self._state.loading_harnesses(),
                 "server_time": time.time(),
             })
             return
@@ -2769,6 +2780,8 @@ class _Handler(BaseHTTPRequestHandler):
             body["machine"] = self._state.machine.get("name")
             body["sessions"] = readstate.annotate(
                 self._state.home, device_id, body.get("sessions") or [])
+            # The page keeps its rows of these and asks again shortly.
+            body["loading_harnesses"] = self._state.loading_harnesses()
             self._send_json(200, body)
             return
 
@@ -3095,7 +3108,11 @@ class _Handler(BaseHTTPRequestHandler):
                 k: (self._state.catalog.row_for(k) or {}).get("ownership")
                 for k in before
             }
-            catalog_mod.merge_remote_rows(self._state.home, mid, rows)
+            loading = body.get("loading_harnesses")
+            loading = [str(h) for h in loading if isinstance(h, str)] \
+                if isinstance(loading, list) else None
+            catalog_mod.merge_remote_rows(self._state.home, mid, rows,
+                                          loading=loading)
             stored = "slash" in body and slash.save_satellite(
                 self._state.home, mid, body["slash"])
             self._state.catalog.refresh()

@@ -191,7 +191,14 @@ struct HubClient: Sendable {
 
     // MARK: Routes
 
-    func sessions() async throws -> SessionsResponse { try await send(request("GET", "/v1/sessions")) }
+    func sessions() async throws -> SessionsResponse { try await sessions(partial: false) }
+
+    /// `GET /v1/sessions`. `partial`: the list even while the hub is
+    /// still reading some harnesses, with those named in
+    /// `loadingHarnesses`, for a caller that keeps what it held of them.
+    func sessions(partial: Bool) async throws -> SessionsResponse {
+        try await send(request("GET", "/v1/sessions", query: partial ? ["partial": "1"] : [:]))
+    }
 
     /// `GET /v1/inbox`: this device's undismissed pending rows — the
     /// hub already cut stale follow-ups/errors and applied dismissals.

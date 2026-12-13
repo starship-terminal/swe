@@ -601,6 +601,65 @@ class TestCatalogFailedReads(unittest.TestCase):
         return self.srv.request("GET", f"/v1/sessions/{key}/snapshot",
                                 headers=self.auth)
 
+    def _list(self, query=""):
+        status, data = self.srv.request("GET", f"/v1/sessions{query}",
+                                        headers=self.auth)
+        return status, json.loads(data)
+
+    def test_the_list_names_the_harnesses_still_loading(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "claude:r1"}])
+        # No catalog loop: nothing is loading.
+        self.assertEqual(self._list()[1]["loading_harnesses"], [])
+        state._catalog_running = True
+        real = HubState.fresh_catalog
+        state.fresh_catalog = lambda *a, **kw: real(state, timeout=0.1)
+        # Nothing read yet: 503 to a client that would drop rows, the
+        # satellite's rows and "*" to one that keeps them.
+        self.assertEqual(self._list()[0], 503)
+        self.raise_all = True
+        self.cat.refresh()
+        status, body = self._list("?partial=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["loading_harnesses"], ["*"])
+        self.assertEqual([r["key"] for r in body["sessions"]],
+                         ["claude:r1@sat1"])
+        self.raise_all = False
+        self.broken = {"claude"}
+        self.cat.refresh()
+        status, body = self._list()
+        self.assertEqual(status, 200)
+        self.assertEqual(body["loading_harnesses"], ["claude"])
+        self.broken = set()
+        self.cat.refresh()
+        self.assertEqual(self._list()[1]["loading_harnesses"], [])
+
+    def test_the_web_sessions_page_names_them_too(self):
+        state = self.srv.state
+        state._catalog_running = True
+        self.broken = {"claude"}
+        self.cat.refresh()
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["loading_harnesses"], ["claude"])
+
+    def test_a_satellite_push_keeps_its_loading_harnesses(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        self.assertEqual(push([{"key": "claude:a"}, {"key": "codex:b"}])[0],
+                         200)
+        self.assertEqual(push([{"key": "codex:b"}],
+                              loading_harnesses=["claude"])[0], 200)
+        self.assertIsNotNone(self.cat.row_for("claude:a@sat1"))
+        # Junk in the field is ignored, never trusted as a harness name.
+        self.assertEqual(push([{"key": "codex:b"}],
+                              loading_harnesses="claude")[0], 200)
+        self.assertIsNone(self.cat.row_for("claude:a@sat1"))
+
     def test_hub_answers_catalog_loading_for_a_harness_never_read(self):
         state = self.srv.state
         state._catalog_running = True

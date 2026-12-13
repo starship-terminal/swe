@@ -93,18 +93,25 @@ final class AppModel {
         let pinMark = pins.mark
         let attachedAtStart = Set(sessions.filter(\.isAttached).map(\.key))
         do {
-            async let s = client.sessions()
+            async let s = client.sessions(partial: true)
             // done=1 so the Inbox's "Finished today" rows ship with it.
             async let i = client.inbox(done: true)
             let (sessionsBody, inboxBody) = try await (s, i)
             guard hub == pairedAtStart else { return }
-            let fetched = pins.overlay(sessionsBody.sessions, fetchedFrom: pinMark)
+            // A harness the hub hasn't read yet is missing from the list,
+            // not gone: what the last poll held of it stays.
+            let fetched = pins.overlay(sessionsBody.keeping(sessions), fetchedFrom: pinMark)
             applyLists(sessions: fetched, machines: sessionsBody.machines, inbox: inboxBody.items,
                        attachedAtStart: attachedAtStart)
             rememberName(machines.first?.displayName, of: pairedAtStart)
-            if let paired = pairedAtStart {
+            // Before the hub has read anything the list says nothing
+            // about this machine's sessions: the widget keeps its last
+            // snapshot, and a first load with nothing yet keeps loading.
+            let readNothing = sessionsBody.loadingHarnesses?.contains("*") == true
+            if let paired = pairedAtStart, !readNothing {
                 widgets?.publish(hubId: paired.id, hubName: hubName, sessions: sessions, inbox: inbox)
             }
+            if readNothing && sessions.isEmpty { return }
         } catch is CancellationError {
             // The app left the screen, or another hub went on it: not a
             // hub that can't be reached.

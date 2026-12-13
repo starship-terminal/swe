@@ -251,6 +251,29 @@ struct SessionsResponse: Codable {
     let sessions: [SessionRow]
     let machines: [Machine]?
     let serverTime: Double?
+    /// With `partial=1`: the hub's own harnesses it hasn't read yet (`*`:
+    /// none read, as just after it starts). Their sessions may be missing
+    /// from `sessions` though they exist. Nil from an older hub.
+    var loadingHarnesses: [String]? = nil
+
+    /// Whether `key`'s absence proves nothing: its harness is still
+    /// loading on the hub. Satellite keys (`…@machine`) never are: the hub
+    /// keeps those rows itself.
+    func isLoading(_ key: String) -> Bool {
+        let harnesses = loadingHarnesses ?? []
+        guard !harnesses.isEmpty, !key.contains("@") else { return false }
+        if harnesses.contains("*") { return true }
+        let harness = key.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        return harnesses.contains(harness)
+    }
+
+    /// `sessions`, plus each of `previous` it lacks only because its
+    /// harness is still loading: kept rather than dropped.
+    func keeping(_ previous: [SessionRow]) -> [SessionRow] {
+        guard !(loadingHarnesses ?? []).isEmpty else { return sessions }
+        let listed = Set(sessions.map(\.key))
+        return sessions + previous.filter { !listed.contains($0.key) && isLoading($0.key) }
+    }
 }
 
 /// One `GET /v1/inbox` row. The hub applies its cutoff and this

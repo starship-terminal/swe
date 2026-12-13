@@ -145,6 +145,63 @@ extension HubStubbed {
         #expect(Array(waits.withLock { $0 }.prefix(2)) == [.seconds(1), .seconds(1)])
     }
 
+    @Test func aHarnessStillLoadingKeepsItsRowsAndOpensItsChats() async throws {
+        let hub = try local()
+        let answers = Mutex<[(Int, Data)]>([
+            (200, Data(#"{"sessions": [{"key": "claude:a", "pinned": true, "pinned_at": 1}, {"key": "codex:b"}, {"key": "claude:r@sat1"}]}"#.utf8)),
+            // The hub restarted and its claude parser fails: no claude rows.
+            (200, Data(#"{"sessions": [{"key": "codex:c"}], "loading_harnesses": ["claude"]}"#.utf8)),
+            (200, Data(#"{"sessions": [{"key": "codex:c"}], "loading_harnesses": []}"#.utf8)),
+        ])
+        HubStub.requests = []
+        HubStub.handler = { _ in answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+        let waits = Mutex<[Duration]>([])
+        hub.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await hub.refreshKeys()
+        await hub.refreshKeys()
+        #expect(HubStub.requests.allSatisfy { HubStub.query($0)["partial"] == "1" })
+        // Its claude row stays with its pin; codex:b is gone (codex was
+        // read); the satellite row is the hub's to keep, not ours.
+        #expect(hub.keys == .known(["claude:a", "codex:c"]))
+        #expect(hub.overlay["claude:a"]?.pinned == true)
+        #expect(hub.loadingHarnesses == ["claude"])
+        #expect(hub.opensChat("claude:new"))
+        #expect(!hub.opensChat("codex:b"))
+        #expect(!hub.opensChat("claude:gone@sat1"))
+        // It asks again, and once claude is read the list is the truth.
+        await hub.catalogRetry?.value
+        #expect(hub.keys == .known(["codex:c"]))
+        #expect(!hub.opensChat("claude:new"))
+        #expect(waits.withLock { $0 } == [.seconds(1)])
+    }
+
+    @Test func nothingReadYetOpensEveryLocalChat() async throws {
+        let hub = try local()
+        HubStub.requests = []
+        HubStub.handler = { _ in
+            (200, Data(#"{"sessions": [{"key": "claude:r@sat1"}], "loading_harnesses": ["*"]}"#.utf8))
+        }
+        hub.catalogRetryDelays = []
+        await hub.refreshKeys()
+        #expect(hub.keys == .known(["claude:r@sat1"]))
+        #expect(hub.opensChat("claude:a"))
+        #expect(hub.opensChat("codex:b"))
+        #expect(!hub.opensChat("claude:x@sat1"))
+    }
+
+    @Test func keepingFollowsTheHarnessesNamed() {
+        let previous = [HubSessionRow(key: "claude:a"), HubSessionRow(key: "codex:b"), HubSessionRow(key: "claude:r@m2")]
+        let fresh = [HubSessionRow(key: "codex:c")]
+        func keys(_ loading: [String]) -> [String] {
+            HubSessionList(sessions: fresh, loadingHarnesses: loading).keeping(previous).map(\.key)
+        }
+        #expect(keys([]) == ["codex:c"])
+        #expect(keys(["claude"]) == ["codex:c", "claude:a"])
+        #expect(keys(["*"]) == ["codex:c", "claude:a", "codex:b"])
+        #expect(HubSessionList(sessions: [HubSessionRow(key: "claude:a")], loadingHarnesses: ["claude"])
+            .keeping(previous).map(\.key) == ["claude:a"])
+    }
+
     @Test func theSessionsPageStopsAskingAfterEveryWait() async throws {
         let hub = try local()
         HubStub.requests = []

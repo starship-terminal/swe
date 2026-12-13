@@ -146,6 +146,36 @@ class TestRemoteCatalog(unittest.TestCase):
         loaded = catalog_mod.load_remote_rows(self.home)
         self.assertEqual([r["key"] for r in loaded], ["claude:a@m1"])
 
+    def test_merge_keeps_stored_rows_of_harnesses_still_loading(self):
+        # A satellite that has just started, or whose parser fails,
+        # pushes a list without those sessions: they are not gone.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "claude:b"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m2", [{"key": "claude:z"}])
+
+        def keys(mid="m1"):
+            return sorted(r["key"] for r in catalog_mod.load_remote_rows(
+                self.home) if r["machine_id"] == mid)
+        out = catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "codex:y", "title": "new"}],
+            loading=["claude"])
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # A row the push carries wins over the stored one.
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:a", "title": "fresh"}],
+            loading=["*"])
+        rows = {r["key"]: r for r in catalog_mod.load_remote_rows(self.home)}
+        self.assertEqual(rows["claude:a@m1"]["title"], "fresh")
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # Read everything: the push is the whole truth again.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}],
+                                      loading=[])
+        self.assertEqual(keys(), ["claude:a@m1"])
+        # Another machine's rows are never touched.
+        self.assertEqual(keys("m2"), ["claude:z@m2"])
+
     def test_merge_keeps_only_pane_names_supervise_makes(self):
         """A satellite's tmux name lands in web markup and a pasted shell
         line, so anything but ``swe-<hex>`` (or a pre-rename satellite's
@@ -1787,6 +1817,23 @@ class TestAgentEdges(unittest.TestCase):
             self.assertTrue(ag._push_catalog())
         self.assertEqual(calls[0][1], "/v1/agent/catalog")
         self.assertEqual(calls[0][3]["machine_id"], ag.machine_id)
+        self.assertEqual(calls[0][3]["loading_harnesses"], [])
+
+    def test_push_catalog_names_harnesses_this_machine_hasnt_read(self):
+        from swe.sessions import failures
+        ag = self._agent()
+
+        def fetch():
+            failures.record("codex", RuntimeError("bad transcript"))
+            return []
+        ag.catalog._fetch = fetch
+        ag.catalog._status_of = lambda ss: []
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["codex"])
 
     def test_push_catalog_trims_oldest_rows_to_fit(self):
         # Rows over the hub's 4 MiB body cap were refused whole, every
@@ -1815,8 +1862,10 @@ class TestAgentEdges(unittest.TestCase):
     def test_fit_rows_is_exact_at_the_cap(self):
         ag = self._agent()
         rows = [{"key": f"k{i}"} for i in range(3)]
-        exact = len(json.dumps({"machine_id": ag.machine_id, "rows": rows},
-                               ensure_ascii=False).encode())
+        exact = len(json.dumps({
+            "machine_id": ag.machine_id, "rows": rows,
+            "loading_harnesses": ag.catalog.loading_harnesses(),
+        }, ensure_ascii=False).encode())
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact):
             self.assertEqual(ag._fit_rows(rows), rows)
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact - 1), \

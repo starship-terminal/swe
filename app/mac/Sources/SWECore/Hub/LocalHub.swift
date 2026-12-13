@@ -97,6 +97,10 @@ public final class LocalHub {
     }
 
     public private(set) var keys: Keys = .unknown
+    /// The hub's own harnesses it hasn't read yet, from the same read as
+    /// `keys` (`*`: none read): their rows from the read before stay, and
+    /// a click on one of their sessions opens the chat, which waits.
+    public private(set) var loadingHarnesses: [String] = []
 
     /// The model of each listed session's newest reply, by hub key, from
     /// the same read as `keys`. A session whose model the hub doesn't know
@@ -268,8 +272,12 @@ public final class LocalHub {
         let mark = pins.mark
         let metaMark = metaClock
         do {
-            let (rows, machines) = try await client.sessionsAndMachines()
-            catalogRetriesLeft = nil
+            let list = try await client.sessionList()
+            // A harness the hub hasn't read yet is missing from the list,
+            // not gone: what the last read held of it stays.
+            let rows = list.keeping(hubRows)
+            let machines = list.machines
+            loadingHarnesses = list.loadingHarnesses
             hubRows = rows
             hubMachines = machines
             keys = .known(Set(rows.map(\.key)))
@@ -292,6 +300,11 @@ public final class LocalHub {
             metaLog.removeAll { $0.at <= metaMark }
             unread.reconcile(rows)
             overlay = read
+            if list.loadingHarnesses.isEmpty {
+                catalogRetriesLeft = nil
+            } else {
+                askAgainWhileLoading()
+            }
         } catch let error as HubError where error.isCatalogLoading {
             // A hub that has just started and hasn't read its sessions
             // yet: what it listed before still stands, so the rows, pins
@@ -341,6 +354,7 @@ public final class LocalHub {
 
     /// What the last read of the hub's rows said, gone with the hub.
     private func forgetRows() {
+        loadingHarnesses = []
         models = [:]
         overlay = HubSessionOverlay()
         hubRows = []
@@ -357,7 +371,7 @@ public final class LocalHub {
         switch keys {
         case .unknown: true
         case .unavailable: false
-        case .known(let known): known.contains(key)
+        case .known(let known): known.contains(key) || HubSessionList.isLoading(key, loadingHarnesses)
         }
     }
 }
