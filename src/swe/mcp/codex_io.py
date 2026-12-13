@@ -339,8 +339,11 @@ def load_codex_servers(path: Path = CODEX_CONFIG) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        text = path.read_text()
-    except OSError as exc:
+        # UTF-8 whatever the locale: it is what the writer emits.
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        # Bytes that do not decode are a file that cannot be read, as for
+        # ``load_json``: never an empty one, and never a crash mid-sync.
         raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
     _, region, _ = split_codex_toml(text)
     return parse_codex_mcp_region(region)
@@ -360,7 +363,10 @@ def save_codex_servers(servers: dict[str, dict], path: Path = CODEX_CONFIG) -> b
     be parsed: the merge would otherwise replace the whole block and wipe
     the entries the file really holds.
     """
-    text = path.read_text() if path.exists() else ""
+    try:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+    except (OSError, UnicodeError) as exc:
+        raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
     _, existing_region, _ = split_codex_toml(text)
     parse_codex_mcp_region(existing_region)  # raises CorruptConfigurationError
     final = apply_merges(text, servers)

@@ -518,6 +518,24 @@ above after the write.
   "error"}]` naming each harness whose file did not take it, since the hub
   did change. `install` and `uninstall` answer 409 `not_installed` when
   warp-gate is not on PATH.
+
+  Each row of `harnesses`, in a preview and in apply's answer, carries
+  `rules`: null for a harness swe writes no allow rules for, else
+  `{"path", "added", "removed", "unwritable"}`: the file that holds the
+  harness's allow rules, the rules the sync adds and removes (G36) as
+  that file spells them, and the file's path again when sync could not
+  write it (in a preview, could not read it).
+  The sheet lists them ("Adds allow rules", "Removes allow rules"), and a
+  row whose rules alone change counts as a file that changes. The mode
+  dialog's one-line rows say the same in words ("Adds warp-gate, removes 5
+  per-server entries, removes 1 allow rule"). The rules
+  are part of the fingerprint. When apply's sync could not take a rule
+  out (`unwritable` set and `removed` not empty), that harness is in
+  `failed` and `error` names the rule and the file: the tools it allows
+  may still run without a prompt. The sync goes on to the other harnesses,
+  the row reads "Not updated" with "Still allowed without a prompt", and
+  the strip offers Finish the sync until a run takes the rule out. A rule
+  that could not be added fails nothing: the row says "Add by hand".
 - `gateway_connect`: `{"harnesses": [...], "connect": true | false}`,
   `swe mcp gateway connect` / `disconnect`. Answers `synced`, `failed`
   (the command exits 1 with its document when any failed), `harnesses`

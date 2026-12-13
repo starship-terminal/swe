@@ -1494,12 +1494,16 @@ extension SweClient {
     /// The sync of one hub server into `harnesses` (every harness when
     /// empty), replacing the entry each holds. See `gatewaySync(dryRun:)`
     /// for `assuming`.
+    ///
+    /// Each sync here is read with `allowFailure`: a run that finished and
+    /// left an allow rule it should have taken out exits 1 with its report,
+    /// which names the rule file (`permissions.unwritable`).
     public func gatewaySync(server: String, harnesses: [String], dryRun: Bool,
                             assuming: [String] = []) async throws -> McpSyncReport {
         var args = ["mcp", "sync", McpServer.hubSource] + (harnesses.isEmpty ? ["--all"] : harnesses)
         args += ["--only=" + McpServer.onlyPattern(for: server), "--force", "--no-adopt"]
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 
     /// The hub sync that follows a gateway change, across every harness.
@@ -1510,7 +1514,7 @@ extension SweClient {
     public func gatewaySync(dryRun: Bool, assuming: [String] = []) async throws -> McpSyncReport {
         var args = ["mcp", "sync", McpServer.hubSource, "--all", "--force", "--no-adopt"]
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 
     /// The sync a gateway change owes: the gateway's own entries in every
@@ -1523,7 +1527,7 @@ extension SweClient {
         var args = ["mcp", "sync", McpServer.hubSource, "--all", "--gateway-only"]
         if let server { args += ["--only=" + McpServer.onlyPattern(for: server)] }
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 }
 
@@ -1752,9 +1756,8 @@ public final class WarpGateModel {
                 let stuck = report?.targets.filter { $0.permissions?.unwritable != nil } ?? []
                 if !stuck.isEmpty {
                     await load(swe: swe)
-                    throw WarpGateFailure(message: stuck.map {
-                        "\(HarnessMark($0.name).name) could not write its allow rules in \($0.permissions?.unwritable ?? "")."
-                    }.joined(separator: " ") + " Make the file writable, then finish the sync.")
+                    throw WarpGateFailure(message: stuck.map(Self.stuckRules).joined(separator: " ")
+                                          + " Make the file writable, then finish the sync.")
                 }
                 owed = nil
             }
@@ -1767,6 +1770,17 @@ public final class WarpGateModel {
             await load(swe: swe)
             throw error
         }
+    }
+
+    /// What to say of a harness whose rule file a sync could not write:
+    /// the file, and any rule the sync should have taken out, which still
+    /// lets its tools run without a prompt.
+    static func stuckRules(_ target: McpSyncReport.Target) -> String {
+        let name = HarnessMark(target.name).name
+        let said = "\(name) could not write its allow rules in \(target.permissions?.unwritable ?? "")."
+        guard let left = target.permissions?.removed, !left.isEmpty else { return said }
+        // "May": a file that could not be read may no longer hold them.
+        return said + " May still be allowed without a prompt: \(left.joined(separator: ", "))."
     }
 
     /// Shares or unshares a service where no harness file has to change.
