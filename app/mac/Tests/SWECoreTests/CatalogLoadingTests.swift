@@ -75,18 +75,43 @@ extension HubStubbed {
     }
 
     /// A hub keeps a harness whose parser fails loading for 10 minutes,
-    /// and a Tasks row opens such a key: the chat keeps asking that long.
-    @Test func theChatKeepsAskingForAsLongAsTheHubKeepsAHarnessLoading() throws {
+    /// and a Tasks row opens such a key: past the listed waits the chat
+    /// keeps asking every 30 s until the hub answers otherwise.
+    @Test func theChatKeepsAskingForAsLongAsTheHubKeepsAHarnessLoading() async throws {
+        let asks = Mutex(0)
+        answer { _ in
+            asks.withLock { $0 += 1 }
+            return asks.withLock { $0 } <= 30 ? Self.loading
+                : (200, Data(#"{"sessions": [{"key": "claude:s1"}]}"#.utf8))
+        }
         let chat = SessionChatModel(key: "claude:s1", hub: try local())
-        let total = chat.catalogRetryDelays.reduce(Duration.zero, +)
-        #expect(total >= .seconds(600))
-        #expect(chat.catalogRetryDelays.prefix(5) == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)])
+        let waits = Mutex<[Duration]>([])
+        chat.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await open(chat)
+        #expect(chat.loadError == nil)
+        #expect(chat.items.map(\.id) == ["m1"])
+        let all = waits.withLock { $0 }
+        #expect(all.count == 30)
+        #expect(Array(all.prefix(5)) == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)])
+        #expect(all.dropFirst(5).allSatisfy { $0 == .seconds(30) })
+    }
+
+    /// A chat closed while the hub was still reading it showed no
+    /// history: it posts no read, so the hub's cursor stays where it was.
+    @Test func aChatClosedBeforeItsHistoryShowedPostsNoRead() async throws {
+        answer { _ in Self.loading }
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        chat.catalogSleep = { _ in await chat.stop() }
+        await chat.start()
+        await chat.settleReads()
+        #expect(!HubStub.requests.contains { $0.httpMethod == "POST" })
     }
 
     @Test func aHubStillReadingAfterEveryWaitIsAnErrorNotAMissingSession() async throws {
         answer { _ in Self.loading }
         let chat = SessionChatModel(key: "claude:s1", hub: try local())
         chat.catalogRetryDelays = [.zero, .zero]
+        chat.catalogRetryFloor = nil
         chat.catalogSleep = { _ in }
         await open(chat)
         #expect(!chat.missing)

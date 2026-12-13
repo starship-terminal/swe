@@ -3477,7 +3477,13 @@ const SessionChat = (() => {
       // The row landed: the note a failed retry left in place of the
       // loading one goes too.
       $("chat-error").classList.add("hidden");
-      if (isMirrored()) { rereadHistory(gen); return; }
+      // A copy has no live stream: the one started while the row was
+      // unknown goes, reconnects and all.
+      if (isMirrored()) {
+        closeStream();
+        rereadHistory(gen);
+        return;
+      }
       if (!rowGiven) warmCommands();
       loadQueue(gen);
     }, delay);
@@ -3485,9 +3491,10 @@ const SessionChat = (() => {
 
   /* A mirrored copy has no stream to bring its history in later: when the
    * opening read met a hub still reading (503), the row having landed
-   * means the copy can be read now. */
+   * means the copy can be read now. Not when a stream started before the
+   * row said "mirrored" has already shown messages: those are the copy. */
   function rereadHistory(gen) {
-    if (chat.logStatus !== 503) return;
+    if (chat.logStatus !== 503 || chat.seq) return;
     chat.logStatus = 0;
     backfill(gen).then((status) => { if (gen === chat.gen) chat.logStatus = status; });
   }

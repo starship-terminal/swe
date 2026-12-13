@@ -147,11 +147,14 @@ public final class SessionChatModel {
     /// How long opening the chat waits, in turn, while a hub that has
     /// just started is still reading its sessions (503
     /// `catalog_loading`): quickly for the first half minute, longer
-    /// than a first read takes, then every 30 s for the 10 minutes a hub
-    /// keeps a failing harness loading (a Tasks row opens such a key).
-    /// Tests pass a sleeper that returns at once.
+    /// than a first read takes, then every `catalogRetryFloor` for as
+    /// long as the hub keeps answering that (a failing harness stays
+    /// loading for 10 minutes, and a Tasks row opens such a key) or
+    /// until the chat closes. Tests pass a sleeper that returns at once.
     var catalogRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
-        + Array(repeating: .seconds(30), count: 19)
+    /// The wait between asks once `catalogRetryDelays` are used up; nil
+    /// gives up then (tests).
+    var catalogRetryFloor: Duration? = .seconds(30)
     var catalogSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// How long a read waits after a live message, so a burst of them
     /// posts one `POST .../read` (`UnreadDots.swift`).
@@ -259,11 +262,6 @@ public final class SessionChatModel {
     public func start() async {
         generation += 1
         let gen = generation
-        // On screen now: its row's dot goes at once.
-        if !readOpen {
-            readOpen = true
-            hub.chatOpened(key)
-        }
         streamTask?.cancel()
         streamTask = nil
         // The / menu's list is fetched now, not on the first /, so the
@@ -282,14 +280,21 @@ public final class SessionChatModel {
             self.row = row
             hub.noteRow(row)
             noteActivity(row.lastActiveAt)
-            // The hub lists it, so it takes a read now, beside the
-            // history read rather than before it. A failure changes
-            // nothing, since the tracker already hid the dot.
-            readOnOpen = Task { [hub, key] in await hub.postRead(key) }
             let page = try await hub.withClient { [key] in try await $0.messages(key, limit: Self.pageSize) }
             guard gen == generation else { return }
             load(page)
             loadError = nil
+            // Its history is on screen now: the row's dot goes, and the
+            // hub takes a read. Not before: a chat closed while the hub
+            // was still reading it (a Tasks row opens such a key) showed
+            // nothing, so it leaves the dot and the hub's cursor alone.
+            // A failed read changes nothing, since the tracker already
+            // hid the dot.
+            if !readOpen {
+                readOpen = true
+                hub.chatOpened(key)
+                readOnOpen = Task { [hub, key] in await hub.postRead(key) }
+            }
             // A copy never changes and nothing runs it: no stream, no
             // approval or queue to ask about, as on the web.
             if row.isMirrored {
@@ -362,7 +367,7 @@ public final class SessionChatModel {
             do {
                 return try await hub.withClient { [key] in try await $0.session(key) }
             } catch let error as HubError where error.isCatalogLoading {
-                guard gen == generation, let delay = later.popFirst() else { throw error }
+                guard gen == generation, let delay = later.popFirst() ?? catalogRetryFloor else { throw error }
                 await catalogSleep(delay)
                 try Task.checkCancellation()
                 // Stopped or opened again while waiting: no more asks.
