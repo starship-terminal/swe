@@ -285,7 +285,9 @@ class OpencodeServeAdapter:
         self._spec = spec
         self._sink = sink
         self._state = wire.ServeState(spec.session_key, clock=self._clock,
-                                      caps=self._caps, run_id=self._run_id)
+                                      caps=self._caps, run_id=self._run_id,
+                                      cwd=spec.cwd,
+                                      home=os.path.expanduser("~"))
         self._password = wire.new_password()
         try:
             self._proc = self._spawn(

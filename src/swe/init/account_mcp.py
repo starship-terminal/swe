@@ -325,13 +325,15 @@ def _backup(path: Path, data: bytes, home: Path) -> Path:
 
 
 def _write(path: Path, original: bytes | None, text: str, home: Path) -> None:
-    """Temp file + rename, keeping the mode, with a backup of the old file.
+    """Temp file + rename, with a backup of the old file. The file holds a
+    login and resolved tokens, so it ends private (``paths.private_mode``):
+    0600 when new, its own mode minus any group or other bit when not.
 
     Raises _Changed when the file is no longer ``original`` (Claude
     rewrites .claude.json all the time), so the caller can start over.
     """
     try:
-        mode = os.stat(path).st_mode & 0o777
+        mode = _paths.private_mode(os.stat(path).st_mode & 0o777)
     except OSError:
         mode = 0o600
     if original is not None:

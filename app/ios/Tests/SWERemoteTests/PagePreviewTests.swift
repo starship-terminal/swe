@@ -182,15 +182,33 @@ final class PagePreviewMessageTests: XCTestCase {
 /// The locked web view itself, in a real WKWebView.
 @MainActor
 final class LockedWebViewTests: XCTestCase {
+    /// A wait gave up: the test stops here instead of asserting on a
+    /// page that never loaded.
+    private struct TimedOut: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Waits until `met`, looking every 20 ms, and throws after a minute
+    /// without it. The minute is for WebKit, not the page: a web view's
+    /// first load waits for WebKit's own processes to launch, and on a
+    /// busy CI runner that has taken 15 s. These waits used to give up
+    /// after 5 s and carry on, so the test failed on a page that was
+    /// still loading.
+    private func wait(for what: String, until met: @MainActor () async throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(60)
+        while try await !met() {
+            guard ContinuousClock.now < deadline else { throw TimedOut(description: "timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private func loaded(_ html: String) async throws -> (WKWebView, LockedWebView.Lock) {
         let rules = try await PreviewRules.compiled()
         let lock = LockedWebView.Lock()
         let view = LockedWebView.make(rules: rules, lock: lock)
         LockedWebView.draw(PagePreview.Page(path: "a.html", body: Data(html.utf8), contentType: "text/html"),
                            in: view, lock: lock)
-        for _ in 0..<100 where view.isLoading || view.url == nil {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await wait(for: "the locked page to load") { !view.isLoading && view.url != nil }
         return (view, lock)
     }
 
@@ -219,10 +237,7 @@ final class LockedWebViewTests: XCTestCase {
         let before = lock.decided
         _ = try? await view.evaluateJavaScript("location.href = '\(server.base)/next'; 1")
         // Wait for the lock to decide the navigation, not a fixed time.
-        for _ in 0..<100 where lock.decided == before {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertGreaterThan(lock.decided, before, "the navigation never reached the lock")
+        try await wait(for: "the navigation to reach the lock") { lock.decided > before }
         XCTAssertEqual(view.url?.absoluteString, "about:blank")
         let title = try await view.evaluateJavaScript("document.title") as? String
         XCTAssertEqual(title, "page")
@@ -245,10 +260,7 @@ final class LockedWebViewTests: XCTestCase {
         defer { control.stop() }
         let open = WKWebView()
         open.loadHTMLString(page(control.base), baseURL: nil)
-        for _ in 0..<100 where control.connections == 0 {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertGreaterThan(control.connections, 0, "the control page never reached the server")
+        try await wait(for: "the control page to reach its server") { control.connections > 0 }
 
         let server = try await LoopbackServer.start()
         defer { server.stop() }
@@ -256,14 +268,11 @@ final class LockedWebViewTests: XCTestCase {
         defer { withExtendedLifetime(lock) {} }
         // Every subresource settled (the blocked ones fail at once) and
         // the data image drew: whatever was going to load has tried.
-        var settled = false
-        for _ in 0..<100 where !settled {
+        try await wait(for: "the locked page to settle with its data image drawn") {
             let state = try await view.evaluateJavaScript(
-                "document.readyState + ' ' + document.getElementById('i').naturalWidth") as? String
-            settled = state == "complete 4"
-            if !settled { try await Task.sleep(for: .milliseconds(20)) }
+                "document.readyState + ' ' + document.getElementById('i')?.naturalWidth") as? String
+            return state == "complete 4"
         }
-        XCTAssertTrue(settled, "the page never finished loading")
         XCTAssertEqual(server.connections, 0, "a locked preview reached the network")
     }
 }

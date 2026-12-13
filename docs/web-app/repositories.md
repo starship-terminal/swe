@@ -219,7 +219,29 @@ needs one, since a harness under tmux writes nothing until it gets one.
 A Model menu sits under the harness while the picked one reports
 `launch_model`: the shared `static/model-menu.js` control described in
 [Tasks](tasks.md#the-model-menu).
-Start then:
+
+While the panel fills in, the sheet reads `GET /v1/pulls/<o>/<r>/<n>`
+for `checkout_trusted` (`GhUI.pullTrust` in `static/pages/github.js`).
+A harness runs a checkout's hooks and MCP servers as it starts, and a
+fork's branch is whatever the fork's owner pushed, so Start on a PR the
+hub doesn't trust (a fork's branch, unless its author is the repo's
+owner, a member or a collaborator and the fork is the author's own)
+makes no checkout yet. The panel's Cancel and Start row gives way to a
+confirm in the warning tone: "This pull request comes from a fork",
+then "#7 is by octocat, and its branch lives in octocat's fork, which
+owner/name doesn't control. Claude Code runs a checkout's hooks and MCP
+servers as it starts, on <machine>. Open it only if you trust what's in
+the branch.", with Cancel and Open anyway; the harness, model and
+message fields hold still while it is up. A fork owner who is not the
+author is named in their place, a deleted fork reads "a fork whose
+owner SWE can't tell", and a PR the hub couldn't read (or a read that
+failed, or a hub too old to send the flag) asks under "SWE couldn't
+check where this pull request comes from". Cancel puts the panel back
+and sends nothing. Open anyway is the only control that goes on with
+`trust_checkout: true`. A trusted PR never sees the confirm, and its
+requests carry no such key.
+
+Start (or Open anyway) then:
 
 1. `POST /v1/app/repositories/worktree` `{"repo", "number"}`: `swe gh
    pr worktree N --repo=R --json` in process
@@ -234,8 +256,20 @@ Start then:
    session the other PR's code. A failure is a 502 `worktree_failed` naming the step ("Fetch failed:
    …"); a missing or signed-out `gh` a 409.
 2. `POST /v1/sessions` `{"harness", "cwd": path, "prompt"}`, the hub's
-   own launch route (docs/remote-control.md), then `GET /v1/launches/<id>` once a
-   second until the session shows up, at most a minute.
+   own launch route (docs/remote-control.md), plus `"trust_checkout":
+   true` after Open anyway, then `GET /v1/launches/<id>` once a
+   second until the session shows up, at most a minute. The route
+   reads the PR again for a `cwd` inside a PR checkout: without
+   `trust_checkout` a fork PR goes ahead only when its author is the
+   repo's owner, a member or a collaborator and the branch is in the
+   author's own fork. Any other fork PR (or one it can't read) answers
+   `409 untrusted_checkout`; the sheet shows that note, which names
+   `swe gh pr worktree` to review it from a terminal. That only happens
+   when the PR stopped being trusted between the sheet's read and the
+   launch. The sheet then reads the PR again past the hub's cache, and
+   the next Start asks with what that read found; if it still says
+   trusted, against the refusal, the confirm says SWE couldn't check
+   where the code comes from.
 3. The sheet closes and the session's chat opens
    (`#/sessions?chat=<key>`). A harness swe can't read sessions of says
    it started with no chat to open; a failed launch shows its note; one
@@ -243,7 +277,11 @@ Start then:
 
 The Mac app opens the checkout in a terminal with the harness's own
 command and no first message; the web app has no terminal on the hub to
-open, so it runs the harness under tmux there, as the phone does.
+open, so it runs the harness under tmux there, as the phone does. The
+Mac's Open in session never goes through the hub, so it asks for
+itself: it reads `swe gh pr view --json`'s `checkout_trusted` (the same
+rule, computed by swe) before it makes the checkout, and shows the same
+words in a dialog, ending "in your terminal on this Mac".
 
 **Re-run** (`POST /v1/app/repositories/rerun`), `swe gh run rerun <id>
 --repo=R [--failed] --json` in process: `{"repo": "owner/name", "run":

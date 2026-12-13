@@ -688,6 +688,23 @@ class TestAgentRoutes(unittest.TestCase):
         row = catalog_mod.load_machines(self.srv.home)[self.mid]
         self.assertEqual(row["name"], "mbp")
 
+    def test_register_stores_checkout_gate_only_while_reported(self):
+        """``checkout_gate`` lands on the machine row from the register
+        body, and a later register without it (a downgraded satellite)
+        writes false rather than keeping the old true."""
+        for body, want in (({"checkout_gate": True}, True), ({}, False),
+                           ({"checkout_gate": "yes"}, False),
+                           ({"checkout_gate": True}, True)):
+            with self.subTest(body=body):
+                status, _ = self.srv.request(
+                    "POST", "/v1/agent/register",
+                    {"machine": {"id": self.mid, "name": "mbp", **body}},
+                    headers=self.srv.sat_auth)
+                self.assertEqual(status, 200)
+                row = catalog_mod.load_machines(self.srv.home)[self.mid]
+                self.assertIs(row["checkout_gate"], want)
+                self.assertIs(catalog_mod.reads_checkout_gate(row), want)
+
     def test_register_requires_id(self):
         status, _ = self.srv.request(
             "POST", "/v1/agent/register", {"machine": {}},
@@ -1231,6 +1248,261 @@ class TestAgentCommandStream(unittest.TestCase):
         row = catalog_mod.load_machines(self.srv.home)[self.mid]
         self.assertFalse(row["online"])
 
+    def _replay(self, last=0, gated=False):
+        """Open the command stream (with ``checkout_gate=1`` when
+        ``gated``), read through ``journal.caught-up`` and close it;
+        returns the command frames' ``data`` dicts in order."""
+        cred = self.srv.sat_auth["Authorization"]
+        flag = "&checkout_gate=1" if gated else ""
+        sock = socket.create_connection(
+            ("127.0.0.1", self.srv.port), timeout=10)
+        try:
+            sock.sendall(
+                f"GET /v1/agent/commands?machine={self.mid}&last={last}"
+                f"{flag} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"Authorization: {cred}\r\n\r\n".encode())
+            reader = sock.makefile("rb")
+            try:
+                self.assertIn(b"200", reader.readline())
+                while reader.readline() not in (b"\r\n", b"\n", b""):
+                    pass
+                out = []
+                while True:
+                    frame = self._read_event(reader)
+                    self.assertIsNotNone(frame, "stream ended early")
+                    data = [line[5:].strip() for line in frame.split(b"\n")
+                            if line.startswith(b"data:")]
+                    ev = json.loads(b"".join(data))
+                    if ev.get("type") == "journal.caught-up":
+                        return out
+                    if ev.get("type") == "command":
+                        out.append(ev["data"])
+            finally:
+                reader.close()
+        finally:
+            sock.close()
+
+    # The delivery check's state table, one test per row:
+    #
+    #   request  | command                              | sent as
+    #   gated    | launch, trust_checkout true          | launch
+    #   gated    | launch, no ack, PR-checkout cwd      | launch (its own gate decides)
+    #   gated    | launch, no ack, ordinary cwd         | launch
+    #   gated    | any other op                         | itself
+    #   ungated  | launch, trust_checkout true          | launch
+    #   ungated  | launch, no ack, PR-checkout cwd      | launch_withheld; launch failed
+    #   ungated  | launch, no ack, ordinary cwd         | launch
+    #   ungated  | any other op                         | itself
+
+    PR_CWD = "/Users/u/.swe/worktrees/o__r-pr5"
+
+    def _row(self, gated, op="launch", cwd=PR_CWD, ack=None):
+        data = {"cwd": cwd, "harness": "claude", "prompt": "hi"}
+        if ack is not None:
+            data["trust_checkout"] = ack
+        lid = ""
+        if op == "launch":
+            lid = self.srv.state.new_launch(self.mid, "claude", cwd)
+            data["launch_id"] = lid
+        self.srv.state.queue_command(self.mid, op, "", data)
+        (got,) = self._replay(gated=gated)
+        return got, lid
+
+    def _assert_sent(self, got, op, lid):
+        self.assertEqual(got["op"], op)
+        if lid:
+            self.assertEqual(got["launch_id"], lid)
+            self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                             "pending")
+
+    def test_row_gated_launch_with_ack(self):
+        got, lid = self._row(True, ack=True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_launch_no_ack_pr_cwd(self):
+        got, lid = self._row(True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_launch_no_ack_ordinary_cwd(self):
+        got, lid = self._row(True, cwd="/Users/u/src/app")
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_other_op(self):
+        got, lid = self._row(True, op="fork")
+        self._assert_sent(got, "fork", lid)
+
+    def test_row_ungated_launch_with_ack(self):
+        got, lid = self._row(False, ack=True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_ungated_launch_no_ack_pr_cwd_is_withheld(self):
+        got, lid = self._row(False, ack=False)
+        # Only the id: no cwd, harness, prompt or launch id travels.
+        self.assertEqual(set(got), {"op", "command_id"})
+        self.assertEqual(got["op"], hub.WITHHELD_OP)
+        view = self.srv.state.launch_view(lid)
+        self.assertEqual(view["state"], "failed")
+        self.assertEqual(view["note"], hub.old_satellite_note(
+            self.PR_CWD, self.mid))
+
+    def test_row_ungated_launch_no_ack_ordinary_cwd(self):
+        got, lid = self._row(False, cwd="/Users/u/src/app")
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_ungated_other_op(self):
+        got, lid = self._row(False, op="fork")
+        self._assert_sent(got, "fork", lid)
+
+    def _post_launch(self, cwd=PR_CWD):
+        status, data = self.srv.request(
+            "POST", "/v1/sessions",
+            {"harness": "claude", "cwd": cwd, "prompt": "hi",
+             "machine": self.mid}, headers=self.srv.auth)
+        body = json.loads(data)
+        self.assertEqual(status, 202, body)
+        return body["launch_id"]
+
+    def test_a_downgrade_whose_registry_write_failed(self):
+        """CodeRabbit (a): the row still says ``checkout_gate: true``
+        because the downgrade's register could not be saved, so
+        admission queues the launch; the ungated stream never gets it."""
+        status, _ = self.srv.request(
+            "POST", "/v1/agent/register",
+            {"machine": {"id": self.mid, "name": "mbp",
+                         "launchable": ["claude"], "checkout_gate": True}},
+            headers=self.srv.sat_auth)
+        self.assertEqual(status, 200)
+        with patch("swe.remote.catalog.atomic_write_text",
+                   side_effect=OSError("disk full")):
+            status, _ = self.srv.request(
+                "POST", "/v1/agent/register",
+                {"machine": {"id": self.mid, "name": "mbp",
+                             "launchable": ["claude"]}},
+                headers=self.srv.sat_auth)
+        self.assertEqual(status, 200)
+        row = catalog_mod.load_machines(self.srv.home)[self.mid]
+        self.assertIs(row["checkout_gate"], True)  # stale
+        lid = self._post_launch()
+        sent = self._replay(gated=False)
+        self.assertEqual([d["op"] for d in sent], [hub.WITHHELD_OP])
+        self.assertNotIn("cwd", sent[0])
+        view = self.srv.state.launch_view(lid)
+        self.assertEqual(view["state"], "failed")
+        self.assertIn("is too old to check", view["note"])
+        self.assertIn("swe on mbp", view["note"])
+
+    def test_a_launch_queued_while_gated_then_fetched_ungated(self):
+        """CodeRabbit (b): queued for a gated satellite that was
+        offline, then fetched by a downgraded (ungated) one: withheld
+        and failed; a later gated fetch from the start gets the
+        withheld frame again, never the launch."""
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": self.mid, "name": "mbp", "launchable": ["claude"],
+            "checkout_gate": True})
+        lid = self._post_launch()
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "pending")
+        sent = self._replay(gated=False)
+        self.assertEqual([d["op"] for d in sent], [hub.WITHHELD_OP])
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "failed")
+        again = self._replay(last=0, gated=True)
+        self.assertEqual([d["op"] for d in again], [hub.WITHHELD_OP])
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "failed")
+
+    def _queue_pr_launch(self, mid=None):
+        """A queued no-ack PR-checkout launch: (journal event, launch id)."""
+        mid = mid or self.mid
+        lid = self.srv.state.new_launch(mid, "claude", self.PR_CWD)
+        ev = self.srv.state.queue_command(mid, "launch", "", {
+            "cwd": self.PR_CWD, "harness": "claude", "prompt": "hi",
+            "launch_id": lid})
+        return ev, lid
+
+    def _state_of(self, lid):
+        return self.srv.state.launches[lid]["state"]
+
+    def test_gated_decides_first_then_an_ungated_stream_overlaps(self):
+        """An agent upgrade can leave the old ungated stream subscribed
+        beside the new gated one: the launch the gated stream took
+        goes to the ungated one only as ``launch_withheld``, the record
+        is left pending, and adoption still settles it started."""
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        late = state.command_frame(self.mid, ev, False)
+        self.assertEqual(late["data"], {"op": hub.WITHHELD_OP,
+                                        "command_id": ev["data"]
+                                        ["command_id"]})
+        self.assertEqual(self._state_of(lid), "pending")
+        # A replay to the upgraded (gated) satellite gets it again.
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        state.emit("_global", protocol.event(
+            "session.launched", "claude:s1", self.mid, {"launch_id": lid}))
+        self.assertEqual(self._state_of(lid), "started")
+
+    def test_ungated_decides_first_then_a_gated_stream(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        settles = []
+        real = state.settle_launch
+
+        def counting(launch_id, **fields):
+            if fields.get("state") == "failed":
+                settles.append(launch_id)
+            return real(launch_id, **fields)
+
+        with patch.object(state, "settle_launch", side_effect=counting):
+            for gated in (False, True, False, True):
+                self.assertEqual(state.command_frame(self.mid, ev, gated)
+                                 ["data"]["op"], hub.WITHHELD_OP, gated)
+        self.assertEqual(settles, [lid])
+        self.assertEqual(self._state_of(lid), "failed")
+
+    def test_other_machines_never_evict_a_decision(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        for n in range(5000):
+            other = protocol.command("launch", "", "sat-b", f"cb{n}", {
+                "cwd": self.PR_CWD, "harness": "claude"})
+            other["seq"] = n + 1
+            state.command_frame("sat-b", other, False)
+        self.assertEqual(len(state._sat_decisions["sat-b"]), 5000)
+        # sat-m1's record still says delivered: ungated gets the stub
+        # and the launch stays pending; gated still gets the launch.
+        self.assertEqual(state.command_frame(self.mid, ev, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid), "pending")
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+
+    def test_decisions_go_once_the_satellite_acks_past_them(self):
+        """Pruned by the ack floor, never by a count: a decision at or
+        under the floor is dropped, one above it stays; a frame at or
+        under the floor with no record decides nothing and settles
+        nothing, and an ungated stream still gets only the stub."""
+        state = self.srv.state
+        ev1, lid1 = self._queue_pr_launch()
+        ev2, _lid2 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev1, True)
+        state.command_frame(self.mid, ev2, True)
+        with state._cmd_lock:
+            state._sat_acked[self.mid] = ev1["seq"]
+        ev3, _lid3 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev3, True)
+        kept = state._sat_decisions[self.mid]
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+        self.assertIn(ev2["data"]["command_id"], kept)
+        self.assertEqual(state.command_frame(self.mid, ev1, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid1), "pending")
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+
     def test_commands_requires_machine_param(self):
         status, _ = self.srv.request(
             "GET", "/v1/agent/commands", headers=self.srv.sat_auth)
@@ -1597,6 +1869,64 @@ class TestAgentEdges(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Provider visibility", note)
         ln.assert_not_called()
+
+    def test_register_body_reports_the_checkout_gate(self):
+        """The hub forwards an unacknowledged launch into a PR checkout
+        only to a satellite that says it gates one itself."""
+        ag = self._agent()
+        sent = []
+        with patch.object(agent_mod, "_post",
+                          side_effect=lambda hub, path, cred, body:
+                          sent.append((path, body)) or (200, {})):
+            self.assertTrue(ag._register())
+        path, body = sent[0]
+        self.assertEqual(path, "/v1/agent/register")
+        self.assertIs(body["machine"]["checkout_gate"], True)
+
+    def test_execute_launch_gates_a_pr_checkout(self):
+        """A satellite's own ``~/.swe/worktrees`` PR checkout starts no
+        harness unless the PR is trusted or the hub passed the owner's
+        ``trust_checkout``; any other folder is never read."""
+        from swe.github import gh, manage
+        from swe.github import pulls as gh_pulls
+
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        tree = manage.pr_worktree_path("o/r", 5, self.home)
+        Path(tree).mkdir(parents=True)
+        fork = gh_pulls.shape({"number": 5, "author": {"login": "x"},
+                               "isCrossRepository": True,
+                               "authorAssociation": "NONE"}, "o/r")
+        cases = [
+            ({"cwd": tree}, gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": False},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree}, gh.GhResult("upstream-error", error="down"),
+             False),
+            ({"cwd": tree, "trust_checkout": "yes"},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": True}, None, True),
+            ({"cwd": "/tmp"}, None, True),
+        ]
+        for extra, fetched, started in cases:
+            with self.subTest(extra=extra), \
+                 patch.object(supervise, "launch_new",
+                              return_value=(True, "launched", {})) as ln, \
+                 patch.object(catalog_mod, "launch_command",
+                              return_value="claude"), \
+                 patch("swe.github.pulls.fetch",
+                       return_value=fetched) as fetch:
+                ok, note, _deg = ag._execute(
+                    "k", "launch", {"harness": "claude", "prompt": "hi",
+                                    "launch_id": "l1", **extra})
+                self.assertIs(ok, started, note)
+                if started:
+                    ln.assert_called_once()
+                    fetch.assert_not_called()
+                else:
+                    ln.assert_not_called()
+                    self.assertTrue(note.startswith("Not started:"), note)
 
     def test_adopted_launch_reports_session_launched(self):
         ag = self._agent()
@@ -2303,7 +2633,8 @@ class TestR3FinalEdges(unittest.TestCase):
         self.assertEqual(sleeps, [1])
         self.assertEqual(
             urlopen.call_args[0][0].full_url,
-            f"http://h:1/v1/agent/commands?machine={ag.machine_id}&last=0")
+            f"http://h:1/v1/agent/commands?machine={ag.machine_id}&last=0"
+            "&checkout_gate=1")
 
     def test_loop_bodies_run_once(self):
         ag = agent_mod.RemoteAgent("http://h:1", "c", self.home)

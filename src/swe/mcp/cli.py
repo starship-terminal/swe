@@ -64,7 +64,8 @@ from swe.mcp.secrets import resolve as resolve_secrets
 from swe.mcp.secrets import scrub_args, scrub_url
 from swe.mcp.secrets import remove_secret, set_secret
 from swe.mcp.secrets import unresolved_names
-from swe.paths import atomic_write_text, CONFIG_DIR, MCP_SOURCE_FILE
+from swe.paths import (atomic_write_text, CONFIG_DIR, MCP_SOURCE_FILE, make_private,
+                       private_mode_change)
 from swe.mcp.formats import (
     McpFormatHandler,
     convert_server_between_formats,
@@ -366,7 +367,8 @@ def load_json(path: Path) -> dict:
 
 
 def save_json(path: Path, data: dict):
-    """Write a harness MCP config, keeping whatever mode it already had.
+    """Write a harness MCP config, private: 0600 when new, and an existing
+    file's mode minus any group or other bit (``paths.private_mode``).
 
     These files carry resolved API tokens. The previous tmp+rename left a
     0600 config world-readable, because the temp file was created fresh
@@ -2587,20 +2589,29 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     gateway_header = "written"
                 else:
                     gateway_header = "stale"
+        # The file holds resolved tokens, so it must end private whether
+        # or not this run writes it: an older swe carried a 0644 file's
+        # mode through every write. A save below writes it private; one
+        # the run leaves as it is has its mode tightened after it.
+        cfg_path = target_cfg["path"]
+        loose = private_mode_change(cfg_path)
+        row = None
         if report is not None:
-            report["targets"].append({"name": target, "added": added,
-                                      "updated": updated, "skipped": skipped,
-                                      "pruned": pruned, "unsupported": unsupported,
-                                      "via_gateway": via_gateway,
-                                      "gateway_entry": gate["action"],
-                                      "gateway_services": list(gate_services) if connected else [],
-                                      "gateway_removed": gateway_removed,
-                                      "gateway_header": gateway_header,
-                                      "disabled": held_off,
-                                      "local_only": not remote_ok,
-                                      "permissions": (perm_change.shown(perm_format)
-                                                      .to_json(perm_unindexed)
-                                                      if perm_change else None)})
+            row = {"name": target, "added": added,
+                   "updated": updated, "skipped": skipped,
+                   "pruned": pruned, "unsupported": unsupported,
+                   "via_gateway": via_gateway,
+                   "gateway_entry": gate["action"],
+                   "gateway_services": list(gate_services) if connected else [],
+                   "gateway_removed": gateway_removed,
+                   "gateway_header": gateway_header,
+                   "disabled": held_off,
+                   "local_only": not remote_ok,
+                   "permissions": (perm_change.shown(perm_format)
+                                   .to_json(perm_unindexed)
+                                   if perm_change else None),
+                   "mode_tightened": None}
+            report["targets"].append(row)
 
         gate_changed = gate["action"] in ("added", "updated", "removed")
         if dry_run:
@@ -2621,6 +2632,24 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 else:
                     perm_ledger.pop(target, None)
                 mcp_permissions.save_ledger(perm_ledger)
+
+        mode_note = None
+        if loose is not None:
+            before, after = loose
+            if dry_run:
+                mode_note = f"file mode {before:04o} would be tightened to {after:04o}"
+            else:
+                try:
+                    make_private(cfg_path)
+                except OSError as exc:
+                    mode_note = (f"file mode {before:04o} left as it is "
+                                 f"({exc.strerror or exc}): it holds resolved tokens, "
+                                 f"so set it to {after:04o} by hand")
+                    loose = None
+                else:
+                    mode_note = f"file mode {before:04o} tightened to {after:04o}"
+            if row is not None and loose is not None:
+                row["mode_tightened"] = {"from": f"{before:04o}", "to": f"{after:04o}"}
 
         parts = []
         if added:
@@ -2678,6 +2707,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if unsupported:
             parts.append(f"{len(unsupported)} remote left out ({', '.join(unsupported)}): "
                          f"{get_tool_config(target).get('label', target)} {LOCAL_ONLY_NOTE}")
+        if mode_note:
+            parts.append(mode_note)
 
         if parts:
             status = c('cyan', '•') if dry_run else c('green', '✓')

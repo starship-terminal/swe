@@ -31,6 +31,10 @@ struct TasksPage: View {
                 TaskDetailPage(taskId: selectedId, model: model) {
                     self.selectedId = nil
                 }
+                // One task, one page state: a launch panel, a read in
+                // flight or a trust confirm for one task never carries
+                // over to the next (⌘K can swap the task in place).
+                .id(selectedId)
             } else {
                 dashboard
             }

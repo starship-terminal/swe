@@ -479,8 +479,10 @@ def parse_launch_command(body: dict) -> dict:
     """Validate a ``POST /v1/sessions`` body; raises ValueError on bad input.
 
     Checks only what holds on every machine: a harness name, an absolute
-    folder, a prompt. Which harnesses can start is the launching
-    machine's call (``catalog.launchable_harnesses``). Whether the folder exists is the launching
+    folder, a prompt. ``trust_checkout`` (strict bool, false when
+    absent) is the owner's word that the launch may start in a PR
+    checkout ``github/pulls.checkout_refusal`` would refuse. Which
+    harnesses can start is the launching machine's call (``catalog.launchable_harnesses``). Whether the folder exists is the launching
     machine's call (``supervise.launch_new``), since a satellite's disk
     is not the hub's.
     """
@@ -505,4 +507,5 @@ def parse_launch_command(body: dict) -> dict:
             "model": _launch_value(body, "model"),
             "effort": _launch_value(body, "effort"),
             "yolo": _launch_bool(body, "yolo"),
-            "provider": _launch_provider(body)}
+            "provider": _launch_provider(body),
+            "trust_checkout": _launch_bool(body, "trust_checkout")}

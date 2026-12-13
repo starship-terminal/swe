@@ -38,6 +38,11 @@
 .gh-confirm-text { font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; }
 .gh-confirm-text code { font-size: 12px; }
 .gh-confirm-buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+/* Open in session's warning for a pull request the hub doesn't trust:
+   the confirm inside a launch panel, in the warning tone. */
+.gh-confirm.gh-trust { border-color: var(--warning); background: var(--card); }
+.gh-trust-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--warning-text); }
+.gh-trust-title .gh-ico { flex: none; }
 a.icon-button { color: inherit; }
 .gh-page .icon-button:disabled, .gh-sheet .icon-button:disabled { opacity: .5; cursor: default; }
 
