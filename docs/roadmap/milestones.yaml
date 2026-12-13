@@ -623,7 +623,7 @@
 # G39 also waits for warp-gate G22 (the per-harness endpoint).
 - id: G39
   title: "Single-entry sync gives each harness its own services"
-  status: todo
+  status: done
   depends_on: [G27, G36, G37, G38]
   owns:
     - "src/swe/mcp/cli.py"

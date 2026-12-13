@@ -66,6 +66,28 @@ def identity_of(raw, canonical: dict) -> tuple:
     )
 
 
+def gate_reach_map(tool_data: dict, hub: dict, settings: dict,
+                   disabled: dict) -> dict[str, set[str]]:
+    """``{harness: hub servers it reaches through its warp-gate entry}``
+    for each harness in ``tool_data`` (raw servers) that holds one: every
+    service warp-gate serves while it is on, less the harness's off list
+    when the entry names it (warp-gate's G22)."""
+    from swe.mcp.cli import gate_reach, get_mcp_handler, is_hub
+
+    out: dict[str, set[str]] = {}
+    for tool, servers in tool_data.items():
+        if is_hub(tool):
+            continue
+        raw = servers.get(gateway.GATE_NAME)
+        if not isinstance(raw, dict):
+            continue
+        canonical = {gateway.GATE_NAME: get_mcp_handler(tool).parse(raw)}
+        reached = gate_reach(tool, canonical, hub, settings, disabled.get(tool, []))
+        if reached:
+            out[tool] = reached
+    return out
+
+
 def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[dict, object]]:
     """One ``(json_row, first_raw_config)`` per server name, sorted by name.
 
@@ -93,6 +115,13 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
     adopted = adopted_map()
     gateway_settings = _gateway_settings()
     hub_handler = get_mcp_handler("swe")
+    # ``given_to``: who holds an entry for a server, or reaches it through
+    # the warp-gate entry it holds, in ``tool_data``'s order.
+    reached = gate_reach_map(tool_data, hub, gateway_settings, disabled)
+
+    def given_to(name: str, holders: list[str]) -> list[str]:
+        return [t for t in tool_data if t in holders or name in reached.get(t, ())]
+
     seen: dict[str, dict] = {}
     for tool, servers in tool_data.items():
         handler = get_mcp_handler(tool)
@@ -147,6 +176,7 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
             disabled_in=sorted(t for t, names in disabled.items() if name in names),
             type=gateway.label_of(hub.get(name)),
             adopted_from=adopted.get(name),
+            given_to=given_to(name, entry["tools"]),
         )
         inventory.append((row.to_json(), entry["raw"]))
 
@@ -179,6 +209,7 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
             disabled_in=sorted(t for t, names in disabled.items() if name in names),
             type=gateway.label_of(raw),
             adopted_from=adopted.get(name),
+            given_to=given_to(name, []),
         )
         inventory.append((row.to_json(), raw))
     inventory.sort(key=lambda pair: pair[0]["name"])

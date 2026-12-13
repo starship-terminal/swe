@@ -1087,13 +1087,19 @@ class GatePlanTest(unittest.TestCase):
     """``_gate_plan`` on its own: every answer it can give."""
 
     def plan(self, held, *, enabled=True, mode="single", off=False, selected=True,
-             target="cursor"):
+             target="cursor", filters=None, named=False):
         from swe.mcp import cli
 
         servers = {} if held is None else {"warp-gate": held}
-        return cli._gate_plan(target, servers,
-                              {"enabled": enabled, "port": PORT, "mode": mode},
+        plan = cli._gate_plan(target, servers,
+                              {"enabled": enabled, "port": PORT, "mode": mode,
+                               "filters": filters},
                               {target: ["warp-gate"]} if off else {}, selected)
+        # Whether the entry in place names the harness (G39), and whether
+        # the one it held did: checked here, then left out of each answer.
+        self.assertEqual(plan.pop("named"), named)
+        plan.pop("held_named")
+        return plan
 
     def test_connected(self):
         self.assertEqual(self.plan(None), {"action": "added", "in_place": True, "wanted": True,
@@ -1128,6 +1134,20 @@ class GatePlanTest(unittest.TestCase):
     def test_the_entry_the_plan_writes_is_the_one_the_helpers_know(self):
         self.assertTrue(gateway.is_single_entry(self.plan(None)["entry"]))
 
+    def test_the_entry_names_the_harness_for_a_gateway_that_filters(self):
+        named = {"url": f"{GATE['url']}?for=cursor"}
+        self.assertEqual(self.plan(None, filters=True, named=True)["entry"], named)
+        self.assertEqual(self.plan(dict(GATE), filters=True, named=True)["action"], "updated")
+        self.assertEqual(self.plan(dict(named), filters=True, named=True)["action"], "kept")
+        # One that does not filters gets the plain entry back.
+        self.assertEqual(self.plan(dict(named), filters=False)["entry"], GATE)
+        # One that does not answer: the form the harness holds stays.
+        self.assertEqual(self.plan(dict(named), named=True)["action"], "kept")
+        self.assertEqual(self.plan(dict(GATE))["action"], "kept")
+        # Not selected: what the file holds, named or not.
+        self.assertTrue(self.plan(dict(named), selected=False, mode="per_server",
+                                  named=True)["in_place"])
+
 
 def _one_harness(case: unittest.TestCase) -> None:
     """A hub and one harness (Cursor) under a temp home, with the sync
@@ -1147,7 +1167,11 @@ def _one_harness(case: unittest.TestCase) -> None:
               patch.object(cli, "MCP_SOURCE_FILE", case.hub),
               patch.object(cli, "MCP_CONFIG_MAP", config_map),
               patch.object(cli, "_EXTRA_ALIASES", {}),
-              patch.object(cli, "load_registry", return_value={"cursor": {}})):
+              patch.object(cli, "load_registry", return_value={"cursor": {}}),
+              # What warp-gate says on /health: by default nothing answers,
+              # what G27's rules were written for. A test sets ``health``.
+              patch.object(gateway, "health_features", create=True,
+                           side_effect=lambda port, *a, **k: getattr(case, "health", None))):
         p.start()
         case.addCleanup(p.stop)
 
@@ -1323,6 +1347,332 @@ class SyncInvariantsTest(unittest.TestCase):
         self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
 
 
+def _named_by(canonical) -> str | None:
+    """The harness a ``warp-gate`` entry names (``/mcp?for=<harness>``),
+    read here from the URL itself, never through swe's helpers."""
+    from urllib.parse import parse_qs, urlsplit
+
+    url = canonical.get("url") if isinstance(canonical, dict) else None
+    if not isinstance(url, str):
+        return None
+    values = parse_qs(urlsplit(url).query).get("for")
+    return values[0] if values and len(values) == 1 else None
+
+
+def _single_held(canonical) -> bool:
+    """A ``warp-gate`` entry at the gateway's one endpoint, named or not."""
+    from urllib.parse import urlsplit
+
+    url = canonical.get("url") if isinstance(canonical, dict) else None
+    if not isinstance(url, str) or canonical.get("command"):
+        return False
+    parts = urlsplit(url)
+    return parts.hostname == "127.0.0.1" and parts.path in ("/mcp", "/mcp/")
+
+
+class HarnessReachInvariantsTest(unittest.TestCase):
+    """G39: what a harness reaches through the one ``warp-gate`` entry once
+    warp-gate filters by harness (its G22, ``/mcp?for=<harness>``).
+
+    Every combination of what a URL-capable harness (Cursor) holds, its
+    off list, the gateway settings, whether warp-gate says it filters
+    (``features`` on ``/health``: lists ``harness``, has none, or does not
+    answer), a hub server under the gateway's name, the selection
+    (``--only``, ``--except``, ``--gateway-only``) and ``--force``. A
+    command-only harness (Claude Desktop) is synced in the same run. Two
+    shared servers: ``api``, started with a command, and ``svc``, a hosted
+    service reached at a URL whose reads are ``ask``.
+
+    What a harness reaches is worked out here from its file and the off
+    list alone: an entry of its own for a server; or the ``warp-gate``
+    entry, which reaches every shared server when it names no harness and,
+    when it names this one, every shared server not on its off list.
+    Entries are counted while present (a gateway URL whose gateway is off
+    still counts), as G27's matrix counts them. The rules:
+
+    1. No loss: whatever the harness reached before and is not turned off
+       for after, it reaches after.
+    2. Turned off means not reached: once the entry names the harness, a
+       shared server is reached if and only if it is not on its off list,
+       and swe never writes a road to one that is.
+    3. A mode change keeps reach: a run that puts a named entry in place
+       where there was none, or takes a named entry out, leaves the
+       harness reaching exactly what it reached before.
+    4. The off list grows only by what the report names
+       (``gateway_kept_off``): in the run that puts a named entry in
+       place, each shared server the harness held no entry for and that
+       was not off. Nothing else is added or taken away, and the dry run
+       names the same servers.
+    5. The entry names the harness exactly when warp-gate says it filters
+       (or, when warp-gate does not answer, when the entry the harness
+       held named it): a run that settles the entry writes no
+       ``?for=`` to a gateway that has not said so.
+    6. No second road by swe's hand, nothing of the harness's own goes
+       without ``--force``, the hub's servers do not change, and a run
+       that is not narrowed leaves the entry exactly where the settings
+       ask for it (G27's rules 2 to 5, read with the off list).
+    7. Allow rules follow reach: the entry's discovery tools are allowed
+       only while it reaches ``api`` (the one service with an ``allow``),
+       and ``call_read_tool`` only while it reaches ``api`` and not
+       ``svc``, whose reads are ``ask``.
+    8. The command-only harness never holds the entry or a URL, keeps its
+       own copy and its off list.
+    """
+
+    OWN = {"command": "node", "args": ["/srv/api.js"]}
+    CHANGED = {"command": "node", "args": ["/srv/api-mine.js"]}
+    SVC = {"url": "https://svc.example.com/mcp"}
+    FOREIGN = {"command": "node", "args": ["/srv/my-gate.js"]}
+    HUB_GATE = {"command": "node", "args": ["/srv/hub-gate.js"]}
+    API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
+    PLAIN = {"url": f"http://127.0.0.1:{PORT}/mcp"}
+    NAMED = {"url": f"http://127.0.0.1:{PORT}/mcp?for=cursor"}
+    SHARED = ("api", "svc")
+    FEATURES = {"harness": ["harness", "per_session"], "none": [], "down": None}
+    DISCOVERY = "Mcp(warp-gate:list_services)"
+    READ = "Mcp(warp-gate:call_read_tool)"
+
+    def setUp(self):
+        from swe.mcp import cli, permissions
+
+        self.cli = cli
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.cursor = self.home / ".cursor" / "mcp.json"
+        self.cursor.parent.mkdir()
+        self.rules = self.home / ".cursor" / "cli-config.json"
+        self.ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        self.desktop = self.home / DESKTOP
+        self.desktop.parent.mkdir(parents=True)
+        config_map = {
+            "cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"},
+            "claude-desktop": {"path": self.desktop, "key": "mcpServers",
+                               "label": "Claude Desktop", "local_only": True}}
+        self.answer = None
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
+                  patch.object(cli, "MCP_SOURCE_FILE", self.hub),
+                  patch.object(cli, "MCP_CONFIG_MAP", config_map),
+                  patch.object(cli, "_EXTRA_ALIASES", {}),
+                  patch.object(cli, "load_registry",
+                               return_value={"cursor": {}, "claude-desktop": {}}),
+                  patch.object(permissions, "kinds_from_gate", return_value=None),
+                  patch.object(gateway, "health_features", create=True,
+                               side_effect=lambda port, *a, **k: self.answer)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    # -- the oracle --------------------------------------------------------
+
+    def reach(self, held: dict, off: list) -> set:
+        """The shared servers ``held`` (Cursor's servers, canonical)
+        reaches, with ``off`` its off list."""
+        out = {n for n in self.SHARED if isinstance(held.get(n), dict)}
+        gate = held.get("warp-gate")
+        if _single_held(gate):
+            named = _named_by(gate)
+            out |= {n for n in self.SHARED if named != "cursor" or n not in off}
+        return out
+
+    # -- one run -----------------------------------------------------------
+
+    def write_state(self, case: dict) -> tuple[dict, dict]:
+        servers = {"api": {**self.OWN, "shared": True}, "svc": {**self.SVC, "shared": True},
+                   "other": {"command": "node", "args": ["/srv/other.js"]}}
+        if case["conflict"]:
+            servers["warp-gate"] = dict(self.HUB_GATE)
+        mode = case["mode"]
+        hub = {"gateway": {"enabled": mode != "off", "port": PORT,
+                           "mode": "single" if mode == "off" else mode,
+                           "services": {"svc": {"reads": "ask"}}},
+               "mcpServers": servers}
+        if case["off"]:
+            hub["swe"] = {"disabled": {"cursor": list(case["off"])}}
+        held = {}
+        if case["entry"] != "none":
+            held["warp-gate"] = dict({"plain": self.PLAIN, "named": self.NAMED,
+                                      "foreign": self.FOREIGN}[case["entry"]])
+        if case["api"] != "none":
+            held["api"] = dict({"url": self.API_URL, "same": self.OWN,
+                                "changed": self.CHANGED}[case["api"]])
+        self.hub.write_text(json.dumps(hub))
+        self.cursor.write_text(json.dumps({"mcpServers": held}))
+        self.desktop.write_text(json.dumps({"mcpServers": {"api": dict(self.OWN)}}))
+        for path in (self.rules, self.ledger):
+            if path.exists():
+                path.unlink()
+        return hub, held
+
+    def sync(self, case: dict, dry_run: bool = False):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        args = ["swe", "cursor", "claude-desktop", "--no-interactive", "--no-adopt",
+                *case["selection"], *(["--force"] if case["force"] else []),
+                *(["--dry-run"] if dry_run else [])]
+        report = {"source": None, "dry_run": dry_run, "selected": [], "targets": []}
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(args, report)
+        rows = {row["name"]: row for row in report["targets"]}
+        return code, rows
+
+    def cases(self):
+        import itertools
+
+        selections = {"all": (), "only api": ("--only=api",),
+                      "only the entry": ("--only=warp-gate",),
+                      "except the entry": ("--except=warp-gate",),
+                      "gateway-only": ("--gateway-only",)}
+        for (features, mode, entry, api, svc_off, gate_off, conflict, picked,
+             force) in itertools.product(
+                self.FEATURES, ("off", "per_server", "single"),
+                ("none", "plain", "named", "foreign"),
+                ("none", "off", "url", "same", "changed"), (False, True), (False, True),
+                (False, True), selections, (False, True)):
+            if picked == "gateway-only" and force:
+                continue  # --gateway-only takes no --force
+            off = [n for n, on in (("warp-gate", gate_off), ("api", api == "off"),
+                                   ("svc", svc_off)) if on]
+            yield {"features": features, "mode": mode, "entry": entry,
+                   "api": "none" if api == "off" else api, "off": off,
+                   "conflict": conflict, "picked": picked,
+                   "selection": selections[picked], "force": force}
+
+    def test_every_combination_keeps_the_rules(self):
+        handler = get_format_handler("standard")
+        broken = []
+        runs = 0
+        for case in self.cases():
+            runs += 1
+            label = " ".join(f"{k}={v}" for k, v in case.items() if k != "selection")
+            self.answer = self.FEATURES[case["features"]]
+            hub_before, held = self.write_state(case)
+            preview = None
+            if case["picked"] in ("all", "gateway-only") and not case["force"]:
+                _, preview = self.sync(case, dry_run=True)
+                if json.loads(self.cursor.read_text())["mcpServers"] != held:
+                    broken.append(f"the dry run wrote: {label}")
+            code, rows = self.sync(case)
+            after_raw = json.loads(self.cursor.read_text())["mcpServers"]
+            after = {n: handler.parse(e) for n, e in after_raw.items()}
+            before = {n: handler.parse(e) for n, e in held.items()}
+            hub_after = json.loads(self.hub.read_text())
+            off_before = set(case["off"])
+            off_after = set(((hub_after.get("swe") or {}).get("disabled") or {})
+                            .get("cursor", []))
+            if code != 0:
+                # Only --gateway-only under a hub server of the name refuses.
+                if not (case["picked"] == "gateway-only" and case["conflict"]):
+                    broken.append(f"exit {code}: {label}")
+                elif after_raw != held or off_after != off_before:
+                    broken.append(f"a refusal wrote: {label}")
+                continue
+            row = rows["cursor"]
+            gate_before, gate_after = before.get("warp-gate"), after.get("warp-gate")
+            single_before, single_after = _single_held(gate_before), _single_held(gate_after)
+            named_before = single_before and _named_by(gate_before) == "cursor"
+            named_after = single_after and _named_by(gate_after) == "cursor"
+            reach_before = self.reach(before, sorted(off_before))
+            reach_after = self.reach(after, sorted(off_after))
+            gate_reach = ({n for n in self.SHARED if not named_after or n not in off_after}
+                          if single_after and case["mode"] != "off" else set())
+            # 1. no loss
+            lost = (reach_before - off_after) - reach_after
+            if lost:
+                broken.append(f"lost {sorted(lost)}: {label} -> {sorted(after)}")
+            # 2. turned off means not reached, once the entry names the harness
+            if named_after:
+                for name in off_after & set(self.SHARED):
+                    if name in after and after.get(name) != before.get(name):
+                        broken.append(f"wrote a road to {name}, which is off: {label}")
+            # 3. a mode change keeps reach
+            added = named_after and not single_before
+            removed = named_before and not single_after
+            if (added or removed) and reach_after != reach_before:
+                broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_after)} as "
+                              f"the entry {'went in' if added else 'went'}: {label}")
+            # 4. the off list grows only by what the report names
+            kept = row.get("gateway_kept_off")
+            if kept is None:
+                broken.append(f"no gateway_kept_off in the report: {label}")
+                kept = []
+            want_kept = sorted(n for n in self.SHARED
+                               if added and n not in before and n not in off_before)
+            if kept != want_kept or off_after != off_before | set(kept):
+                broken.append(f"kept off {kept}, off list {sorted(off_before)} -> "
+                              f"{sorted(off_after)}, want {want_kept}: {label}")
+            if preview is not None and preview["cursor"].get("gateway_kept_off") != kept:
+                broken.append(f"the dry run said {preview['cursor'].get('gateway_kept_off')}, "
+                              f"the run kept {kept} off: {label}")
+            # 5. the entry names the harness only for a gateway that says so
+            if single_after and gate_after != gate_before:
+                wants_name = (case["features"] == "harness"
+                              or (case["features"] == "down" and named_before))
+                if named_after != wants_name:
+                    broken.append(f"entry {gate_after['url']}: {label}")
+            # 6. G27's rules, read with the off list
+            if gate_reach and "api" in after and "api" in gate_reach:
+                untouched = single_before and after.get("api") == before.get("api")
+                kept_edit = (case["api"] == "changed" and after["api"] == before["api"]
+                             and not (case["force"] and case["picked"] in (
+                                 "all", "only api", "except the entry")))
+                if not (kept_edit or (untouched
+                                      and case["picked"] not in ("all", "gateway-only"))):
+                    broken.append(f"two roads to api: {label} -> {after}")
+            if "svc" in after and "svc" in gate_reach:
+                broken.append(f"two roads to svc: {label} -> {after}")
+            if not case["force"]:
+                if case["api"] == "changed" and after.get("api") != self.CHANGED:
+                    broken.append(f"changed definition touched: {label}")
+                if case["entry"] == "foreign" and after.get("warp-gate") != self.FOREIGN:
+                    broken.append(f"own warp-gate touched: {label}")
+            if hub_after["mcpServers"] != hub_before["mcpServers"]:
+                broken.append(f"hub changed: {label}")
+            if case["picked"] in ("all", "gateway-only"):
+                wanted = (case["mode"] == "single" and "warp-gate" not in off_before
+                          and not case["conflict"] and case["entry"] != "foreign")
+                if single_after != wanted:
+                    broken.append(f"entry {'left' if single_after else 'missing'}: {label}")
+            # 7. allow rules follow reach
+            rules = []
+            if self.rules.exists():
+                perms = json.loads(self.rules.read_text()).get("permissions") or {}
+                rules = perms.get("allow") or []
+            want_rules = set()
+            if "api" in gate_reach:
+                want_rules.add(self.DISCOVERY)
+                if "svc" not in gate_reach:
+                    want_rules.add(self.READ)
+            got_rules = {r for r in rules if r in (self.DISCOVERY, self.READ)}
+            if got_rules != want_rules:
+                broken.append(f"rules {sorted(got_rules)}, reach {sorted(gate_reach)}: {label}")
+            if row["gateway_services"] and set(row["gateway_services"]) != gate_reach:
+                broken.append(f"gateway_services {row['gateway_services']}, reach "
+                              f"{sorted(gate_reach)}: {label}")
+            # 8. the command-only harness
+            desk = json.loads(self.desktop.read_text())["mcpServers"]
+            desk_off = ((hub_after.get("swe") or {}).get("disabled") or {}).get("claude-desktop")
+            # Under a hub server of the gateway's name, that server is
+            # synced to it like any other.
+            if (_single_held(handler.parse(desk.get("warp-gate") or {}))
+                    or any("url" in handler.parse(e) for e in desk.values())
+                    or handler.parse(desk.get("api") or {}) != self.OWN or desk_off):
+                broken.append(f"Claude Desktop: {desk}, off {desk_off}: {label}")
+        self.assertEqual(runs, 12960)
+        from collections import Counter
+
+        tally = Counter(line.split()[0] for line in broken)
+        first = {}
+        for line in broken:
+            first.setdefault(line.split()[0], line)
+        self.maxDiff = None
+        self.assertEqual(list(first.values()), [],
+                         f"{len(broken)} broke a rule in {runs} runs, by first word: "
+                         f"{dict(tally)}")
+
+
 class SyncAssumeTest(unittest.TestCase):
     """``--assume-*`` on a dry run: the preview of a gateway change that
     has not been made. One rule, over every combination of what the
@@ -1383,6 +1733,7 @@ class SyncAssumeTest(unittest.TestCase):
                       "except the entry": ("--except=warp-gate",)}
         broken = []
         runs = 0
+        kept_runs = 0
         for keyed, gate, api, enabled, mode, off, hub_conflict, change, picked, force in (
                 itertools.product(
                     (True, False), ("none", "ours", "foreign"),
@@ -1412,21 +1763,33 @@ class SyncAssumeTest(unittest.TestCase):
             flag, apply = self.CHANGES[change]
             flags = [*selections[picked], *(["--force"] if force else [])]
 
-            self.write(hub, held)
-            before = (self.hub.read_bytes(), self.cursor.read_bytes())
-            previewed = self.dry_run(flag, *flags)
-            if (self.hub.read_bytes(), self.cursor.read_bytes()) != before:
-                broken.append(f"the preview wrote a file: {case}")
+            # With a gateway that filters by harness (G39) too, where an
+            # entry can go in: the preview names the same servers kept off.
+            answers = [None]
+            if keyed and not force and change in ("gateway on", "mode single",
+                                                  "mode per_server"):
+                answers.append(["harness"])
+            for self.health in answers:
+                self.write(hub, held)
+                before = (self.hub.read_bytes(), self.cursor.read_bytes())
+                previewed = self.dry_run(flag, *flags)
+                if (self.hub.read_bytes(), self.cursor.read_bytes()) != before:
+                    broken.append(f"the preview wrote a file: {case} health={self.health}")
 
-            changed = copy.deepcopy(hub)
-            apply(changed)
-            self.write(changed, held)
-            real = self.dry_run(*flags)
-            if previewed != real:
-                broken.append(f"preview differs: {case}\n  preview {previewed[:2]}"
-                              f"\n  real    {real[:2]}")
+                changed = copy.deepcopy(hub)
+                apply(changed)
+                self.write(changed, held)
+                real = self.dry_run(*flags)
+                if previewed != real:
+                    broken.append(f"preview differs: {case} health={self.health}\n  preview "
+                                  f"{previewed[:2]}\n  real    {real[:2]}")
+                kept_runs += self.health is not None and any(
+                    row.get("gateway_kept_off") for row in real[1]["targets"])
+            self.health = None
         self.assertEqual(runs, 13824)
         self.assertEqual(broken[:5], [], f"{len(broken)} of {runs} combinations differ")
+        # The filtering half did put entries in place and keep servers off.
+        self.assertGreater(kept_runs, 0)
 
     def test_several_changes_in_one_preview(self):
         servers = {"api": dict(self.OWN), "other": {"command": "node", "args": ["/srv/other.js"]}}
