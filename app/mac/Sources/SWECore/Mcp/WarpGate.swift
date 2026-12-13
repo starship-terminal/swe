@@ -549,12 +549,13 @@ public struct WarpGateCustomService: Equatable, Sendable {
     public var commandLine = ""
     /// Key names, separated by commas or spaces.
     public var keys = ""
-    /// "Keeps state per session, so don't share it". Ticked by default: a
-    /// custom service has no catalogue label, so warp-gate would run it per
-    /// session, and the owner unticks it for one that can be shared.
-    public var stateful = true
+    /// "Keeps state per session, so don't share it". Unticked by default,
+    /// so the untouched form shares the service. Ticked by default, meaning
+    /// behind the gate with one instance per session, waits for
+    /// `swe mcp gateway share` to pass warp-gate's `runs` value.
+    public var stateful = false
 
-    public init(name: String = "", commandLine: String = "", keys: String = "", stateful: Bool = true) {
+    public init(name: String = "", commandLine: String = "", keys: String = "", stateful: Bool = false) {
         self.name = name
         self.commandLine = commandLine
         self.keys = keys
@@ -945,6 +946,8 @@ public struct WarpGateRow: Equatable, Sendable, Identifiable {
 
     public let kind: Kind
 
+    public init(kind: Kind) { self.kind = kind }
+
     public var id: String {
         switch kind {
         case .service(let service): "service:\(service.id)"
@@ -1049,24 +1052,48 @@ public struct WarpGateHarnessButton: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// What the strip is doing while the button is drawn.
+    public enum Write: Equatable, Sendable {
+        case idle
+        /// Another change runs: a click waits for it.
+        case waiting
+        /// This harness's connect or disconnect runs.
+        case inFlight
+    }
+
+    private func inFlightWord() -> String { click == false ? "disconnecting" : "connecting" }
+
     /// The hover tip: the name and the state, and what a click does.
-    public var tip: String {
-        switch state {
-        case .through: "\(name): \(stateWords). Click to disconnect."
-        case .canConnect: "\(name): \(stateWords). Click to connect."
-        default: "\(name): \(stateWords)."
+    public func tip(while write: Write) -> String {
+        switch (write, state) {
+        case (.inFlight, _): return "\(name): \(inFlightWord()) \u{2026}"
+        case (.waiting, .through), (.waiting, .canConnect):
+            return "\(name): \(stateWords). Another change is running. Try again when it is done."
+        case (_, .through): return "\(name): \(stateWords). Click to disconnect."
+        case (_, .canConnect): return "\(name): \(stateWords). Click to connect."
+        default: return "\(name): \(stateWords)."
         }
     }
 
-    public var accessibilityLabel: String { "\(name), \(stateWords)" }
+    public var tip: String { tip(while: .idle) }
 
-    public var accessibilityHint: String? {
-        switch click {
-        case false?: "Disconnects it from Warp-Gate"
-        case true?: "Connects it to Warp-Gate"
-        case nil: nil
+    public func accessibilityLabel(while write: Write) -> String {
+        write == .inFlight ? "\(name), \(inFlightWord())" : "\(name), \(stateWords)"
+    }
+
+    public var accessibilityLabel: String { accessibilityLabel(while: .idle) }
+
+    public func accessibilityHint(while write: Write) -> String? {
+        switch (write, click) {
+        case (.inFlight, _): return nil
+        case (.waiting, _?): return "Waits for the change that is running"
+        case (_, false?): return "Disconnects it from Warp-Gate"
+        case (_, true?): return "Connects it to Warp-Gate"
+        default: return nil
         }
     }
+
+    public var accessibilityHint: String? { accessibilityHint(while: .idle) }
 
     /// `single` is whether the gateway is on with one entry per harness:
     /// only then does a harness file hold the entry and can a click change it.

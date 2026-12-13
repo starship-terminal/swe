@@ -180,7 +180,7 @@ struct McpWarpGateView: View {
         WarpGateBoardView(
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
-            applying: model.isWriting, syncOwed: model.syncOwed, signingIn: model.signingIn != nil, owedNote: model.owed?.owedNote,
+            applying: model.isWriting, connecting: model.connecting, syncOwed: model.syncOwed, signingIn: model.signingIn != nil, owedNote: model.owed?.owedNote,
             adding: adding, addErrors: addErrors, rowErrors: rowErrors, rowNotes: rowNotes,
             harnessFailure: harnessFailure, harnessNotice: harnessNotice,
             hubRemote: hubRemote, query: $query, category: $category,
@@ -285,6 +285,8 @@ struct WarpGateBoardView: View {
     var servicesError: String?
     /// A change is being made: the switches wait for it.
     var applying = false
+    /// The harness whose connect or disconnect is running.
+    var connecting: String?
     /// A change's sync did not finish: the strip offers to finish it.
     var syncOwed = false
     /// A sign-in runs: a catalogue entry that signs in waits for it.
@@ -310,13 +312,16 @@ struct WarpGateBoardView: View {
     var actions: Actions
     /// Sections already unfolded, for a layout test or a screenshot.
     @State private var unfolded: Set<WarpGateSide>
+    /// Own copies, unfolded.
+    @State private var ownUnfolded: Bool
 
     init(phase: WarpGatePhase, status: WarpGateStatus?, services: WarpGateServices?, loading: Bool,
-         servicesError: String?, applying: Bool = false, syncOwed: Bool = false, signingIn: Bool = false,
+         servicesError: String?, applying: Bool = false, connecting: String? = nil, syncOwed: Bool = false,
+         signingIn: Bool = false,
          owedNote: String? = nil, adding: Set<String> = [], addErrors: [String: String] = [:], rowErrors: [String: String] = [:],
          rowNotes: [String: String] = [:], harnessFailure: String? = nil, harnessNotice: String? = nil,
          hubRemote: [String: Bool] = [:], query: Binding<String>, category: Binding<WarpGateCategory?>,
-         signIn: Binding<WarpGateSignInFilter> = .constant(.any), unfolded: Set<WarpGateSide> = [],
+         signIn: Binding<WarpGateSignInFilter> = .constant(.any), unfolded: Set<WarpGateSide> = [], ownCopiesUnfolded: Bool = false,
          actions: Actions) {
         self.phase = phase
         self.status = status
@@ -324,6 +329,7 @@ struct WarpGateBoardView: View {
         self.loading = loading
         self.servicesError = servicesError
         self.applying = applying
+        self.connecting = connecting
         self.syncOwed = syncOwed
         self.signingIn = signingIn
         self.owedNote = owedNote
@@ -338,6 +344,7 @@ struct WarpGateBoardView: View {
         self._category = category
         self.signIn = signIn
         self._unfolded = State(initialValue: unfolded)
+        self._ownUnfolded = State(initialValue: ownCopiesUnfolded)
         self.actions = actions
     }
 
@@ -363,7 +370,7 @@ struct WarpGateBoardView: View {
         VStack(alignment: .leading, spacing: 16) {
             WarpGateStrip(phase: phase, status: status, connections: services?.connected,
                           connectedSummary: services.map { $0.connectedSummary(enabled: status?.enabled ?? false) },
-                          applying: applying, syncOwed: syncOwed, owedNote: owedNote,
+                          applying: applying, connecting: connecting, syncOwed: syncOwed, owedNote: owedNote,
                           harnessFailure: harnessFailure, harnessNotice: harnessNotice, actions: actions)
             switch phase {
             case .notInstalled, .failed:
@@ -383,6 +390,7 @@ struct WarpGateBoardView: View {
         .animation(motion, value: rowErrors)
         .animation(motion, value: rowNotes)
         .animation(motion, value: unfolded)
+        .animation(motion, value: ownUnfolded)
     }
 
     @ViewBuilder private var listing: some View {
@@ -596,17 +604,26 @@ struct WarpGateBoardView: View {
     /// Servers that cannot go behind the gate, each with its reason. A row
     /// opens the server's sheet.
     private func ownCopies(_ services: [WarpGateService]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let rows = services.map { WarpGateRow(kind: .service($0)) }
+        let (shown, hidden) = WarpGateSections.fold(rows, expanded: ownUnfolded, filtering: filtering)
+        return VStack(alignment: .leading, spacing: 6) {
             sectionTitle("Own copies", count: services.count, note: "Not behind the gate")
             VStack(alignment: .leading, spacing: 0) {
                 Divider().overlay(Theme.rowDivider)
-                ForEach(services) { service in
-                    WarpGateOwnCopyRow(service: service) {
-                        if let open = actions.openServer { open(service.id) } else { actions.showPerHarness() }
+                ForEach(shown) { row in
+                    if case .service(let service) = row.kind {
+                        WarpGateOwnCopyRow(service: service) {
+                            if let open = actions.openServer { open(service.id) } else { actions.showPerHarness() }
+                        }
+                        .transition(.opacity)
+                        Divider().overlay(Theme.rowDivider)
                     }
-                    .transition(.opacity)
-                    Divider().overlay(Theme.rowDivider)
                 }
+            }
+            if hidden > 0 {
+                foldButton("Show \(hidden) more", icon: "chevron.down") { ownUnfolded = true }
+            } else if ownUnfolded && !filtering && services.count > WarpGateSections.foldAfter {
+                foldButton("Show fewer", icon: "chevron.up") { ownUnfolded = false }
             }
         }
     }
@@ -650,6 +667,8 @@ struct WarpGateStrip: View {
     var connectedSummary: String?
     /// A change is being made and synced.
     var applying = false
+    /// The harness whose connect or disconnect is running.
+    var connecting: String?
     /// A change's sync did not finish.
     var syncOwed = false
     /// What is owed, in the strip's words; nil for a sync that stopped.
@@ -734,9 +753,9 @@ struct WarpGateStrip: View {
             Text("Harnesses").font(Theme.caption).foregroundStyle(Theme.textMuted)
                 .padding(.trailing, 4)
             ForEach(connections) { row in
-                WarpGateHarnessButtonView(button: .of(row, single: single),
-                                          click: actions.setConnected,
-                                          waits: applying)
+                WarpGateHarnessButtonView(
+                    button: .of(row, single: single), click: actions.setConnected,
+                    write: connecting == row.harness ? .inFlight : (applying ? .waiting : .idle))
             }
             Spacer(minLength: 0)
         }
@@ -789,47 +808,54 @@ struct WarpGateHarnessButtonView: View {
     /// Called with the harness and the state a click asks for; nil makes
     /// the button a picture.
     var click: ((String, Bool) -> Void)?
-    /// A change is running: a click waits for it.
-    var waits = false
+    /// Another change runs (the button is disabled and says so), or this
+    /// harness's own connect or disconnect does (a spinner).
+    var write: WarpGateHarnessButton.Write = .idle
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var clickable: Bool { button.click != nil && click != nil }
+    private var waiting: Bool { write != .idle }
 
     var body: some View {
         Group {
             if clickable, let target = button.click {
-                Button { if !waits { click?(button.harness, target) } } label: { face }
+                Button { click?(button.harness, target) } label: { face }
                     .buttonStyle(.plain)
                     .focusRing(cornerRadius: Theme.controlRadius)
-                    .accessibilityHint(button.accessibilityHint ?? "")
+                    .disabled(waiting)
+                    .accessibilityHint(button.accessibilityHint(while: write) ?? "")
             } else {
                 face.accessibilityElement(children: .ignore)
             }
         }
-        .accessibilityLabel(button.accessibilityLabel)
-        .help(button.tip)
+        .accessibilityLabel(button.accessibilityLabel(while: write))
+        .help(button.tip(while: write))
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: hovering)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: button)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: write)
     }
 
     private var face: some View {
         ZStack(alignment: .bottomTrailing) {
             HarnessIcon(harness: button.harness, size: 16)
                 .frame(width: Self.size, height: Self.size)
-                .background(hovering && clickable ? Theme.cardHover : Theme.subtle,
+                .background(hovering && clickable && !waiting ? Theme.cardHover : Theme.subtle,
                             in: .rect(cornerRadius: Theme.controlRadius))
                 .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius)
                     .strokeBorder(button.goesThrough ? Theme.textSecondary : Theme.border, lineWidth: 1))
-            if button.goesThrough {
+                .opacity(write == .inFlight ? 0.35 : 1)
+            if write == .inFlight {
+                ProgressView().controlSize(.small).frame(width: Self.size, height: Self.size)
+            } else if button.goesThrough {
                 StateArrow(kind: .green, size: 10).offset(x: 3, y: 3)
             } else if button.state == .wouldConnect {
                 StateArrow(kind: .grey, size: 10).offset(x: 3, y: 3)
             }
         }
-        .opacity(button.dimmed ? 0.35 : (button.goesThrough ? 1 : 0.7))
+        .opacity(button.dimmed ? 0.35 : (button.goesThrough ? 1 : 0.7) * (write == .waiting ? 0.6 : 1))
         .contentShape(.rect(cornerRadius: Theme.controlRadius))
     }
 }
@@ -1020,9 +1046,16 @@ struct WarpGateOwnCopyRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                Text(service.id)
-                    .font(Theme.font(size: 12, design: .monospaced))
-                    .foregroundStyle(Theme.textPrimary).lineLimit(1)
+                // The title when the hub entry or the catalogue has one, as
+                // the other sections show it; the id, in the code font, when
+                // it has none.
+                if service.title == service.id {
+                    Text(service.id)
+                        .font(Theme.font(size: 12, design: .monospaced))
+                        .foregroundStyle(Theme.textPrimary).lineLimit(1)
+                } else {
+                    Text(service.title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                }
                 Text(WarpGate.reason(service.whyNot))
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 Spacer(minLength: 8)
@@ -1038,9 +1071,9 @@ struct WarpGateOwnCopyRow: View {
         .focusRing(cornerRadius: Theme.controlRadius)
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: hovering)
-        .accessibilityLabel("\(service.id), \(WarpGate.reason(service.whyNot))")
+        .accessibilityLabel("\(service.title), \(WarpGate.reason(service.whyNot))")
         .accessibilityHint("Opens the server")
-        .help("Open \(service.id)")
+        .help("Open \(service.title)")
     }
 }
 

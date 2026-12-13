@@ -1067,6 +1067,30 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(off.state == .switchedOff && off.tip == "Cursor: switched off for Warp-Gate.")
     }
 
+    @Test func aButtonSaysSoWhileAnotherChangeRunsOrItsOwnDoes() {
+        let through = WarpGateHarnessButton.of(WarpGateConnection(harness: "claude", connected: true), single: true)
+        #expect(through.tip(while: .idle) == through.tip)
+        #expect(through.tip(while: .waiting)
+                == "Claude Code: through Warp-Gate. Another change is running. Try again when it is done.")
+        #expect(through.accessibilityHint(while: .waiting) == "Waits for the change that is running")
+        #expect(through.tip(while: .inFlight).hasPrefix("Claude Code: disconnecting"))
+        #expect(through.accessibilityLabel(while: .inFlight) == "Claude Code, disconnecting")
+        let not = WarpGateHarnessButton.of(WarpGateConnection(harness: "codex"), single: true)
+        #expect(not.accessibilityLabel(while: .inFlight) == "Codex, connecting")
+        // a button that does nothing has nothing to wait for
+        let cannot = WarpGateHarnessButton.of(WarpGateConnection(harness: "claude-desktop", supported: false,
+                                                                 whyNot: "local servers only"), single: true)
+        #expect(cannot.tip(while: .waiting) == cannot.tip)
+        #expect(cannot.accessibilityHint(while: .waiting) == nil)
+    }
+
+    @Test func eleventhRowOfAnySectionFolds() {
+        let rows = (1...11).map { WarpGateRow(kind: .service(WarpGateService(id: "own\($0)", gateable: false))) }
+        let folded = WarpGateSections.fold(rows, expanded: false, filtering: false)
+        #expect(folded.shown.count == 10 && folded.hidden == 1)
+        #expect(WarpGateSections.fold(Array(rows.prefix(10)), expanded: false, filtering: false).hidden == 0)
+    }
+
     @Test func everyHarnessGetsAButtonInSwesOrder() {
         let rows = [WarpGateConnection(harness: "claude", connected: true), WarpGateConnection(harness: "codex")]
         #expect(rows.map { WarpGateHarnessButton.of($0, single: true).harness } == ["claude", "codex"])

@@ -60,6 +60,13 @@ enum WarpGateSample {
                         state: $0 % 3 == 0 ? "idle" : "running", tools: 3 + $0)
     }
 
+    /// Eleven servers that cannot go behind the gate: some with a title,
+    /// some with only an id.
+    static let ownCopies = (1...11).map {
+        WarpGateService(id: "fixture__own\($0)", title: $0 % 2 == 0 ? "Own copy \($0)" : nil, on: false,
+                        gateable: false, whyNot: $0 % 3 == 0 ? "oauth" : "stateful", state: "off")
+    }
+
     static let catalogue = [
         WarpGateCatalogueEntry(id: "dv__supabase", title: "Supabase", category: "dev"),
         WarpGateCatalogueEntry(id: "pd__gcalendar", title: "Google Calendar", category: "productivity",
@@ -238,6 +245,9 @@ enum OffscreenRender {
         var addErrors: [String: String] = [:]
         var adding: Set<String> = []
         var unfolded: Set<WarpGateSide> = []
+        var ownCopiesUnfolded = false
+        /// The harness whose connect or disconnect runs.
+        var connecting: String? = nil
         /// Hub entries that are URLs, by name.
         var hubRemote: [String: Bool] = [:]
     }
@@ -271,6 +281,12 @@ enum OffscreenRender {
                                                      connected: WarpGateSample.allConnected)),
         BoardState(name: "per-server-mode", phase: .on, status: WarpGateSample.status(mode: WarpGate.perServer),
                    services: WarpGateSample.services(mode: WarpGate.perServer)),
+        BoardState(name: "own-copies-folded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(off: WarpGateSample.ownCopies)),
+        BoardState(name: "own-copies-unfolded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(off: WarpGateSample.ownCopies), ownCopiesUnfolded: true),
+        BoardState(name: "harness-connecting", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), connecting: "codex"),
         BoardState(name: "install-running", phase: .on, status: WarpGateSample.status,
                    services: WarpGateSample.services(), adding: ["dv__supabase"]),
         BoardState(name: "install-failed", phase: .on, status: WarpGateSample.status,
@@ -298,11 +314,12 @@ enum OffscreenRender {
         } content: {
             WarpGateBoardView(phase: state.phase, status: state.status, services: state.services,
                               loading: state.loading, servicesError: state.servicesError,
-                              applying: !state.adding.isEmpty, syncOwed: state.owed != nil,
+                              applying: !state.adding.isEmpty || state.connecting != nil, connecting: state.connecting,
+                              syncOwed: state.owed != nil,
                               owedNote: state.owed?.owedNote, adding: state.adding,
                               addErrors: state.addErrors, hubRemote: state.hubRemote,
                               query: .constant(state.query), category: .constant(state.category),
-                              signIn: .constant(state.signIn), unfolded: state.unfolded,
+                              signIn: .constant(state.signIn), unfolded: state.unfolded, ownCopiesUnfolded: state.ownCopiesUnfolded,
                               actions: .init(open: { _ in }, add: { _ in }, signIn: { _ in },
                                              setServiceOn: { _, _ in }, setConnected: { _, _ in }))
         }
@@ -324,7 +341,7 @@ enum OffscreenRender {
         let states = Self.snapshots == nil
             ? Self.states.filter { ["services-on", "not-installed", "not-answering", "allow-rules-owed",
                                     "sign-in-filter-browser", "all-through-the-gate", "per-server-mode",
-                                    "install-failed", "install-running", "sections-folded", "sections-unfolded"].contains($0.name) }
+                                    "install-failed", "install-running", "own-copies-folded", "harness-connecting", "sections-folded", "sections-unfolded"].contains($0.name) }
             : Self.states
         for state in states {
             for (name, window) in Self.sizes {

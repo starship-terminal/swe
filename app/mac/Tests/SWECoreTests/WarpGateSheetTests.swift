@@ -568,14 +568,6 @@ import Testing
         #expect(WarpGateCustomService(name: "x").spec == nil)
     }
 
-    /// A custom service has no catalogue label, so the sheet's "Keeps state
-    /// per session" box starts ticked: it is shared only when unticked.
-    @Test func aCustomServiceKeepsStatePerSessionUntilTheBoxIsUnticked() {
-        #expect(WarpGateCustomService().stateful)
-        #expect(WarpGateCustomService(name: "notes", commandLine: "node n.js").stateful)
-        #expect(!WarpGateCustomService(stateful: false).stateful)
-    }
-
     @Test func addingACustomServiceWritesTheHubAndSharesItUnlessItKeepsState() async throws {
         let runner = ScriptedRunner([
             (["mcp", "add"], envelope(#"{"name": "notes", "hub": "added", "targets": []}"#)),
@@ -586,7 +578,7 @@ import Testing
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         try await model.addCustom(WarpGateCustomService(name: "notes", commandLine: "node /srv/notes.js",
-                                                        keys: "NOTES_TOKEN", stateful: false), swe: swe)
+                                                        keys: "NOTES_TOKEN"), swe: swe)
         let add = try #require(runner.calls.first)
         #expect(add.prefix(3) == ["mcp", "add", "notes"])
         #expect(add.contains("--env=NOTES_TOKEN=${NOTES_TOKEN}"))
@@ -595,8 +587,7 @@ import Testing
         // no harness has it yet: its sync is owed, and the next add waits
         #expect(model.owed == .syncService(service: "notes", title: "notes"))
         await #expect(throws: WarpGateFailure.self) {
-            try await model.addCustom(WarpGateCustomService(name: "other", commandLine: "node o.js",
-                                                            stateful: false), swe: swe)
+            try await model.addCustom(WarpGateCustomService(name: "other", commandLine: "node o.js"), swe: swe)
         }
 
         // one that keeps state is not shared, and its sync is owed too
@@ -610,8 +601,8 @@ import Testing
         // added but not shared: says so, and the hub keeps it
         runner.set(["mcp", "gateway", "share"], refusal("looks like it keeps state per session"))
         await #expect(throws: WarpGateFailure.self) {
-            try await WarpGateModel().addCustom(WarpGateCustomService(name: "repl", commandLine: "node repl.js",
-                                                                      stateful: false), swe: swe)
+            try await WarpGateModel().addCustom(WarpGateCustomService(name: "repl", commandLine: "node repl.js"),
+                                                swe: swe)
         }
     }
 }
