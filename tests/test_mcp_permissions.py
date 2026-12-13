@@ -698,6 +698,18 @@ class SyncTest(unittest.TestCase):
         # So sync leaves those places alone.
         self.assertEqual(fmt.occupied(servers), {"api\tasked", "api\trefused", "careful",
                                                  "careful\tx"})
+        # A file that has not changed since it was read is left exactly
+        # as it was, an empty table of the user's included.
+        for same in ({"api": {"url": "u", "default_tools_approval_mode": "approve",
+                              "tools": {"get": {"approval_mode": "approve"}, "bare": {},
+                                        "asked": {"approval_mode": "prompt", "note": "n"}}},
+                      "none": {"command": "x", "tools": {}}, "plain": {"command": "y"}},):
+            from swe.mcp.codex_io import save_codex_servers
+            save_codex_servers(same, self.codex)
+            read = load_codex_servers(self.codex)
+            again = json.loads(json.dumps(read))
+            fmt.refresh(self.codex, again)
+            self.assertEqual(again, read)
 
     def test_a_prompt_the_user_set_mid_run_is_not_approved_over(self):
         # The run reads api approved, and has another server to add, so it

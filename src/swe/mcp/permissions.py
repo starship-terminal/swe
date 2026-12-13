@@ -605,14 +605,16 @@ class CodexApproval(RuleFormat):
                     table = tools.get(tool, {})
                     if not isinstance(table, dict):
                         continue
+                    was = dict(table)
                     now_table = now_tools.get(tool)
                     self._settle(table, self.TOOL_KEY,
                                  now_table if isinstance(now_table, dict) else {})
-                    if table:
+                    if table or (tool in tools and not was):
+                        # A table that was empty already is the user's.
                         tools[tool] = table
                     else:
                         tools.pop(tool, None)
-                if not tools:
+                if not tools and entry.get(self.TOOLS_KEY) != {}:
                     del kept[self.TOOLS_KEY]
             servers[name] = kept
 
