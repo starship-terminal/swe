@@ -431,6 +431,17 @@ public struct GhPrDetail: Decodable, Equatable, Sendable, Identifiable {
     public let autoMerge: GhAutoMerge?
     public let createdAt: GhTime?
     public let mergedAt: GhTime?
+    /// The login whose repo holds the head branch; "" when `gh` gave
+    /// none (a deleted fork). Nil from a swe that predates the field.
+    public let headOwner: String?
+    /// True for a fork's head branch, false for one in the repo itself,
+    /// nil when `gh` gave none.
+    public let crossRepository: Bool?
+    /// swe's own rule (`github/pulls.checkout_trusted`): whether an
+    /// agent may start in this PR's checkout without asking. Anything
+    /// but true (false, or a swe too old to say) makes Open in session
+    /// ask first; see `PrTrust`.
+    public let checkoutTrusted: Bool?
 }
 
 /// `swe gh pr view --json`: `pr` is null on any failure — a blocked
