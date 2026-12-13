@@ -1091,8 +1091,15 @@ def _entries_now(tool_name: str) -> dict | None:
         return None
     path = cfg["path"]
     try:
-        if not path.exists():
-            return {}
+        # Absent only when there is nothing at the path: ``exists()`` is
+        # also False for a file it cannot stat (a link loop), which is a
+        # file that cannot be read, not an empty one.
+        os.stat(path)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
         if cfg.get("io_type") == "toml_region":
             return load_codex_servers(path)
         # As the loader and the saver read it, an empty file included.
@@ -2774,7 +2781,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     # far as the entries read at the start can tell.
                     perm_change.unwritable = str(perm_path)
                     perm_change.note = perm_blocked
-                    perm_change.unverified = perm_format.writes_servers()
+                    perm_change.unverified = (perm_change.unverified
+                                              or perm_format.writes_servers())
                     perm_change.ours = sorted(set(perm_ledger.get(target, [])))
                     if perm_format.writes_servers():
                         # The rules are in the file that cannot be read, so
@@ -2812,7 +2820,22 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                   or perm_servers_changed):
                 saver = get_tool_saver(target)
                 if saver is not None:
-                    saver(target_servers, target_cfg["path"])
+                    try:
+                        saver(target_servers, target_cfg["path"])
+                    except OSError as exc:
+                        if added or updated or pruned or gateway_removed or gate_changed:
+                            raise
+                        # Only the rules changed (an entry format) and the
+                        # write failed: a rule file that could not be
+                        # written, as for any other format. What sync owns
+                        # stays recorded; a removal it owed fails the run.
+                        perm_change.unwritable = str(perm_path)
+                        perm_change.note = str(exc)
+                        perm_change.changed = False
+                        perm_change.ours = sorted(set(perm_ledger.get(target, [])))
+                        if row is not None:
+                            row["permissions"] = (perm_change.shown(perm_format)
+                                                  .to_json(perm_unindexed))
             if perm_change is not None and not dry_run:
                 # After the harness file: a crash between the two leaves a rule
                 # sync wrote unrecorded, which then reads as the user's.

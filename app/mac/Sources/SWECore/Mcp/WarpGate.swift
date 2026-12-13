@@ -1779,7 +1779,8 @@ public final class WarpGateModel {
         let name = HarnessMark(target.name).name
         let said = "\(name) could not write its allow rules in \(target.permissions?.unwritable ?? "")."
         guard let left = target.permissions?.removed, !left.isEmpty else { return said }
-        return said + " Still allowed without a prompt: \(left.joined(separator: ", "))."
+        // "May": a file that could not be read may no longer hold them.
+        return said + " May still be allowed without a prompt: \(left.joined(separator: ", "))."
     }
 
     /// Shares or unshares a service where no harness file has to change.

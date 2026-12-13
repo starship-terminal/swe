@@ -840,6 +840,40 @@ class SyncTest(unittest.TestCase):
         # Codex, after it, was still settled.
         self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
 
+    def test_edge_cases_from_review(self):
+        from swe.mcp import gateway as gw
+
+        # A port in other digits is no port: no grant, and no crash.
+        self.assertIsNone(gw.loopback_port({"url": "http://127.0.0.1:\u00b2/mcp/api"}))
+        self.assertEqual(gw.loopback_port({"url": "http://127.0.0.1:9100/mcp/api"}), 9100)
+        # A link loop is a file that cannot be read, not a missing one.
+        self.codex.parent.mkdir(exist_ok=True)
+        self.codex.symlink_to(self.codex)
+        self.assertIsNone(self.cli._entries_now("codex"))
+        self.codex.unlink()
+        self.assertEqual(self.cli._entries_now("codex"), {})
+
+    def test_a_codex_rule_only_save_that_fails_is_reported_and_the_run_goes_on(self):
+        self.run_sync(targets=("codex",))
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        real = self.cli.get_tool_saver
+
+        def saver(target):
+            if target == "codex":
+                def save(servers, path):
+                    raise OSError(28, "No space left on device")
+                return save
+            return real(target)
+        with patch.object(self.cli, "get_tool_saver", saver):
+            code, said, _ = self.command("--json", targets=("codex", "claude"))
+        self.assertEqual(code, 1, said)
+        rows = {row["name"]: row for row in json.loads(said)["data"]["targets"]}
+        self.assertEqual(rows["codex"]["permissions"]["unwritable"], str(self.codex))
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+        self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
+                         "approve")
+        self.assertIn("api", json.loads(self.claude.read_text())["mcpServers"])
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote

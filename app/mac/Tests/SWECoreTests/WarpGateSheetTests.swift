@@ -257,7 +257,7 @@ import Testing
                 try await model.apply(change, approved: shown, swe: swe)
             }
             #expect(failure?.message == "Claude Code could not write its allow rules in /Users/k/.claude/settings.json. "
-                    + "Still allowed without a prompt: mcp__warp-gate__call_read_tool. "
+                    + "May still be allowed without a prompt: mcp__warp-gate__call_read_tool. "
                     + "Make the file writable, then finish the sync.")
             #expect(model.owed == change)
 

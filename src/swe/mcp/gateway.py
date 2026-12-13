@@ -353,7 +353,8 @@ def loopback_port(canonical) -> int | None:
     if not isinstance(url, str) or not url.startswith(head):
         return None
     port, sep, _ = url[len(head):].partition("/")
-    return int(port) if port.isdigit() and sep == "/" else None
+    # ASCII digits only: ``isdigit`` also takes "²", which ``int`` refuses.
+    return int(port) if port.isascii() and port.isdigit() and sep == "/" else None
 
 
 def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool:
