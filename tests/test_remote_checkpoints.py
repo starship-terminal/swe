@@ -397,31 +397,60 @@ class TestRandomRoundTrip(CpCase):
 
 
 class TestFileClock(CpCase):
-    """A checkpoint's time is held against birth times, so it is read
-    from the clock files are stamped with. On Linux that clock moves
-    once a timer tick and reads up to a tick behind ``time.time_ns()``:
-    a file made a moment after a checkpoint is born at the checkpoint's
-    time on that clock, and before the time ``time.time_ns()`` gave.
-    Held against that, an Undo right after a restore kept the files the
-    restore had just brought back (seed 2 of the round trip above, once,
-    in CI: 8 undo steps for 9 restored files)."""
+    """A restore keeps a file born at or before its checkpoint's time
+    (``time.time_ns()``). Linux stamps files from a clock that moves
+    once a timer tick and reads up to a tick behind that, so a file
+    made a moment after a checkpoint was born before it: an Undo right
+    after a restore kept the files the restore had just brought back
+    (seed 2 of the round trip above, once, in CI: 8 undo steps for 9
+    restored files). A snapshot now returns only once that clock has
+    passed its time."""
 
-    def frozen(self, cp: Checkpoints, born_at: int = 0) -> int:
-        """Stop the file clock: every checkpoint is taken at ``now`` on
-        it, and every file is born ``born_at`` ns from then."""
-        now = time.time_ns()
-        cp.stamp = lambda: now
-        cp.birth = lambda root, rel: now + born_at
-        return now
+    LAG_NS = 30_000_000
 
-    def test_a_restore_and_its_undo_within_one_tick_of_the_file_clock(self):
+    def behind(self, cp: Checkpoints) -> None:
+        """A file clock that runs 30 ms behind ``time.time_ns()``, as
+        Linux's runs up to a tick behind: files are born that much
+        earlier than the real disk says."""
+        cp.stamp = lambda: cp_mod.stamp_ns() - self.LAG_NS
+        cp.birth = lambda root, rel: (
+            None if (born := cp_mod.birth_ns(root, rel)) is None
+            else born - self.LAG_NS)
+
+    def test_a_snapshot_waits_for_the_file_clock_to_pass_its_time(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        seen: list[int] = []
+
+        def stamp() -> int:
+            # Stands still for five looks, then jumps well ahead.
+            seen.append(0 if len(seen) < 5 else time.time_ns() + 10**9)
+            return seen[-1]
+        cp.stamp = stamp
+        snap = cp.scan(budget=False)
+        self.assertEqual(len(seen), 6)
+        self.assertGreater(seen[-1], snap.t)
+
+    def test_a_file_clock_that_never_passes_is_not_waited_for_forever(self):
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cp.stamp = lambda: 0
+        started = time.monotonic()
+        with mock.patch.object(cp_mod, "SETTLE_S", 0.05):
+            snap = cp.scan(budget=False)
+        self.assertIn("a.txt", snap.entries)
+        self.assertGreaterEqual(time.monotonic() - started, 0.05)
+
+    def test_a_restore_and_its_undo_with_the_file_clock_behind(self):
         self.put("keep.txt", "same\n")
+        if cp_mod.birth_ns(str(self.root), "keep.txt") is None:
+            self.skipTest("this file system keeps no birth time")
         self.put("gone.txt", "bring me back\n")
         self.put("dir/gone.bin", b"\x00\x01")
         self.put("edit.txt", "one\n")
         original = walk(self.root)
         cp = self.points()
-        self.frozen(cp)
+        self.behind(cp)
 
         def agent():
             os.unlink(self.root / "gone.txt")
@@ -430,7 +459,7 @@ class TestFileClock(CpCase):
             self.put("new.txt", "made by the agent\n")
         cid, changes = self.turn(cp, "t1", agent)
         edited = walk(self.root)
-        # Made in the checkpoint's own tick: made after it looked.
+        # Made right after the checkpoint: surely the agent's.
         self.assertEqual([f["path"] for f in changes["files"]
                           if f.get("unsure")], [])
 
@@ -438,52 +467,58 @@ class TestFileClock(CpCase):
         self.assertEqual((done.files, done.kept), (4, []))
         self.assertEqual(walk(self.root), original)
 
-        # The undo removes the two files the restore brought back in
-        # the tick its pre checkpoint was taken in.
+        # The undo removes the two files the restore brought back
+        # right after its pre checkpoint.
         undo = cp.prepare(done.pre_id)
         self.assertEqual(undo.kept, [])
         self.assertEqual(len(undo.ops), done.files)
         cp.apply(undo)
         self.assertEqual(walk(self.root), edited)
 
-    def test_a_file_born_before_the_checkpoint_on_the_file_clock_is_kept(self):
+    def test_a_file_made_right_after_a_snapshot_is_born_after_it(self):
+        # The real clock and the real disk, no seam.
         self.put("a.txt", "a\n")
         cp = self.points()
-        self.frozen(cp, born_at=-1)
-        cid, changes = self.turn(cp, "t1", lambda: self.put("new.txt", "n\n"))
-        self.assertTrue(changes["files"][0]["unsure"])
-        err = self.refused(cp, cid)
-        self.assertEqual(err.code, "nothing")
-        self.assertIn("Kept new.txt: its dates say it may be older than "
-                      "the checkpoint", err.message)
-        self.assertTrue((self.root / "new.txt").exists())
-
-    def test_no_new_file_is_born_before_the_file_clock(self):
-        # The real clock and the real file system, no seam: what the
-        # first test stands on. With time.time_ns() for the clock, every
-        # file here is born too early on Linux.
-        for i in range(200):
+        for i in range(50):
+            snap = cp.scan(budget=False)
             name = f"born{i}"
-            now = cp_mod.stamp_ns()
             (self.root / name).write_bytes(b"")
             born = cp_mod.birth_ns(str(self.root), name)
             if born is None:
                 self.skipTest("this file system keeps no birth time")
-            self.assertGreaterEqual(born, now, name)
+            self.assertGreater(born, snap.t, name)
+            os.unlink(self.root / name)
+
+    def test_a_file_born_at_the_checkpoints_own_time_is_kept(self):
+        # "Not after the checkpoint" is kept: a file made a moment
+        # before one, in a place it did not list, and moved into view
+        # by the turn keeps its birth time.
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        cid, changes = self.turn(cp, "t1", lambda: self.put("new.txt", "n\n"))
+        at, _hidden = cp.store.load_seen(cp.store.row_for(cid)["n"])
+        cp.birth = lambda root, rel: at
+        err = self.refused(cp, cid)
+        self.assertEqual(err.code, "nothing")
+        self.assertIn("Kept new.txt: its dates say it may be older than "
+                      "the checkpoint", err.message)
+        cp.birth = lambda root, rel: at + 1
+        self.assertEqual(self.restore(cp, cid).kept, [])
+        self.assertFalse((self.root / "new.txt").exists())
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
                      "root looks through a folder it may not search")
     def test_a_file_the_checkpoint_could_not_look_at_is_kept(self):
         # The folder can be listed and not searched: the scan gets the
         # name and no stat. That is not "absent": the file is unseen,
-        # so a restore keeps it even when its birth time passes (here
-        # it is born at the checkpoint's own time on the file clock).
+        # so a restore keeps it whatever its birth time says (here, a
+        # time long after the checkpoint).
         self.put("a.txt", "a\n")
         self.put("d/original.txt", "here all along\n")
         os.chmod(self.root / "d", 0o644)
         self.addCleanup(os.chmod, self.root / "d", 0o755)
         cp = self.points()
-        self.frozen(cp)
+        cp.birth = lambda root, rel: time.time_ns() + 10**12
 
         def agent():
             os.chmod(self.root / "d", 0o755)
@@ -497,15 +532,6 @@ class TestFileClock(CpCase):
         self.assertEqual((self.root / "d/original.txt").read_bytes(),
                          b"here all along\n")
         self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
-
-    def test_a_snapshot_is_dated_by_the_file_clock(self):
-        self.put("a.txt", "a\n")
-        cp = self.points()
-        cp.stamp = lambda: 1234
-        self.assertEqual(cp.scan(budget=False).t, 1234)
-        cid, _changes = self.turn(cp, "t1", lambda: self.put("a.txt", "b\n"))
-        self.assertEqual(cp.store.load_seen(cp.store.row_for(cid)["n"])[0],
-                         1234)
 
 
 # ---------------------------------------------------------------------

@@ -90,11 +90,12 @@ a path only when the target checkpoint positively recorded it as absent, that is
 that checkpoint (not ignored, skipped, a nested repository or submodule, unreadable, or holding a name that is not
 UTF-8) and the path was not in it. Anything the checkpoint did not see is kept, and the result says so. The birth
 time (macOS `st_birthtime`, Linux `statx`) is a second guard on top, never the reason to remove: a file whose
-birth time is before the checkpoint is kept too, and so is one whose birth time cannot be read. The checkpoint's
-time is read from the clock files are stamped with (`stamp_ns`): on Linux that is `CLOCK_REALTIME_COARSE`, which
-moves once a timer tick and reads up to a tick behind `time.time_ns()`. Held against `time.time_ns()`, a file made
-within a tick after a checkpoint was born before it, and an Undo right after a restore kept files the restore had
-just brought back.
+birth time is not after the checkpoint is kept too, and so is one whose birth time cannot be read. Linux stamps
+files from `CLOCK_REALTIME_COARSE`, which moves once a timer tick and reads up to a tick (1 to 10 ms) behind
+`time.time_ns()`, the checkpoint's time: a file made within a tick after a checkpoint would be born before it. So
+a snapshot returns only once that clock has passed its time (`_settle`, a wait of a tick at most, given up after
+250 ms): every file made after a checkpoint is born after it, and no file made before one is. A path the
+snapshot listed and could not look at (its folder may be listed and not searched) is unseen, not absent.
 
 **Never outside the root.** Every look, read and write opens the path one folder at a time from the root, each with
 `O_NOFOLLOW` (reads also `O_NONBLOCK`, and check the type of what they opened, so a file swapped for a FIFO

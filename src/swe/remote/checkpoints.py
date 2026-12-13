@@ -413,14 +413,19 @@ def probe(root: str, rel: str) -> Entry | None | str:
 # 10 ms) behind time.time_ns(). Python has no name for it; it is 5 on
 # every Linux.
 _CLOCK_REALTIME_COARSE = 5
+# How long a snapshot waits for that clock to pass its own time, and how
+# often it looks. A tick is the most it ever needs; a clock that still
+# has not passed (the wall clock was set back) is waited for no longer,
+# and files made in that time are kept as possibly older.
+SETTLE_S = 0.25
+SETTLE_STEP_S = 0.0005
 
 
 def stamp_ns() -> int:
     """Now (ns) on the clock files are stamped with: no file made from
-    here on is born before it. A checkpoint's time is read here, so it
-    can be held against a birth time. ``time.time_ns()`` cannot: on
-    Linux a file made a moment after it was read is born up to a tick
-    before it, and would count as older than the checkpoint."""
+    here on is born before it. On Linux that clock runs up to a tick
+    behind ``time.time_ns()``, so a file made a moment after a
+    checkpoint read its time is born before that time."""
     if sys.platform.startswith("linux"):
         try:
             return time.clock_gettime_ns(_CLOCK_REALTIME_COARSE)
@@ -546,19 +551,15 @@ def why_kept(root: str, rel: str, since_ns: int,
              hidden: list[str] | None,
              birth: Callable[[str, str], int | None] = None,  # type: ignore[assignment]
              fold: "NameRules | bool" = False) -> str | None:
-    """None when a restore to the state taken at ``since_ns`` (on the
-    clock files are stamped with, :func:`stamp_ns`; its listing left out
-    ``hidden``, or None: it cannot say what it left out) may remove the
-    file at ``rel``; else why it keeps it. A file born at the state's
-    own time (in its tick of that clock) was made after the state's
-    listing looked, or the listing holds it: only one born before it
-    is older."""
+    """None when a restore to the state taken at ``since_ns`` (whose
+    listing left out ``hidden``; None: it cannot say what it left out)
+    may remove the file at ``rel``; else why it keeps it."""
     if hidden is None or under(hidden, rel):  # case and NFC always
         return KEPT_UNSEEN
     made = (birth or birth_ns)(root, rel)
     if made is None:
         return KEPT_UNKNOWN
-    return None if made >= since_ns else KEPT_OLD
+    return None if made > since_ns else KEPT_OLD
 
 
 def _case_blind(root: str) -> bool:
@@ -892,8 +893,10 @@ class Snapshot:
     """A scan's result, not yet saved as a state."""
 
     entries: dict[str, Entry]
-    # When it was taken (ns), on the clock files are stamped with
-    # (``stamp_ns``): what a file's birth time is held against.
+    # When it was taken (``time.time_ns()``): what a file's birth time
+    # is held against. No file made before then is born after it, and
+    # the scan returns only once no file made from then on is born at
+    # or before it (``Checkpoints._settle``).
     t: int
     # What the listing saw and left out (``Listing.hidden``).
     hidden: list[str] | None = None
@@ -1527,8 +1530,8 @@ class Checkpoints:
         own = os.path.relpath(os.path.realpath(data_dir_for(home)), self.root)
         self._own = None if own == ".." or own.startswith("../") \
             or os.path.isabs(own) else own
-        # How a file's birth time is read, and the clock a state's time
-        # is read from (test seams).
+        # How a file's birth time is read, and the clock files are
+        # stamped with (test seams).
         self.birth: Callable[[str, str], int | None] = birth_ns
         self.stamp: Callable[[], int] = stamp_ns
         self._cache: dict[str, Entry] | None = None
@@ -1607,7 +1610,6 @@ class Checkpoints:
         hidden = None if listing.hidden is None else list(listing.hidden)
         cache = self._cache_map()
         t = time.time_ns()
-        taken = self.stamp()
         entries: dict[str, Entry] = {}
         new_bytes = 0
         folders = _Folders(self.root)
@@ -1640,7 +1642,20 @@ class Checkpoints:
         self.store.save_cache(cache)
         if hidden is not None and len(hidden) > HIDDEN_MAX:
             hidden = None
-        return Snapshot(entries, taken, hidden)
+        self._settle(t)
+        return Snapshot(entries, t, hidden)
+
+    def _settle(self, t: int) -> None:
+        """Wait until the clock files are stamped with has passed ``t``,
+        a snapshot's time: from then on every new file is born after
+        the snapshot. Without it, on Linux, a file made within a timer
+        tick of the snapshot is born before ``t`` and a restore keeps
+        it as possibly older (an Undo right after a restore kept files
+        the restore had just brought back). Most snapshots wait for
+        nothing: saving their cache takes longer than a tick."""
+        end = time.monotonic() + SETTLE_S
+        while self.stamp() <= t and time.monotonic() < end:
+            time.sleep(SETTLE_STEP_S)
 
     def _mine(self, rel: str) -> bool:
         """Whether ``rel`` is in SWE's own data folder."""
@@ -2185,7 +2200,7 @@ class Checkpoints:
                     entries[op.path] = now
             # The result is recorded inside the guarded part: a store
             # that cannot save it rolls the files back too.
-            snap = Snapshot(entries, self.stamp())
+            snap = Snapshot(entries, time.time_ns())
             row = self.store.save_state(snap, RESTORED, checkpoint_id="",
                                         ts=self.wall(),
                                         prev_entries=prep.pre.entries,
