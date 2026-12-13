@@ -748,7 +748,9 @@ def question_request(tool_input: Any) -> Question:
     asked = _questions(tool_input)
     if len(asked) == 1 and _str(asked[0].get("question")).strip():
         one = asked[0]
-        text = one["question"].strip()
+        # ``answers`` is keyed by the question exactly as the model wrote
+        # it; the prompt shows it trimmed.
+        key, text = one["question"], one["question"].strip()
         kind = one.get("kind")
         labels = _labels(one)
         if kind in (None, "", "choice") and one.get("multiSelect") is not True \
@@ -759,11 +761,11 @@ def question_request(tool_input: Any) -> Question:
                 if desc and desc != option["label"].strip():
                     notes.append(f"{option['label'].strip()}: {desc}")
             prompt = text + ("\n\n" + "\n".join(notes) if notes else "")
-            return Question("choice", prompt, text,
+            return Question("choice", prompt, key,
                             {f"o{n}": label
                              for n, label in enumerate(labels, 1)})
-        if kind == "text" and not labels:
-            return Question("text", text, text)
+        if kind == "text" and labels == []:
+            return Question("text", text, key)
     lines = []
     for n, q in enumerate(asked, 1):
         text = _str(q.get("question")).strip() or "(no question text)"

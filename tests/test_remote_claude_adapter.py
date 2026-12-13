@@ -2042,6 +2042,23 @@ class TestQuestions(unittest.TestCase):
         reply, _ = st2.answer("q1", Answer(decision="deny", text="not now"))
         self.assertEqual(self.body(reply)["message"], "not now")
 
+    def test_the_answer_is_keyed_by_the_question_as_written(self):
+        for questions in (
+                [{"question": " Proceed? \n", "options": [{"label": "Yes"},
+                                                         {"label": "No"}]}],
+                [{"question": " Your name? ", "kind": "text"}]):
+            with self.subTest(questions=questions):
+                st = self.state()
+                ev, = self.ask(st, questions)
+                self.assertEqual(ev["data"]["prompt"],
+                                 questions[0]["question"].strip())
+                answer = Answer(option_id="o1") if "options" in questions[0] \
+                    else Answer(text="Ada")
+                reply, _ = st.answer("q1", answer)
+                updated = self.body(reply)["updatedInput"]
+                self.assertEqual(list(updated["answers"]),
+                                 [updated["questions"][0]["question"]])
+
     def test_a_text_question_is_answered_in_words_or_skipped(self):
         st = self.state()
         ev, = self.ask(st, [{"question": "Your name?", "kind": "text"}])
@@ -2062,6 +2079,7 @@ class TestQuestions(unittest.TestCase):
                 [{"question": "How many?", "kind": "number", "min": 1,
                   "max": 3}],
                 [{"question": "Which?", "options": [{"label": "A"}, {}]}],
+                [{"question": "Which?", "kind": "text", "options": [{}]}],
                 [{"question": "", "options": [{"label": "A"}]}],
                 self.ONE + self.ONE, [], "not a list"):
             with self.subTest(questions=questions):
