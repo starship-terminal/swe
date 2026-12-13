@@ -80,12 +80,17 @@ STATES = {
     "pid_as_text": dict(trusted=False),
     "stale_start": dict(trusted=False),
     "bad_start": dict(trusted=False),
+    "huge_year": dict(trusted=False),
     "no_session": dict(trusted=False),
     "ps_lost_it": dict(trusted=False),
     "other": dict(trusted=True, session=OTHER),
     "this_desktop": dict(trusted=True, session=SID, desktop=True, name=NAME),
     "this_desktop_unnamed": dict(trusted=True, session=SID, desktop=True,
                                  name=""),
+    # A title with no UTF-8 form (a lone surrogate JSON lets through):
+    # the reply could not carry it, so the unnamed wording.
+    "this_desktop_bad_name": dict(trusted=True, session=SID, desktop=True,
+                                  name=""),
     "this_terminal": dict(trusted=True, session=SID, desktop=False),
 }
 
@@ -112,6 +117,8 @@ def record_for(pid: int, state: str) -> dict | bytes | str | None:
         return dict(good, procStart=proc_start(BASE_START + pid - 3600))
     if state == "bad_start":
         return dict(good, procStart="yesterday")
+    if state == "huge_year":
+        return dict(good, procStart="Sun Dec 13 05:36:48 10000000000")
     if state == "no_session":
         return {k: v for k, v in good.items() if k != "sessionId"}
     if state == "ps_lost_it":
@@ -124,6 +131,8 @@ def record_for(pid: int, state: str) -> dict | bytes | str | None:
     if state == "this_desktop_unnamed":
         return {k: v for k, v in dict(good, entrypoint="claude-desktop").items()
                 if k != "name"}
+    if state == "this_desktop_bad_name":
+        return dict(good, entrypoint="claude-desktop", name="\ud800")
     if state == "this_terminal":
         return good
     raise AssertionError(state)
@@ -265,7 +274,7 @@ class WriterRecordMatrix(unittest.TestCase):
                                  and pid not in argv}
                         self.assertFalse(listed_pids(got) & other,
                                          (label, got))
-        self.assertGreater(cases, 4000)
+        self.assertGreater(cases, 6000)
 
     def test_kais_case_one_idle_session_among_five_in_one_folder(self):
         # Five desktop sessions open in one repo; the one being continued
@@ -322,6 +331,8 @@ class ProcStartTest(unittest.TestCase):
                          11)
         for bad in ("", "yesterday", "Sun Dec 13 05:36 2026",
                     "Sun Foo 13 05:36:48 2026", "Sun Dec 99 05:36:48 2026",
+                    "Sun Dec 13 05:36:48 10000000000",
+                    "Sun Dec 13 99999999999999999999:00:00 2026",
                     None, 12):
             self.assertIsNone(supervise._parse_lstart(bad), bad)
 

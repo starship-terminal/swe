@@ -1682,7 +1682,7 @@ def _parse_lstart(text) -> int | None:
         hour, minute, second = (int(x) for x in parts[3].split(":"))
         when = datetime.datetime(int(parts[4]), _LSTART_MONTHS[parts[1]],
                                  int(parts[2]), hour, minute, second)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     return calendar.timegm(when.timetuple())
 
@@ -1709,6 +1709,20 @@ def _start_times(pids: list[int]) -> dict[int, int]:
         if pid_s.isdigit() and started is not None:
             found[int(pid_s)] = started
     return {pid: found[pid] for pid in pids if pid in found}
+
+
+def _record_title(name) -> str:
+    """A record's ``name`` as one line a refusal can quote, or "" when it
+    cannot be: not a string, or text with no UTF-8 form (JSON lets a lone
+    surrogate through, and the reply could not be sent with it)."""
+    if not isinstance(name, str):
+        return ""
+    line = " ".join(name.split())
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return line
 
 
 def claude_config_dir(session: Session, home: Path | None = None) -> Path:
@@ -1758,10 +1772,10 @@ def claude_process_records(
         if type(raw.get("pid")) is not int or raw["pid"] != pid \
                 or not isinstance(sid, str) or not sid or started is None:
             continue
-        entry, name = raw.get("entrypoint"), raw.get("name")
+        entry = raw.get("entrypoint")
         candidates[pid] = (started, ClaudeProcessRecord(
             pid, sid, entry if isinstance(entry, str) else "",
-            name.strip() if isinstance(name, str) else ""))
+            _record_title(raw.get("name"))))
     if not candidates:
         return {}
     live = _start_times(sorted(candidates))
