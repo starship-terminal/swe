@@ -125,8 +125,13 @@ class SessionCore:
 
     def __init__(self, session: str, *, clock: Callable[[], float] = time.time,
                  caps: Caps = Caps(), session_id: str = "",
-                 run_id: str = "") -> None:
+                 run_id: str = "", cwd: str = "", home: str = "") -> None:
         self.key = session
+        # The session's folder and the home folder: a path in a tool
+        # card is shown relative to the first, or with the second as
+        # ``~`` (``claude_wire.display_path``); empty shows it as given.
+        self.cwd = cwd
+        self.home = home
         # Turn ids are ``t-<run>-<n>``: one session's log spans many
         # starts of its adapter, and ids must not repeat in it.
         self.run_id = run_id or secrets.token_hex(4)
@@ -151,6 +156,10 @@ class SessionCore:
 
     def tid(self) -> str | None:
         return self.turn.turn_id if self.turn else None
+
+    def summary(self, name: str, tool_input: Any) -> str:
+        """``tool_summary`` with this session's folder and home."""
+        return tool_summary(name, tool_input, cwd=self.cwd, home=self.home)
 
     def now(self) -> float:
         return self.clock()

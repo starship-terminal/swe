@@ -1,0 +1,554 @@
+[
+ {
+  "v": 2,
+  "type": "session.caps",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.551,
+  "data": {
+   "caps": {
+    "steer": true,
+    "plan_mode": true,
+    "rollback": false,
+    "fork": true,
+    "stop_task": true,
+    "options": [
+     "model",
+     "permission_mode"
+    ],
+    "steer_effect": "stops_reply"
+   }
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.551,
+  "data": {
+   "state": "idle",
+   "harness_session_id": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.options",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.551,
+  "data": {
+   "options": {
+    "model": {
+     "value": "haiku",
+     "mid_turn": "reply_finishes",
+     "choices": [
+      {
+       "id": "default"
+      },
+      {
+       "id": "opus"
+      },
+      {
+       "id": "fable"
+      },
+      {
+       "id": "sonnet"
+      },
+      {
+       "id": "haiku"
+      }
+     ]
+    },
+    "permission_mode": {
+     "value": "default",
+     "mid_turn": "reply_finishes"
+    },
+    "plan_mode": {
+     "value": false,
+     "mid_turn": "reply_finishes"
+    }
+   }
+  }
+ },
+ {
+  "v": 2,
+  "type": "turn.started",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.552,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "text": "Use the AskUserQuestion tool to ask me exactly one question, 'Should I proceed?', with exactly two options labelled Yes and No (single select). Once I answer, reply with only the label I chose."
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.552,
+  "data": {
+   "state": "running"
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.552,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "id": "t-00000001-1:user",
+   "kind": "user",
+   "text": "Use the AskUserQuestion tool to ask me exactly one question, 'Should I proceed?', with exactly two options labelled Yes and No (single select). Once I answer, reply with only the label I chose."
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.options",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000002.848,
+  "data": {
+   "options": {
+    "model": {
+     "value": "haiku",
+     "mid_turn": "reply_finishes",
+     "choices": [
+      {
+       "id": "default"
+      },
+      {
+       "id": "opus"
+      },
+      {
+       "id": "fable"
+      },
+      {
+       "id": "sonnet"
+      },
+      {
+       "id": "haiku"
+      }
+     ],
+     "reported": "claude-haiku-5-5"
+    },
+    "permission_mode": {
+     "value": "default",
+     "mid_turn": "reply_finishes"
+    },
+    "plan_mode": {
+     "value": false,
+     "mid_turn": "reply_finishes"
+    }
+   }
+  }
+ },
+ {
+  "v": 2,
+  "type": "thinking.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000003.988,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "id": "msg_01:0",
+   "text": "",
+   "duration_s": 0.365
+  }
+ },
+ {
+  "v": 2,
+  "type": "tool.started",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.323,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "call_id": "toolu_01",
+   "name": "AskUserQuestion",
+   "summary": "AskUserQuestion · Should I proceed?",
+   "input": {
+    "questions": [
+     {
+      "question": "Should I proceed?",
+      "header": "Proceed",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Yes",
+        "description": "Proceed with the next step."
+       },
+       {
+        "label": "No",
+        "description": "Do not proceed."
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.33,
+  "data": {
+   "state": "waiting"
+  }
+ },
+ {
+  "v": 2,
+  "type": "input.requested",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.33,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "request_id": "00000000-0000-4000-8000-000000000033",
+   "prompt": "Should I proceed?\n\nYes: Proceed with the next step.\nNo: Do not proceed.",
+   "kind": "choice",
+   "options": [
+    {
+     "id": "o1",
+     "label": "Yes"
+    },
+    {
+     "id": "o2",
+     "label": "No"
+    },
+    {
+     "id": "deny",
+     "label": "Skip",
+     "kind": "deny"
+    }
+   ]
+  }
+ },
+ {
+  "v": 2,
+  "type": "approval.resolved",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.33,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "request_id": "00000000-0000-4000-8000-000000000033",
+   "source": "user",
+   "decision": "allow",
+   "option_id": "o2"
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.33,
+  "data": {
+   "state": "running"
+  }
+ },
+ {
+  "v": 2,
+  "type": "tool.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000004.333,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "call_id": "toolu_01",
+   "status": "ok",
+   "name": "AskUserQuestion",
+   "output": "Your questions have been answered: \"Should I proceed?\"=\"No\". You can now continue with these answers in mind."
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.delta",
+  "session": "fixture:1",
+  "ts": 1760000005.12,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "id": "msg_02:0",
+   "kind": "assistant",
+   "text": "No",
+   "seq": 1,
+   "offset": 0,
+   "done": true
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.12,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "id": "msg_02:0",
+   "kind": "assistant",
+   "text": "No"
+  }
+ },
+ {
+  "v": 2,
+  "type": "usage.updated",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.126,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "input_tokens": 4,
+   "output_tokens": 212,
+   "cache_read_tokens": 19082,
+   "cache_write_tokens": 19354,
+   "cost_usd": 0.00271647,
+   "context_window": 1000000
+  }
+ },
+ {
+  "v": 2,
+  "type": "turn.ended",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.128,
+  "turn_id": "t-00000001-1",
+  "data": {
+   "status": "completed",
+   "duration_s": 2.576
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.128,
+  "data": {
+   "state": "idle"
+  }
+ },
+ {
+  "v": 2,
+  "type": "turn.started",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.128,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "text": "Use the AskUserQuestion tool again to ask me exactly one question, 'Which color?', with exactly two options labelled Red and Blue. Once I answer, reply with only my answer, word for word."
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.128,
+  "data": {
+   "state": "running"
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000005.128,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "id": "t-00000001-2:user",
+   "kind": "user",
+   "text": "Use the AskUserQuestion tool again to ask me exactly one question, 'Which color?', with exactly two options labelled Red and Blue. Once I answer, reply with only my answer, word for word."
+  }
+ },
+ {
+  "v": 2,
+  "type": "tool.started",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.169,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "call_id": "toolu_02",
+   "name": "AskUserQuestion",
+   "summary": "AskUserQuestion · Which color?",
+   "input": {
+    "questions": [
+     {
+      "question": "Which color?",
+      "header": "Color",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Red",
+        "description": "Choose red."
+       },
+       {
+        "label": "Blue",
+        "description": "Choose blue."
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.17,
+  "data": {
+   "state": "waiting"
+  }
+ },
+ {
+  "v": 2,
+  "type": "input.requested",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.17,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "request_id": "00000000-0000-4000-8000-000000000069",
+   "prompt": "Which color?\n\nRed: Choose red.\nBlue: Choose blue.",
+   "kind": "choice",
+   "options": [
+    {
+     "id": "o1",
+     "label": "Red"
+    },
+    {
+     "id": "o2",
+     "label": "Blue"
+    },
+    {
+     "id": "deny",
+     "label": "Skip",
+     "kind": "deny"
+    }
+   ]
+  }
+ },
+ {
+  "v": 2,
+  "type": "approval.resolved",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.17,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "request_id": "00000000-0000-4000-8000-000000000069",
+   "source": "user",
+   "decision": "allow",
+   "text": "Purple"
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.17,
+  "data": {
+   "state": "running"
+  }
+ },
+ {
+  "v": 2,
+  "type": "tool.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.173,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "call_id": "toolu_02",
+   "status": "ok",
+   "name": "AskUserQuestion",
+   "output": "The user answered: \"Which color?\"=\"Purple\". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say."
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.delta",
+  "session": "fixture:1",
+  "ts": 1760000006.932,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "id": "msg_04:0",
+   "kind": "assistant",
+   "text": "Purple",
+   "seq": 1,
+   "offset": 0,
+   "done": true
+  }
+ },
+ {
+  "v": 2,
+  "type": "message.completed",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.932,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "id": "msg_04:0",
+   "kind": "assistant",
+   "text": "Purple"
+  }
+ },
+ {
+  "v": 2,
+  "type": "usage.updated",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.933,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "input_tokens": 4,
+   "output_tokens": 130,
+   "cache_read_tokens": 38803,
+   "cache_write_tokens": 301,
+   "cost_usd": 0.003207525,
+   "context_window": 1000000
+  }
+ },
+ {
+  "v": 2,
+  "type": "turn.ended",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.933,
+  "turn_id": "t-00000001-2",
+  "data": {
+   "status": "completed",
+   "duration_s": 1.805
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.933,
+  "data": {
+   "state": "idle"
+  }
+ },
+ {
+  "v": 2,
+  "type": "session.state",
+  "session": "fixture:1",
+  "seq": 0,
+  "ts": 1760000006.933,
+  "data": {
+   "state": "closed"
+  }
+ }
+]
