@@ -577,3 +577,23 @@
     - "swe mcp sync swe claude codex devin against a throwaway HOME, then a setting back to ask"
   tier: implement-hard
   est_runtime: 180m
+
+- id: G37
+  title: "Warp-Gate sign-in: swe mcp gateway login and logout, and the Mac app's Account, Tools and Information sections"
+  status: done
+  depends_on: [G26, G28, G36]
+  owns:
+    - "src/swe/mcp/gateway_commands.py"
+    - "tests/test_mcp_gateway_sign_in.py"
+    - "tests/fixtures/fake_warp_gate.py"
+    - "app/mac/Sources/SWECore/Mcp/WarpGateSignIn.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGate*.swift"
+    - "docs/specs/G37-warp-gate-sign-in.md"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_sign_in tests.test_mcp_gateway"
+    - "full suite against a throwaway HOME"
+    - "swift test --filter WarpGate in app/mac"
+    - "screens: sign-in filter, oauth catalogue card, on cards signed in and not, sheet signed in, mid sign-in, failed, stopped, tools dropdowns, information; normal and narrow, light and dark"
+  tier: implement-hard
+  est_runtime: 300m
