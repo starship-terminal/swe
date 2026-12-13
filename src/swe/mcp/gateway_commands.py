@@ -18,6 +18,7 @@ it: with no binary on PATH each of them says so and exits 1.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import shutil
@@ -719,19 +720,21 @@ def _add(args: list[str]) -> int:
             return 0
         # Relayed: the progress lines and, for a service that signs in,
         # the sign-in address reach stderr as warp-gate prints them, and a
-        # stop goes on to warp-gate. warp-gate bounds each build step.
-        status, out = _run_gate_relayed("add", ["add", ids[0], *flags, "--json"], "capture")
+        # stop goes on to warp-gate. The build keeps its time limit, the
+        # browser sign-in inside it included.
+        status, out, err = _run_gate_relayed("add", ["add", ids[0], *flags, "--json"], "capture",
+                                             timeout=_BUILD_TIMEOUT_S)
         # The reason names the step that failed and the log file.
         data = _built_json("add", subprocess.CompletedProcess(
-            ["add"], status, out.decode("utf-8", errors="replace"), ""))
+            ["add"], status, out.decode("utf-8", errors="replace"), err))
+        # A new server is in the hub and no harness file knows it yet.
+        emit({**data, "sync": sync_command([ids[0]])})
     except GateError as exc:
         return _refuse(str(exc), json_view)
     except BrokenPipeError:
         _silence(sys.stdout)
         _silence(sys.stderr)
         return 1
-    # A new server is in the hub and no harness file knows it yet.
-    emit({**data, "sync": sync_command([ids[0]])})
     return 0
 
 
@@ -794,6 +797,8 @@ def _exit_status(returncode: int) -> int:
 _DRAIN_S = 2.0
 _DRAIN_MAX_S = 60.0
 _STOP_GRACE_S = 5.0
+# The stderr lines a captured run keeps for its failure's reason.
+_KEPT_ERR_LINES = 60
 # warp-gate's exit status for a run that was stopped.
 _STOPPED = 130
 # The signals passed on to warp-gate: Ctrl-C, a stop request, and a
@@ -802,7 +807,8 @@ _FORWARDED = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGH
                    if hasattr(signal, name))
 
 
-def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int, bytes]:
+def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str,
+                      timeout: float | None = None) -> tuple[int, bytes, str]:
     """Run ``warp-gate <argv>`` and relay it while it runs, for a command
     that waits on the user (a browser sign-in): no time limit, and SIGINT,
     SIGTERM or SIGHUP sent to swe goes on to warp-gate, which ends the run
@@ -811,8 +817,11 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
     warp-gate runs in a process group of its own, so a Ctrl-C at the
     terminal reaches it once, through swe, rather than twice. The handlers
     are in place before it starts: a signal that comes first means it
-    never starts, and the run ends with the stopped status and no output. If swe has to stop anyway (its output closed, an
-    error), warp-gate is stopped too, never left waiting on the browser.
+    never starts, and the run ends with the stopped status and no output.
+    A signal that comes while it is being started is passed on to it as
+    soon as it exists, and warp-gate ends the run as ``stopped``. If swe
+    has to stop anyway (its output closed, an error, ``timeout`` seconds
+    gone), warp-gate is stopped too, never left waiting on the browser.
     stdin is closed: the sign-in reads nothing from the terminal.
 
     ``stdout_mode``: ``inherit`` (the text form, straight to the
@@ -821,15 +830,17 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
     relayed as it arrives, except argparse's refusal of a command or flag
     this warp-gate was built before, which is replaced by a plain line.
     After warp-gate exits, reading goes on while lines keep coming, and
-    stops once nothing came for 2 s (a process it started holds its output
-    open), so no last line is dropped.
+    stops once nothing came for 2 s since the later of its exit and the
+    last line (a process it started holds its output open), or 60 s after
+    its exit in all.
 
     A swe killed with SIGKILL cannot stop warp-gate: it runs in its own
     process group and goes on until its own browser timeout. Every other
     way swe ends (a signal, a closed output, an error) stops warp-gate's
     whole group first.
 
-    Returns ``(exit status, captured stdout)``.
+    Returns ``(exit status, captured stdout, stderr)``; stderr is kept
+    (its last lines) only in ``capture`` mode, for the failure's reason.
     """
     from swe.mcp.cli import MCP_SOURCE_FILE
 
@@ -855,21 +866,24 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
     if threading.current_thread() is threading.main_thread():
         for signum in _FORWARDED:
             previous[signum] = signal.signal(signum, forward)
-        # A stop that came while swe was still starting (`swe.cli` holds
-        # it for a sign-in command, see `_EarlyStop` there). Read after
+        # A stop that came while swe was still starting (`swe.early_stop`
+        # holds it for a sign-in command). Read after
         # `forward` is in, so a signal in between lands in one or the
         # other, never in neither.
         held = {id(h): h for h in previous.values()}
         for handler in held.values():
             early.extend(getattr(handler, "seen", ()))
     try:
+        # Stopped before warp-gate started: nothing ran, nothing to say
+        # (not even that warp-gate is missing).
+        if early:
+            return _STOPPED, b"", ""
         binary = warp_gate_path()
+        if early:
+            return _STOPPED, b"", ""
         if binary is None:
             raise GateError(NOT_ON_PATH)
         command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
-        if early:
-            # Stopped before warp-gate started: nothing ran, nothing to say.
-            return _STOPPED, b""
         try:
             proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                     stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
@@ -879,7 +893,7 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
         child.append(proc)
         for signum in early:
             forward(signum, None)
-        return _relay(sub, command, proc, stdout_mode)
+        return _relay(sub, command, proc, stdout_mode, timeout)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
@@ -913,7 +927,7 @@ def _end_group(pgid: int, deadline: float) -> None:
 
 
 def _relay(sub: str, command: list[str], proc: subprocess.Popen,
-           stdout_mode: str) -> tuple[int, str]:
+           stdout_mode: str, timeout: float | None = None) -> tuple[int, bytes, str]:
     """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
 
     The pipes are read as bytes, so the machine forms go on exactly as
@@ -925,6 +939,8 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     # anything else: held until the exit status says what it was.
     held: list[bytes] = []
     captured: list[bytes] = []
+    # capture mode: stderr's last lines, for the failure's reason.
+    kept_err: collections.deque[bytes] = collections.deque(maxlen=_KEPT_ERR_LINES)
     closed = threading.Event()
     done = threading.Event()
     # Held while a line is being written on: a write that has begun is
@@ -963,16 +979,24 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     def relay_stderr() -> None:
         holding = None
         for line in iter(proc.stderr.readline, b""):
+            if done.is_set():
+                # The relay has returned: nothing is kept or written on.
+                return
             if holding is None:
                 holding = line.startswith(b"usage:")
             if holding:
                 held.append(line)
                 activity[0] = time.monotonic()
-            elif not write(err_stream, line):
+                continue
+            if stdout_mode == "capture":
+                kept_err.append(line)
+            if not write(err_stream, line):
                 return
 
     def relay_stdout() -> None:
         for line in iter(proc.stdout.readline, b""):
+            if done.is_set():
+                return
             if stdout_mode == "capture":
                 captured.append(line)
                 activity[0] = time.monotonic()
@@ -982,12 +1006,19 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     readers = [threading.Thread(target=relay_stderr, daemon=True)]
     if stdout_mode != "inherit":
         readers.append(threading.Thread(target=relay_stdout, daemon=True))
+    finished = False
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
         for reader in readers:
             reader.start()
         while proc.poll() is None:
             if closed.wait(0.1):
                 raise BrokenPipeError("swe's output was closed")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise GateError(f"warp-gate {sub} did not finish in {timeout:.0f}s")
+        # The idle window starts no earlier than warp-gate's exit: a quiet
+        # warp-gate still leaves 2 s for what it started to say its last.
+        activity[0] = max(activity[0], time.monotonic())
         # After warp-gate exits, its last lines are still written on as
         # long as they keep coming: reading stops only once the readers
         # have been idle for _DRAIN_S (a process warp-gate left behind
@@ -1005,9 +1036,10 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         if closed.is_set():
             # The last lines could not be written on.
             raise BrokenPipeError("swe's output was closed")
+        finished = True
     finally:
         # A reader still blocked on a pipe something else holds open
-        # writes nothing from here on.
+        # writes and keeps nothing from here on.
         done.set()
         if proc.poll() is None:
             # warp-gate's whole process group: what it started goes too.
@@ -1021,6 +1053,15 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
             # SIGTERM): whatever is left of the group after the grace
             # period is killed.
             _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
+        elif not finished:
+            # warp-gate is done but swe stops early (its output closed
+            # while the last lines came): what it started goes too.
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            else:
+                _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
     returncode = proc.returncode
     out = b"".join(captured)
     said = b"".join(held).decode("utf-8", errors="replace")
@@ -1028,7 +1069,7 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         failed = subprocess.CompletedProcess(command, 2, "", said)
         raise GateError(_failure(sub, failed))
     err_stream.write(said)
-    return _exit_status(returncode), out
+    return _exit_status(returncode), out, b"".join(kept_err).decode("utf-8", errors="replace")
 
 
 def _sign_in(sub: str, args: list[str]) -> int:
@@ -1057,7 +1098,7 @@ def _sign_in(sub: str, args: list[str]) -> int:
         return _usage(usage, machine)
     mode = {"--json": "capture", "--events": "lines"}.get(forms[0] if forms else "", "inherit")
     try:
-        code, captured = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
+        code, captured, _ = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
         if captured:
             buffer = getattr(sys.stdout, "buffer", None)
             if buffer is not None:
@@ -1093,7 +1134,11 @@ def _sign_in(sub: str, args: list[str]) -> int:
 
 def _silence(stream) -> None:
     """Points ``stream``'s descriptor at the null device, after its
-    reader went away. A stream with no descriptor is left as it is."""
+    reader went away. Only the process's own stdout and stderr, as the
+    CLI has them: a stream put in their place (a web request's capture)
+    is left as it is, and so is one with no descriptor."""
+    if stream is not sys.__stdout__ and stream is not sys.__stderr__:
+        return
     try:
         fd = stream.fileno()
     except (OSError, ValueError, AttributeError):

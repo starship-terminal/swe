@@ -344,6 +344,86 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertEqual((code, out.getvalue()), (130, ""))
         self.assertEqual(gate_calls(self.work), [])
 
+    def test_a_stop_held_while_swe_started_means_warp_gate_never_starts(self):
+        # The startup hook held a SIGHUP before the relay was loaded; with
+        # no warp-gate on PATH too, the run still just ends stopped.
+        from swe import early_stop
+        from swe.mcp import gateway_commands as gc
+
+        names = [getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP")]
+        previous = {signum: signal.getsignal(signum) for signum in names}
+        self.addCleanup(lambda: [signal.signal(n, h) for n, h in previous.items()])
+        early_stop.hold(["gateway", "services"])
+        self.assertIs(signal.getsignal(signal.SIGHUP), previous[signal.SIGHUP])
+        early_stop.hold(["gateway", "login", "pd__wispr"])
+        held = signal.getsignal(signal.SIGHUP)
+        self.assertIsInstance(held, early_stop.EarlyStop)
+        self.assertIs(signal.getsignal(signal.SIGINT), held)
+        os.kill(os.getpid(), signal.SIGHUP)
+        deadline = time.monotonic() + 5
+        while not held.seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(held.seen, [signal.SIGHUP])
+        for path in (gc.warp_gate_path, lambda: None):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, self.env()), patch.object(gc, "warp_gate_path", path), \
+                    patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(out), \
+                    redirect_stderr(err):
+                code = gc.cmd_gateway(["login", "pd__wispr", "--events"])
+            self.assertEqual((code, out.getvalue(), err.getvalue()), (130, "", ""))
+        self.assertEqual(gate_calls(self.work), [])
+
+    def test_a_quiet_warp_gate_still_leaves_time_for_the_last_lines(self):
+        # warp-gate says nothing for longer than the idle limit, starts a
+        # process and exits; that process's line comes half a second later.
+        (self.home / "late.py").write_text(
+            "import json, time\n"
+            "time.sleep(0.5)\n"
+            "print(json.dumps({'event': 'late'}), flush=True)\n")
+        (self.home / "quiet.py").write_text(
+            "import subprocess, sys, time\n"
+            "time.sleep(2.5)\n"
+            f"subprocess.Popen([sys.executable, \"{self.home / 'late.py'}\"])\n")
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"exec \"{sys.executable}\" \"{self.home / 'quiet.py'}\"\n")
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr",
+                                 "--events"], capture_output=True, text=True, env=self.env(),
+                                timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()],
+                         [{"event": "late"}])
+
+    def test_add_json_keeps_the_build_limit_and_the_reason(self):
+        from swe.mcp import gateway_commands as gc
+
+        def run(script: str, limit: float = 60) -> tuple[int, str]:
+            (self.home / "add.py").write_text(script)
+            (self.home / "bin" / "warp-gate").write_text(
+                "#!/bin/sh\n"
+                f"exec \"{sys.executable}\" \"{self.home / 'add.py'}\"\n")
+            out, err = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, self.env()), patch.object(gc, "_BUILD_TIMEOUT_S", limit), \
+                    patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(out), \
+                    redirect_stderr(err):
+                code = gc.cmd_gateway(["add", "pd__granola", "--json"])
+            return code, out.getvalue() + err.getvalue()
+
+        # A failed build says why (on stderr, no document), and swe passes
+        # the reason on rather than only the exit status.
+        code, said = run("import sys\n"
+                         "print('  2. build  failed  see ~/.warp-gate/logs/pd__granola.log', "
+                         "file=sys.stderr)\n"
+                         "sys.exit(1)\n")
+        self.assertEqual(code, 1)
+        self.assertIn("pd__granola.log", said.split("failed", 1)[1])
+        # A build that stalls is stopped at the limit.
+        started = time.monotonic()
+        code, said = run("import time\ntime.sleep(30)\n", limit=1)
+        self.assertEqual(code, 1)
+        self.assertIn("did not finish in 1s", said)
+        self.assertLess(time.monotonic() - started, 15)
+
     def test_warp_gate_is_stopped_when_swes_output_closes(self):
         from swe.mcp import gateway_commands as gc
 
@@ -497,8 +577,10 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertIn("update warp-gate", result.stderr)
 
     def test_sigint_right_after_swe_starts_ends_stopped_not_a_traceback(self):
-        # The app's Cancel can reach swe before its relay is in place: the
-        # CLI holds the stop from its first lines, and no warp-gate starts.
+        # The app's Cancel can reach swe at any point while it starts: held
+        # before the relay is in place (no warp-gate starts, see
+        # test_a_stop_held_while_swe_started_means_warp_gate_never_starts),
+        # passed on after. Either way: stopped, and no traceback.
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
         # Without coverage's subprocess hook: its .pth line imports coverage
         # under a bare `except:`, which swallows a SIGINT that lands then,
@@ -548,17 +630,26 @@ class SignInSubprocessTest(unittest.TestCase):
         from swe.mcp import gateway_commands as gc
 
         # The process warp-gate starts ignores SIGTERM, so only the kill
-        # that follows the grace period ends it.
+        # that follows the grace period ends it. Only shell builtins and
+        # this Python: the Nix sandbox has no `sleep` on PATH.
         child_pid = self.home / "child.pid"
+        (self.home / "child.py").write_text(
+            "import os, pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n")
+        (self.home / "leader.py").write_text(
+            "import pathlib, subprocess, sys, time\n"
+            "pid = pathlib.Path(sys.argv[1])\n"
+            "subprocess.Popen([sys.executable, sys.argv[2], sys.argv[1]])\n"
+            "while not pid.exists() or not pid.read_text():\n"
+            "    time.sleep(0.02)\n"
+            "print('{\"event\": \"start\"}', flush=True)\n"
+            "time.sleep(30)\n")
         (self.home / "bin" / "warp-gate").write_text(
             "#!/bin/sh\n"
-            f"\"{sys.executable}\" -c 'import os, pathlib, signal, time\n"
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            f"pathlib.Path(\"{child_pid}\").write_text(str(os.getpid()))\n"
-            "time.sleep(30)' &\n"
-            f"while [ ! -s \"{child_pid}\" ]; do sleep 0.05; done\n"
-            "echo '{\"event\": \"start\"}'\n"
-            "sleep 30\n")
+            f"exec \"{sys.executable}\" \"{self.home / 'leader.py'}\" \"{child_pid}\" "
+            f"\"{self.home / 'child.py'}\"\n")
 
         class Closed(io.StringIO):
             def write(self, _text):
