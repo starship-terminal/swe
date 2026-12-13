@@ -1060,9 +1060,13 @@ def get_tool_servers(tool_name: str) -> dict:
 
 def _entries_now(tool_name: str) -> dict | None:
     """The servers ``tool_name``'s config holds, read strictly: ``{}`` for
-    a missing file, None for one that cannot be read (it does not parse,
-    or its servers are not an object). ``get_tool_servers`` gives ``{}``
-    for both, which a caller about to act on "no entries" cannot use."""
+    a missing file, None for one that cannot be read (it does not parse
+    or decode). ``get_tool_servers`` gives ``{}`` for both, which a caller
+    about to act on "no entries" cannot use.
+
+    None is exactly the files the saver refuses to write over. A file
+    that parses with a servers value that is no object holds no entries,
+    and the saver replaces that value: ``{}``."""
     cfg = get_tool_config(tool_name)
     if not cfg:
         return None
@@ -1075,7 +1079,7 @@ def _entries_now(tool_name: str) -> dict | None:
         servers = load_json(path).get(cfg["key"], {})
     except (CorruptConfigurationError, OSError):
         return None
-    return servers if isinstance(servers, dict) else None
+    return servers if isinstance(servers, dict) else {}
 
 
 def get_tool_format(tool_name: str) -> str:

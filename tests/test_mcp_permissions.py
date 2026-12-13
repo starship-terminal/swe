@@ -674,13 +674,32 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(
                     load_codex_servers(self.codex)["api"]["default_tools_approval_mode"], "approve")
 
+    def test_a_servers_value_that_is_no_object_blocks_nothing(self):
+        # The file parses, so the save goes through and replaces the odd
+        # value: the rules must be settled too, or a rule sync wrote
+        # would stay in force beside the entry the run just wrote.
+        self.run_sync(targets=("claude",))
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.claude.write_text('{"oauth": "tok", "mcpServers": null}')
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        code, said, _ = self.command(targets=("claude",))
+        self.assertEqual(code, 0, said)
+        held = json.loads(self.claude.read_text())
+        self.assertEqual((held["oauth"], sorted(held["mcpServers"])), ("tok", ["api"]))
+        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
+        self.assertNotIn("claude", self.ledger()["harnesses"])
+
     def test_entries_now_tells_a_file_it_cannot_read_from_an_empty_one(self):
         self.assertEqual(self.cli._entries_now("claude"), {})  # no file yet
         self.claude.write_text('{"mcpServers": {"a": {"command": "x"}}}')
         self.assertEqual(self.cli._entries_now("claude"), {"a": {"command": "x"}})
-        for broken in ("{ half", '{"mcpServers": []}'):
-            self.claude.write_text(broken)
-            self.assertIsNone(self.cli._entries_now("claude"), broken)
+        self.claude.write_text("{ half")
+        self.assertIsNone(self.cli._entries_now("claude"))
+        # It parses and its servers value is no object: no entries, and
+        # the save replaces that value, so nothing is blocked.
+        for odd in ('{"mcpServers": []}', '{"oauth": "tok", "mcpServers": null}'):
+            self.claude.write_text(odd)
+            self.assertEqual(self.cli._entries_now("claude"), {}, odd)
         self.codex.parent.mkdir(exist_ok=True)
         self.codex.write_text("[mcp_servers.broken\nx = \n")
         self.assertIsNone(self.cli._entries_now("codex"))
