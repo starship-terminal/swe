@@ -354,7 +354,10 @@ class SignInSubprocessTest(unittest.TestCase):
         previous = {signum: signal.getsignal(signum) for signum in names}
         self.addCleanup(lambda: [signal.signal(n, h) for n, h in previous.items()])
         early_stop.hold(["gateway", "services"])
+        early_stop.hold(["gateway", "add", "pd__granola"])
         self.assertIs(signal.getsignal(signal.SIGHUP), previous[signal.SIGHUP])
+        early_stop.hold(["gateway", "add", "pd__granola", "--json"])
+        self.assertIsInstance(signal.getsignal(signal.SIGHUP), early_stop.EarlyStop)
         early_stop.hold(["gateway", "login", "pd__wispr"])
         held = signal.getsignal(signal.SIGHUP)
         self.assertIsInstance(held, early_stop.EarlyStop)
@@ -397,17 +400,21 @@ class SignInSubprocessTest(unittest.TestCase):
     def test_add_json_keeps_the_build_limit_and_the_reason(self):
         from swe.mcp import gateway_commands as gc
 
+        from swe.webapp.pages import _mcp_gate
+
         def run(script: str, limit: float = 60) -> tuple[int, str]:
             (self.home / "add.py").write_text(script)
             (self.home / "bin" / "warp-gate").write_text(
                 "#!/bin/sh\n"
                 f"exec \"{sys.executable}\" \"{self.home / 'add.py'}\"\n")
-            out, err = io.StringIO(), io.StringIO()
+            # As the web page runs it: in process, its capture taking only
+            # what the request's own thread writes (the relay's live lines
+            # go to the server's stderr), so the reason must come back in
+            # the refusal itself.
             with patch.dict(os.environ, self.env()), patch.object(gc, "_BUILD_TIMEOUT_S", limit), \
-                    patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(out), \
-                    redirect_stderr(err):
-                code = gc.cmd_gateway(["add", "pd__granola", "--json"])
-            return code, out.getvalue() + err.getvalue()
+                    patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stderr(io.StringIO()):
+                code, _data, message = _mcp_gate._gateway_cli(["add", "pd__granola"])
+            return code, message
 
         # A failed build says why (on stderr, no document), and swe passes
         # the reason on rather than only the exit status.
@@ -416,7 +423,7 @@ class SignInSubprocessTest(unittest.TestCase):
                          "file=sys.stderr)\n"
                          "sys.exit(1)\n")
         self.assertEqual(code, 1)
-        self.assertIn("pd__granola.log", said.split("failed", 1)[1])
+        self.assertIn("pd__granola.log", said)
         # A build that stalls is stopped at the limit.
         started = time.monotonic()
         code, said = run("import time\ntime.sleep(30)\n", limit=1)
@@ -641,8 +648,11 @@ class SignInSubprocessTest(unittest.TestCase):
         (self.home / "leader.py").write_text(
             "import pathlib, subprocess, sys, time\n"
             "pid = pathlib.Path(sys.argv[1])\n"
-            "subprocess.Popen([sys.executable, sys.argv[2], sys.argv[1]])\n"
+            "child = subprocess.Popen([sys.executable, sys.argv[2], sys.argv[1]])\n"
+            "deadline = time.monotonic() + 20\n"
             "while not pid.exists() or not pid.read_text():\n"
+            "    if child.poll() is not None or time.monotonic() > deadline:\n"
+            "        sys.exit('the child never wrote its pid')\n"
             "    time.sleep(0.02)\n"
             "print('{\"event\": \"start\"}', flush=True)\n"
             "time.sleep(30)\n")
@@ -666,6 +676,48 @@ class SignInSubprocessTest(unittest.TestCase):
         if _alive(pid):
             os.kill(pid, signal.SIGKILL)
             self.fail("a process warp-gate started outlived it")
+
+    def test_a_stop_passed_on_also_ends_what_warp_gate_left(self):
+        # warp-gate starts a process that ignores SIGTERM, then ends
+        # cleanly (130) when the stop reaches it: that process goes too.
+        child_pid = self.home / "child.pid"
+        (self.home / "child.py").write_text(
+            "import os, pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n")
+        (self.home / "leader.py").write_text(
+            "import json, pathlib, signal, subprocess, sys, time\n"
+            "def stop(*_):\n"
+            "    print(json.dumps({'event': 'state', 'data': {'state': 'stopped'}}), flush=True)\n"
+            "    sys.exit(130)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "signal.signal(signal.SIGINT, stop)\n"
+            "pid = pathlib.Path(sys.argv[1])\n"
+            "child = subprocess.Popen([sys.executable, sys.argv[2], sys.argv[1]])\n"
+            "deadline = time.monotonic() + 20\n"
+            "while not pid.exists() or not pid.read_text():\n"
+            "    if child.poll() is not None or time.monotonic() > deadline:\n"
+            "        sys.exit('the child never wrote its pid')\n"
+            "    time.sleep(0.02)\n"
+            "print(json.dumps({'event': 'start'}), flush=True)\n"
+            "time.sleep(30)\n")
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"exec \"{sys.executable}\" \"{self.home / 'leader.py'}\" \"{child_pid}\" "
+            f"\"{self.home / 'child.py'}\"\n")
+        proc = self.start("login", "pd__wispr", "--events")
+        self.assertIn("start", proc.stdout.readline())
+        proc.terminate()
+        _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 130, err)
+        pid = int(child_pid.read_text())
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.05)
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+            self.fail("a process warp-gate started outlived a stop")
 
     def test_proceeding_ends_signed_in(self):
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))

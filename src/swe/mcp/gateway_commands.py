@@ -849,11 +849,15 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str,
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     child: list[subprocess.Popen] = []
     early: list[int] = []
+    # The stops passed on to warp-gate: what it started goes too, even
+    # once warp-gate itself has ended cleanly.
+    forwarded: list[int] = []
 
     def forward(signum, _frame) -> None:
         if not child:
             early.append(signum)
             return
+        forwarded.append(signum)
         try:
             # warp-gate stops cleanly on SIGINT and SIGTERM; a closed
             # terminal asks it to stop the same way.
@@ -893,7 +897,7 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str,
         child.append(proc)
         for signum in early:
             forward(signum, None)
-        return _relay(sub, command, proc, stdout_mode, timeout)
+        return _relay(sub, command, proc, stdout_mode, timeout, forwarded)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
@@ -926,8 +930,8 @@ def _end_group(pgid: int, deadline: float) -> None:
         pass
 
 
-def _relay(sub: str, command: list[str], proc: subprocess.Popen,
-           stdout_mode: str, timeout: float | None = None) -> tuple[int, bytes, str]:
+def _relay(sub: str, command: list[str], proc: subprocess.Popen, stdout_mode: str,
+           timeout: float | None = None, forwarded: list[int] | None = None) -> tuple[int, bytes, str]:
     """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
 
     The pipes are read as bytes, so the machine forms go on exactly as
@@ -1053,9 +1057,10 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
             # SIGTERM): whatever is left of the group after the grace
             # period is killed.
             _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
-        elif not finished:
+        elif not finished or forwarded:
             # warp-gate is done but swe stops early (its output closed
-            # while the last lines came): what it started goes too.
+            # while the last lines came), or warp-gate ended because it
+            # was asked to stop: what it started goes too.
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
@@ -1141,9 +1146,10 @@ def _silence(stream) -> None:
         return
     try:
         fd = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
     except (OSError, ValueError, AttributeError):
+        # Best effort: the failure is reported by the caller's status.
         return
-    null = os.open(os.devnull, os.O_WRONLY)
     try:
         os.dup2(null, fd)
     except OSError:
