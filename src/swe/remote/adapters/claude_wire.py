@@ -30,10 +30,13 @@ table (``feed``) and the spec doc's mapping table.
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 import re
 import secrets
 import time
+import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -107,6 +110,32 @@ PROVEN = Caps(steer=True, plan_mode=True, fork=True, stop_task=True,
 # initialize answer's own array never lists it, so steer is checked per
 # init message, not at the handshake.
 REQUIRED_CAPABILITIES: dict[str, str] = {"steer": "interrupt_send_now_v1"}
+
+# The permission modes ``set_permission_mode`` takes, as the CLI lists
+# them when it refuses another (set_mode_refused, 2.1.346: "must be one
+# of acceptEdits, auto, bypassPermissions, default, dontAsk, plan").
+# bypassPermissions is refused unless the CLI was launched with
+# ``--dangerously-skip-permissions`` (same recording), so it is offered
+# only when the spawn line has one of ``BYPASS_FLAGS``.
+PERMISSION_MODES = frozenset({"acceptEdits", "auto", "default", "dontAsk",
+                              "plan"})
+BYPASS_MODE = "bypassPermissions"
+BYPASS_FLAGS = ("--dangerously-skip-permissions",
+                "--allow-dangerously-skip-permissions")
+
+
+def option_values(argv: Iterable[str]) -> tuple:
+    """``Caps.values`` for a CLI started with ``argv``: the permission
+    modes it can be switched to."""
+    argv = list(argv)
+    modes = set(PERMISSION_MODES)
+    launched_in_bypass = f"--permission-mode={BYPASS_MODE}" in argv or any(
+        tok == "--permission-mode" and nxt == BYPASS_MODE
+        for tok, nxt in zip(argv, argv[1:]))
+    if any(_has_flag(argv, flag) for flag in BYPASS_FLAGS) \
+            or launched_in_bypass:
+        modes.add(BYPASS_MODE)
+    return (("permission_mode", frozenset(modes)),)
 
 _UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -491,21 +520,159 @@ _SUMMARY_LIMIT = 160
 # Tool input fields that name what a call is about, in order of use.
 _SUMMARY_KEYS = ("command", "file_path", "notebook_path", "path",
                  "pattern", "url", "query", "description", "prompt")
+# Of those, the ones that hold a path: shown short (``display_path``).
+_PATH_KEYS = frozenset({"file_path", "notebook_path", "path"})
+# Tools whose card names the pattern first, and the folder after it.
+_SEARCH_TOOLS = frozenset({"Glob", "Grep"})
 
 
-def tool_summary(name: str, tool_input: Any) -> str:
-    """The one-line card text: ``Bash · ls -la``."""
+@functools.lru_cache(maxsize=64)
+def _roots(cwd: str) -> tuple:
+    """``cwd`` and the folder it resolves to (``/tmp`` is
+    ``/private/tmp`` on a Mac, and the CLI reports the resolved one),
+    longest first, without a trailing slash; never ``/``."""
+    if not cwd.startswith("/"):
+        return ()
+    found = {os.path.normpath(cwd), os.path.normpath(os.path.realpath(cwd))}
+    return tuple(sorted((r for r in found if r != "/"), key=len,
+                        reverse=True))
+
+
+def display_path(path: str, cwd: Any = "", home: str = "") -> str:
+    """``path`` as a card or an approval shows it: relative to the
+    session's folder when it is inside it (``calc.py``, ``.`` for the
+    folder itself), else whole with the home folder written ``~``.
+    ``cwd`` is the session's start folder, or its spellings (as given,
+    and as the CLI reported it at the start). A relative path is left
+    as it is. What is left after the folder never reads as an absolute
+    or a home path: ``/work/app//etc/passwd`` is ``.//etc/passwd``.
+    Only the text changes: the tool's input keeps the whole path."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return path
+    folders = [cwd] if isinstance(cwd, str) else list(cwd or ())
+    for root in sorted({r for c in folders if isinstance(c, str)
+                        for r in _roots(c)}, key=len, reverse=True):
+        if path == root:
+            return "."
+        if path.startswith(root + "/"):
+            rest = path[len(root) + 1:]
+            return "./" + rest if not rest or rest[0] in "/~" else rest
+    for root in _roots(home) if isinstance(home, str) else ():
+        if path == root:
+            return "~"
+        if path.startswith(root + "/"):
+            return "~" + path[len(root):]
+    return path
+
+
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t", "\\": "\\\\"}
+
+
+def escape_path(text: str) -> str:
+    """A path on one line: a newline, a tab, any other control or
+    invisible format character and the backslash itself written as an
+    escape (``\\n``, ``\\x1b``, ``\\u202e``), so a path can never look
+    like a shorter one."""
+    out = []
+    for ch in text:
+        if ch in _ESCAPES:
+            out.append(_ESCAPES[ch])
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100
+                       else f"\\u{code:04x}" if code < 0x10000
+                       else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _first_line(text: str) -> str:
+    """A card's one line of a longer text, saying how much more there
+    is: ``echo hi (+1 line)``."""
+    lines = text.strip().splitlines()
+    if len(lines) <= 1:
+        return text.strip()
+    more = len(lines) - 1
+    return f"{lines[0].rstrip()} (+{more} line{'s' if more != 1 else ''})"
+
+
+def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
+                 home: str = "", limit: int | None = _SUMMARY_LIMIT) -> str:
+    """The text of a tool card (``limit``, 160 characters) or of an
+    approval prompt (``limit=None``): ``Bash · ls -la``, ``Read ·
+    calc.py``. A path argument is shown by :func:`display_path` against
+    ``cwd`` and ``home`` (both empty: as given), with control characters
+    escaped (:func:`escape_path`). Glob and Grep show their pattern,
+    then the folder when it is not the session's own (``Grep · TODO in
+    src``).
+
+    A card keeps one line of a longer text and says how many more
+    follow (``echo hi (+1 line)``); past ``limit`` a path loses its
+    middle (its first folder and its file name stay) and a search loses
+    the end of its pattern (its folder stays). An approval cuts nothing
+    and keeps a command's lines, so it names exactly what Allow
+    allows."""
+    card = limit is not None
     detail = ""
+    is_path = False
     if isinstance(tool_input, dict):
-        for key in _SUMMARY_KEYS:
-            value = tool_input.get(key)
-            if isinstance(value, str) and value.strip():
-                detail = value.strip().splitlines()[0]
-                break
+        pattern = tool_input.get("pattern")
+        if name in _SEARCH_TOOLS and isinstance(pattern, str) \
+                and pattern.strip():
+            detail = pattern.strip()
+            if name == "Glob":
+                detail = display_path(detail, cwd, home)
+            # Redacted whole, before either part is cut: a cut can break
+            # the shape a secret is recognised by.
+            detail = escape_path(_redact_secrets(detail))
+            where = tool_input.get("path")
+            scope = ""
+            if isinstance(where, str) and where.strip():
+                where = escape_path(_redact_secrets(
+                    display_path(where, cwd, home)))
+                if where != ".":
+                    scope = f" in {_middle(where, limit // 2)}" if card \
+                        else f" in {where}"
+            room = (limit or 0) - len(f"{name} · ") - len(scope)
+            if card and len(detail) > room and room > 1:
+                detail = detail[:room - 1] + "…"
+            detail += scope
+        else:
+            for key in _SUMMARY_KEYS:
+                value = tool_input.get(key)
+                if isinstance(value, str) and value.strip():
+                    if key in _PATH_KEYS:
+                        # Whole, never stripped or split: a path with a
+                        # newline in it must not read as a shorter one.
+                        detail = escape_path(display_path(value, cwd, home))
+                        is_path = True
+                    else:
+                        detail = _first_line(value) if card \
+                            else value.strip()
+                    break
+            asked = _questions(tool_input)
+            if not detail and asked:
+                # AskUserQuestion: its first question.
+                first = _str(asked[0].get("question")).strip()
+                detail = first.splitlines()[0] if first else ""
     text = f"{name} · {detail}" if detail else name
     text = _redact_secrets(text)
-    return text if len(text) <= _SUMMARY_LIMIT else \
-        text[:_SUMMARY_LIMIT - 1] + "…"
+    if not card or len(text) <= limit:
+        return text
+    if is_path and len(name) < limit // 2:
+        return _middle(text, limit)
+    return text[:limit - 1] + "…"
+
+
+def _middle(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters by its middle: a third from
+    the start (the tool and the first folders), the rest from the end
+    (the file name), so neither the file nor where it sits is lost."""
+    if len(text) <= limit:
+        return text
+    front = (limit - 1) // 3
+    return text[:front] + "…" + text[len(text) - (limit - 1 - front):]
 
 
 def _result_text(content: Any) -> str:
@@ -572,7 +739,28 @@ _DENY = {"id": "deny", "label": "Deny", "kind": "deny"}
 _PLAN_OPTIONS = [{"id": "allow", "label": "Approve plan", "kind": "allow"},
                  {"id": "deny", "label": "Keep planning", "kind": "deny"}]
 
+# ``can_use_tool`` tool names that ask the person something: answered
+# with an allow whose ``updatedInput`` is the call's input plus
+# ``answers``, question text to the answer's text (the ask_question
+# fixture, 2.1.346). A deny skips the question.
+_QUESTION_TOOLS = frozenset({"AskUserQuestion"})
+# The one fixed answer a question offers: it denies.
+_SKIP = {"id": "deny", "label": "Skip", "kind": "deny"}
+# Said under a question a device cannot answer (several questions, a
+# multiSelect one, a kind it has no control for).
+QUESTION_ELSEWHERE = ("This view cannot answer this kind of question "
+                      "yet (it answers one single-choice question), so it "
+                      "can only be skipped. Skipping tells the agent the "
+                      "question was not answered.")
+# Said under a question answered in words: no client sends words yet.
+QUESTION_IN_WORDS = ("This view cannot send a typed answer yet, so this "
+                     "question can only be skipped. Skipping tells the "
+                     "agent the question was not answered.")
+
 _DENY_MESSAGE = "The user denied this tool use."
+# What the model reads when a person skips an AskUserQuestion call.
+QUESTION_SKIPPED = ("The user skipped this question without answering it. "
+                    "Go on without an answer, or ask in your reply.")
 _PLAN_DENY_MESSAGE = ("The user did not approve the plan yet. Stay in "
                       "plan mode and wait for their feedback.")
 
@@ -583,6 +771,109 @@ _TASK_STATUS = {"running": "running", "pending": "running",
                 "killed": "stopped"}
 
 
+def _questions(tool_input: Any) -> list:
+    """An AskUserQuestion input's questions (the dicts among them)."""
+    asked = tool_input.get("questions") if isinstance(tool_input, dict) \
+        else None
+    return [q for q in asked if isinstance(q, dict)] \
+        if isinstance(asked, list) else []
+
+
+def _labels(question: dict) -> list | None:
+    """A question's option labels, as the model wrote them; None when an
+    option has no label (nothing a device could send back for it)."""
+    given = question.get("options")
+    if not isinstance(given, list):
+        return []
+    labels = [o.get("label") if isinstance(o, dict) else None
+              for o in given]
+    if not all(isinstance(lb, str) and lb.strip() for lb in labels):
+        return None
+    return labels
+
+
+@dataclass
+class Question:
+    """How a device is asked one AskUserQuestion call.
+
+    ``form`` is ``choice`` (one single-select question whose options all
+    have labels: ``input.requested`` kind choice, one option per label,
+    then Skip), ``text`` (one question answered in words, with no
+    options: ``approval.requested`` kind question with Skip only and
+    ``QUESTION_IN_WORDS``, since no client sends words yet; an answer
+    that carries words is still taken), or ``elsewhere`` (anything else:
+    several questions, a multiSelect one, a kind with no control here;
+    the same skip-only approval, every question and its options in the
+    prompt). A skip-only request is an approval, not an
+    ``input.requested`` kind text, so a v1 client and the hub's inbox
+    show it and can skip it. ``choices`` maps each offered option id to
+    the label as the model wrote it: the text the answer carries."""
+
+    form: str
+    prompt: str
+    question: str = ""
+    choices: dict = field(default_factory=dict)
+
+    def options(self) -> list | None:
+        if self.form == "choice":
+            return [{"id": oid, "label": _redact_secrets(label)}
+                    for oid, label in self.choices.items()] + [dict(_SKIP)]
+        return [dict(_SKIP)]
+
+
+def question_request(tool_input: Any) -> Question:
+    """The :class:`Question` an AskUserQuestion input comes to."""
+    asked = _questions(tool_input)
+    if len(asked) == 1 and _str(asked[0].get("question")).strip():
+        one = asked[0]
+        # ``answers`` is keyed by the question exactly as the model wrote
+        # it; the prompt shows it trimmed.
+        key, text = one["question"], one["question"].strip()
+        kind = one.get("kind")
+        labels = _labels(one)
+        if kind in (None, "", "choice") and one.get("multiSelect") is not True \
+                and labels:
+            notes = []
+            for option in one["options"]:
+                desc = _str(option.get("description")).strip()
+                if desc and desc != option["label"].strip():
+                    notes.append(f"{option['label'].strip()}: {desc}")
+            prompt = text + ("\n\n" + "\n".join(notes) if notes else "")
+            return Question("choice", prompt, key,
+                            {f"o{n}": label
+                             for n, label in enumerate(labels, 1)})
+        if kind == "text" and labels == [] \
+                and one.get("multiSelect") is not True:
+            return Question("text", f"{text}\n\n{QUESTION_IN_WORDS}", key)
+    lines = []
+    for n, q in enumerate(asked, 1):
+        text = _str(q.get("question")).strip() or "(no question text)"
+        kind = q.get("kind")
+        how = (" (pick any number)" if q.get("multiSelect") is True
+               else " (a typed answer)" if kind == "text"
+               else f" (a {kind})" if isinstance(kind, str)
+               and kind not in ("", "choice") else "")
+        lines.append(f"{n}. {text}{how}")
+        given = q.get("options") if isinstance(q.get("options"), list) \
+            else []
+        labels = [_str(o.get("label")).strip() for o in given
+                  if isinstance(o, dict) and _str(o.get("label")).strip()]
+        if labels:
+            lines.append("   " + " · ".join(labels))
+    body = "\n".join(lines) or "The agent asked a question."
+    return Question("elsewhere", f"{body}\n\n{QUESTION_ELSEWHERE}")
+
+
+def question_allow(request_id: str, tool_input: Any, question: str,
+                   text: str) -> dict:
+    """Answer one AskUserQuestion call: allow it with ``answers`` added
+    to its input (``{question: text}``), the shape the CLI reads back to
+    the model as "The user answered ..." (ask_question fixture)."""
+    updated = dict(tool_input) if isinstance(tool_input, dict) else {}
+    updated["answers"] = {question: text}
+    return permission_allow(request_id, updated)
+
+
 @dataclass
 class _Pending:
     request_id: str
@@ -591,6 +882,8 @@ class _Pending:
     tool_input: Any
     suggestions: list
     call_id: str = ""
+    # Set for an AskUserQuestion call: how it was put to a device.
+    question: Question | None = None
 
 
 @dataclass
@@ -676,8 +969,18 @@ class StreamState:
 
     def __init__(self, session: str, *, clock: Callable[[], float] = time.time,
                  caps: Caps = Caps(), session_id: str = "",
-                 run_id: str = "") -> None:
+                 run_id: str = "", cwd: str = "", home: str = "") -> None:
         self.key = session
+        # The session's folder (as started, and as each init message
+        # reports it) and the home folder: a path in a card or an
+        # approval is shown relative to the first, or with the second
+        # as ``~`` (``display_path``).
+        self.cwds: list[str] = [cwd] if cwd else []
+        self.home = home
+        # Only the first init message may add a spelling of the start
+        # folder: a later one reports where a ``cd`` left the agent, and
+        # a path relative to that would read as one in the start folder.
+        self._cwd_settled = False
         # Turn ids are ``t-<run>-<n>``: one session's log spans many
         # starts (a resume after a keeper restart, Continue in SWE), and
         # turn ids key checkpoints and "restore to before this turn",
@@ -730,6 +1033,12 @@ class StreamState:
 
     def _tid(self) -> str | None:
         return self.turn.turn_id if self.turn else None
+
+    def summary(self, name: str, tool_input: Any,
+                limit: int | None = _SUMMARY_LIMIT) -> str:
+        """``tool_summary`` with this session's folder and home."""
+        return tool_summary(name, tool_input, cwd=self.cwds, home=self.home,
+                            limit=limit)
 
     def _out(self, out: list, event: dict) -> None:
         if not self.started:
@@ -908,6 +1217,8 @@ class StreamState:
         pending = self.pending.get(request_id)
         if pending is None:
             raise UnknownRequest(request_id)
+        if pending.question is not None:
+            return self._answer_question(pending, answer)
         decision = answer.decision or (answer.option_id if answer.option_id
                                        in ("allow", "always", "deny") else "")
         if not decision:
@@ -928,6 +1239,48 @@ class StreamState:
         del self.pending[request_id]
         out = [ev.approval_resolved(
             self.key, request_id, "user", decision=decision,
+            option_id=answer.option_id or None,
+            text=_redact_secrets(answer.text) if answer.text else None,
+            by=answer.device or None, turn_id=self._tid(),
+            ts=self.clock())]
+        if not self.pending and self.waiting:
+            self.waiting = False
+            self._state(out, "running")
+        return reply, out
+
+    def _answer_question(self, pending: _Pending,
+                         answer: Answer) -> tuple[dict, list]:
+        """An AskUserQuestion call answered: one of its options, or a
+        typed answer, goes back as ``answers``; Deny (Skip) denies.
+        Anything else (a bare allow, an option it does not have, words
+        for a question that has several) raises ValueError and leaves
+        the request open, so it can still be answered or skipped."""
+        asked = pending.question
+        assert asked is not None
+        rid = pending.request_id
+        decision = answer.decision or (answer.option_id if answer.option_id
+                                       in ("allow", "always", "deny") else "")
+        if decision == "deny":
+            reply = permission_deny(rid, answer.text or QUESTION_SKIPPED)
+        else:
+            text = asked.choices.get(answer.option_id, "") \
+                if answer.option_id else ""
+            if not text and asked.form in ("choice", "text") \
+                    and answer.text.strip():
+                # A typed answer: the terminal's "Other".
+                text = answer.text.strip()
+            if not text:
+                raise ValueError(
+                    "this question can only be skipped from this view"
+                    if asked.form == "elsewhere" else
+                    "this question needs one of its options or a typed "
+                    "answer")
+            reply = question_allow(rid, pending.tool_input, asked.question,
+                                   text)
+            decision = "allow"
+        del self.pending[rid]
+        out = [ev.approval_resolved(
+            self.key, rid, "user", decision=decision,
             option_id=answer.option_id or None,
             text=_redact_secrets(answer.text) if answer.text else None,
             by=answer.device or None, turn_id=self._tid(),
@@ -1037,6 +1390,10 @@ class StreamState:
         suggestions = req.get("permission_suggestions")
         suggestions = [s for s in suggestions if isinstance(s, dict)] \
             if isinstance(suggestions, list) else []
+        call_id = _str(req.get("tool_use_id"))
+        if name in _QUESTION_TOOLS:
+            self._ask_question(rid, name, tool_input, call_id, fed)
+            return
         if name in _PLAN_TOOLS:
             kind = "plan"
             plan = tool_input.get("plan") if isinstance(tool_input, dict) \
@@ -1047,7 +1404,21 @@ class StreamState:
             kind = "command" if name in _COMMAND_TOOLS else "tool"
             label = _str(req.get("title")) or (
                 f"Allow {_str(req.get('display_name')) or name}?")
-            detail = tool_summary(name, tool_input)
+            # Uncut: the prompt names exactly what Allow allows (the
+            # client wraps a long line and clips the whole prompt).
+            detail = self.summary(name, tool_input, limit=None)
+            if name in _SEARCH_TOOLS and isinstance(tool_input, dict):
+                # A search's pattern and folder on lines of their own:
+                # " in " can sit inside either, so one line could read
+                # the same for two different searches.
+                detail = "\n".join(
+                    f"{field}: {escape_path(_redact_secrets(shown))}"
+                    for field, shown in (
+                        ("Pattern", _str(tool_input.get("pattern"))),
+                        ("Folder", display_path(
+                            _str(tool_input.get("path")).strip(),
+                            self.cwds, self.home) or "."))
+                    if shown) or name
             prompt = label if detail == name else f"{label}\n{detail}"
             # Offered only when a session-scoped rule is left to save: a
             # setMode-only suggestion list would make "always" an
@@ -1055,7 +1426,6 @@ class StreamState:
             offer_always = OFFER_ALWAYS and bool(session_scoped(suggestions))
             options = [_ALLOW, _ALWAYS, _DENY] if offer_always \
                 else [_ALLOW, _DENY]
-        call_id = _str(req.get("tool_use_id"))
         self.pending[rid] = _Pending(rid, kind, name, tool_input,
                                      suggestions, call_id)
         if self.turn is None:
@@ -1064,6 +1434,32 @@ class StreamState:
             self.key, rid, kind, _redact_secrets(prompt),
             options=[dict(o) for o in options], call_id=call_id or None,
             turn_id=self._tid(), ts=self.clock()))
+        if not self.waiting:
+            self.waiting = True
+            self._state(fed.events, "waiting")
+
+    def _ask_question(self, rid: str, name: str, tool_input: Any,
+                      call_id: str, fed: Fed) -> None:
+        """An AskUserQuestion call: put to a device as a question with
+        its options (one single-select question), or shown whole with
+        only Skip (anything else, a question in words included); never
+        as an Allow that answers nothing."""
+        asked = question_request(tool_input)
+        self.pending[rid] = _Pending(rid, "question", name, tool_input, [],
+                                     call_id, question=asked)
+        if self.turn is None:
+            self._open_turn(fed.events)
+        prompt = _redact_secrets(asked.prompt)
+        if asked.form != "choice":
+            self._out(fed.events, ev.approval_requested(
+                self.key, rid, "question", prompt, options=asked.options(),
+                call_id=call_id or None, turn_id=self._tid(),
+                ts=self.clock()))
+        else:
+            self._out(fed.events, ev.input_requested(
+                self.key, rid, prompt, kind=asked.form,
+                options=asked.options(), turn_id=self._tid(),
+                ts=self.clock()))
         if not self.waiting:
             self.waiting = True
             self._state(fed.events, "waiting")
@@ -1152,6 +1548,13 @@ class StreamState:
             self.asked_model = ""
         self.permission_mode = _str(msg.get("permissionMode")) \
             or self.permission_mode
+        cwd = _str(msg.get("cwd"))
+        if not self._cwd_settled and cwd.startswith("/"):
+            self._cwd_settled = True
+            real = os.path.realpath(cwd)
+            same = any(os.path.realpath(c) == real for c in self.cwds)
+            if (not self.cwds or same) and cwd not in self.cwds:
+                self.cwds.append(cwd)
         narrowed = self.caps.narrowed(capability_caps(
             msg.get("capabilities")))
         if narrowed != self.caps:
@@ -1178,8 +1581,13 @@ class StreamState:
         elif known is None:
             return
         elif sub == "task_progress":
+            # The title is the task's own description for its whole
+            # life: a progress line names the step it is on ("Reading
+            # notes.txt"), and task.updated has no field for a step, so
+            # it is dropped. Only a task that started untitled takes
+            # the first one.
             title = _redact_secrets(_str(msg.get("description")))
-            if not title or title == known["title"]:
+            if not title or known["title"]:
                 return
             known["title"] = title
             status = known["status"]
@@ -1297,7 +1705,7 @@ class StreamState:
                 tool_input = block.get("input")
                 self._out(fed.events, ev.tool_started(
                     self.key, call_id, name,
-                    summary=tool_summary(name, tool_input),
+                    summary=self.summary(name, tool_input),
                     input=_jsonable(redact(tool_input)),
                     task_id=task_id or None, turn_id=self._tid(),
                     ts=self.clock()))
@@ -1439,10 +1847,18 @@ _ALL = Caps(steer=True, plan_mode=True, rollback=True, fork=True,
                                                "permission_mode"}))
 
 
-def _answer_from_reply(response: dict) -> Answer:
-    """The ``Answer`` our recorded ``control_response`` stands for."""
+def _answer_from_reply(response: dict,
+                       question: Question | None = None) -> Answer:
+    """The ``Answer`` our recorded ``control_response`` stands for. For
+    a question: the option whose label the ``answers`` carry, else the
+    words they carry."""
     body = response.get("response") if isinstance(response, dict) else None
     body = body if isinstance(body, dict) else {}
+    if body.get("behavior") == "allow" and question is not None:
+        given = (body.get("updatedInput") or {}).get("answers") or {}
+        text = _str(given.get(question.question))
+        oid = next((k for k, v in question.choices.items() if v == text), "")
+        return Answer(option_id=oid) if oid else Answer(text=text)
     if body.get("behavior") == "allow":
         return Answer(decision="always" if body.get("updatedPermissions")
                       else "allow")
@@ -1546,5 +1962,6 @@ def _replay_outgoing(state: StreamState, msg: dict, init_ids: dict,
         resp = msg.get("response") or {}
         rid = resp.get("request_id")
         if isinstance(rid, str) and rid in state.pending:
-            return state.answer(rid, _answer_from_reply(resp))[1]
+            return state.answer(rid, _answer_from_reply(
+                resp, state.pending[rid].question))[1]
     return []

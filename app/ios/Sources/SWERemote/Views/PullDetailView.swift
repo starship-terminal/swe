@@ -431,7 +431,9 @@ private struct CheckSlot: Identifiable {
 
 /// The Open-in-session sheet: the PR's worktree is chosen by the hub,
 /// so the sheet only asks which harness and with what first prompt —
-/// prefilled with the review brief the hub built.
+/// prefilled with the review brief the hub built. Start on a PR whose
+/// checkout the hub doesn't trust (`PullTrust.asks`) asks first; only
+/// the confirm's "Open anyway" sends `trust_checkout`.
 struct OpenPullSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -451,6 +453,12 @@ struct OpenPullSheet: View {
     /// The session list as it was when the sheet opened, for the
     /// harness last used in this worktree.
     @State private var rows: [SessionRow] = []
+    /// The trust confirm is up: Start was tapped on a PR the hub
+    /// doesn't trust.
+    @State private var askingTrust = false
+    /// The read Start decides on: the page's detail, until a launch
+    /// fails and the next Start reads the PR again.
+    @State private var trust: PullTrustRead
 
     init(repo: String, detail: PullDetail, machineId: String?,
          onStarted: @escaping (String) -> Void) {
@@ -459,6 +467,7 @@ struct OpenPullSheet: View {
         self.machineId = machineId
         self.onStarted = onStarted
         _prompt = State(initialValue: detail.suggestedPrompt ?? "")
+        _trust = State(initialValue: PullTrustRead(detail))
     }
 
     /// The machine the worktree lives on: the hub itself.
@@ -531,22 +540,52 @@ struct OpenPullSheet: View {
 
     private func startSection(_ machine: Machine) -> some View {
         // A blank prompt is fine: the hub writes its review brief then.
-        let ready = harness != nil
+        let ready = harness != nil && !trust.checking
         return VStack(alignment: .leading, spacing: 8) {
             LaunchStartButton(flow: flow, ready: ready,
                               footnote: "Runs under tmux on \(machine.displayName) in a checkout of the PR's head. The chat opens once the session shows up.") {
-                launch = Task { await start(machine) }
+                // A harness runs a checkout's hooks and MCP servers as
+                // it starts: a PR the hub doesn't trust asks first.
+                launch = Task {
+                    guard let client = app.client,
+                          let asks = await trust.asks({
+                              try await client.pull(repo: repo, number: detail.number, refresh: $0).pr
+                          }) else { return }
+                    if asks {
+                        askingTrust = true
+                    } else {
+                        await start(machine, trustCheckout: false)
+                    }
+                }
             }
+        }
+        // An alert, not a confirmation dialog: on current iOS that one
+        // draws as a popover on the button with no Cancel row, and
+        // this choice needs both answers on screen.
+        .alert(PullTrust.title(trust.pr), isPresented: $askingTrust) {
+            Button(PullTrust.confirmButton, role: .destructive) {
+                launch = Task { await start(machine, trustCheckout: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(PullTrust.message(repo: repo, number: detail.number, pr: trust.pr,
+                                   harness: harness.map { NewSessionOptions.name($0, on: machine, sessions: rows) } ?? "The harness",
+                                   machine: machine.displayName))
         }
     }
 
-    private func start(_ machine: Machine) async {
+    /// `trustCheckout` is true only from the confirm's "Open anyway".
+    private func start(_ machine: Machine, trustCheckout: Bool) async {
         guard let client = app.client, let harness else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let pick = model.model(for: harness, on: machine)
         let key = await flow.run(
-            post: { try await client.openPull(repo: repo, number: detail.number, harness: harness, prompt: text, model: pick) },
+            post: { try await client.openPull(repo: repo, number: detail.number, harness: harness, prompt: text, model: pick,
+                                              trustCheckout: trustCheckout) },
             fetch: { try await client.launch($0) })
+        // A failed launch may be the hub's own trust check saying no:
+        // the next Start reads the PR again.
+        if case .failed = flow.phase { trust.invalidate() }
         guard let key, !Task.isCancelled else { return }
         await app.refresh()
         guard !Task.isCancelled else { return }

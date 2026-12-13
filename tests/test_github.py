@@ -1582,6 +1582,79 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(pr["review_requests"], ["asked", "team-a"])
         self.assertEqual(pr["auto_merge"]["method"], "squash")
 
+    def _pr_view_trust(self, association=None, calls=None, **fields):
+        """``checkout_trusted`` from ``swe gh pr view --json`` for the
+        fixture PR with ``fields`` laid over it; ``association`` is the
+        REST read's answer (None: the read fails)."""
+        detail = {**json.loads(self._pr_detail_json()), **fields}
+        api = (_Proc(returncode=1, stderr="HTTP 502") if association is None
+               else _Proc(stdout=json.dumps({"association": association})))
+        handlers = {"pr view": _Proc(stdout=json.dumps(detail)),
+                    "api repos/o/r/pulls/7": api}
+        inner = _gh_run(handlers)
+
+        def run(cmd, **kw):
+            if calls is not None:
+                calls.append(" ".join(str(a) for a in cmd))
+            return inner(cmd, **kw)
+        rc, out, _ = self._run_cli(
+            ["pr", "view", "7", "--repo=o/r", "--json"], run=run)
+        self.assertEqual(rc, 0)
+        return json.loads(out)["data"]["pr"]["checkout_trusted"]
+
+    def test_pr_view_json_trusts_a_branch_in_the_repo_without_a_read(self):
+        # A head branch in the base repo takes write access to push:
+        # trusted whoever wrote it, and the association is never read.
+        calls = []
+        self.assertIs(self._pr_view_trust(
+            calls=calls, isCrossRepository=False,
+            headRepositoryOwner={"login": "o"}), True)
+        self.assertFalse([c for c in calls if " api " in f" {c} "], calls)
+
+    def test_pr_view_json_fork_pr_trust_follows_the_hub_rule(self):
+        fork = {"isCrossRepository": True}
+        cases = [
+            # association, head owner, trusted
+            ("NONE", "octocat", False),         # a stranger's own fork
+            ("CONTRIBUTOR", "octocat", False),
+            ("COLLABORATOR", "octocat", True),  # a collaborator's own fork
+            ("MEMBER", "OctoCat", True),        # logins ignore case
+            ("OWNER", "mallory", False),        # someone else's fork
+            ("OWNER", "", False),               # a deleted fork
+            (None, "octocat", False),           # the read failed
+        ]
+        for association, owner, want in cases:
+            with self.subTest(association=association, owner=owner):
+                self.assertIs(self._pr_view_trust(
+                    association=association, **fork,
+                    headRepositoryOwner={"login": owner}), want)
+
+    def test_pr_view_json_another_repos_pr_is_untrusted(self):
+        # `swe gh pr view <url> --repo=o/r` reads the URL's repo: a
+        # detail that names another repo (or number) never borrows
+        # o/r#7's trust, not even as a same-repo branch.
+        elsewhere = {"url": "https://github.com/x/y/pull/7"}
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", isCrossRepository=False, **elsewhere), False)
+        calls = []
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", calls=calls, isCrossRepository=True,
+            headRepositoryOwner={"login": "octocat"}, **elsewhere), False)
+        self.assertFalse([c for c in calls if " api " in f" {c} "], calls)
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", isCrossRepository=False,
+            url="https://github.com/o/r/pull/8"), False)
+        # The repo's name ignores case, as GitHub's does.
+        self.assertIs(self._pr_view_trust(
+            isCrossRepository=False,
+            url="https://github.com/O/R/pull/7"), True)
+
+    def test_pr_view_json_unknown_fork_state_is_untrusted(self):
+        # gh gave no isCrossRepository: the association is read, and a
+        # stranger stays untrusted.
+        self.assertIs(self._pr_view_trust(association="NONE"), False)
+        self.assertIs(self._pr_view_trust(association=None), False)
+
     def test_pr_view_render(self):
         run = _gh_run({"pr view": _Proc(stdout=self._pr_detail_json())})
         rc, out, _ = self._run_cli(

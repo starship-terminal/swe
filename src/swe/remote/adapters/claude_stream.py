@@ -30,6 +30,7 @@ locks and the bounded waits, under the contract in ``base.py``.
 from __future__ import annotations
 
 import collections
+import dataclasses
 import os
 import queue
 import subprocess
@@ -334,7 +335,8 @@ class ClaudeStreamAdapter:
         self._state = wire.StreamState(spec.session_key, clock=self._clock,
                                        caps=self._caps,
                                        session_id=session_id,
-                                       run_id=self._run_id)
+                                       run_id=self._run_id, cwd=spec.cwd,
+                                       home=os.path.expanduser("~"))
         self._child_env = wire.spawn_env(self._env, dict(spec.env))
         try:
             self._proc = self._spawn(
@@ -373,7 +375,11 @@ class ClaudeStreamAdapter:
                     code="agent_down") from None
             raise
         with self._lock:
-            self._caps = self._caps.narrowed(hs.caps())
+            # The permission modes this CLI can be switched to, so an
+            # unknown one is refused before a receipt says "accepted".
+            self._caps = dataclasses.replace(
+                self._caps.narrowed(hs.caps()),
+                values=wire.option_values(argv))
             state = self._state
             state.permission_mode = hs.permission_mode
             state.model_choices = hs.model_choices

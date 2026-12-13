@@ -7,11 +7,16 @@ session: ``association`` (the author's ``author_association``, which
 decides whether the PR's text joins the prompt), ``worktree`` (where
 ``manage.pr_worktree`` puts the checkout, so the client can name the
 folder before it exists) and ``suggested_prompt`` (a review/fix brief
-the Open-in-session sheet prefills and the owner edits).
+the Open-in-session sheet prefills and the owner edits), and
+``checkout_trusted``, whether an open may start an agent in the
+checkout without the owner's explicit word (a fork PR's head can carry
+project config a harness runs as it starts): a head branch in the base
+repo, or a trusted author whose own fork holds it.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from swe.github import cli as ghcli
@@ -75,10 +80,141 @@ def shape(raw: dict, repo: str, home: Path | None = None,
     ``raw`` is ``gh pr view``'s reply plus ``authorAssociation``."""
     detail = ghcli._pr_detail(raw, repo)
     detail["association"] = str(raw.get("authorAssociation") or "").upper()
+    detail["checkout_trusted"] = checkout_trusted(detail)
     detail["worktree"] = worktree_path(repo, detail.get("number"), home)
     detail["suggested_prompt"] = build_prompt(
         repo, detail, detail["worktree"], limit=prompt_limit)
     return detail
+
+
+# ------------------------------------------------------------------ checkout trust
+
+def checkout_trusted(pr: dict | None) -> bool:
+    """Whether an agent may start in PR ``pr``'s checkout without the
+    owner saying so first.
+
+    A harness loads the project's own config as it starts (Claude's
+    ``.claude/settings.json`` hooks, a ``.mcp.json`` server, another
+    harness's project file), and a PR's head is whatever the owner of
+    its head repo lets in. So the checkout is trusted only when:
+
+    - the head branch lives in the base repo (``cross_repository`` is
+      False), which takes write access to push; or
+    - the author is the repo's owner, an org member or a collaborator
+      (``issues.TRUSTED_ASSOCIATIONS``) AND the head repo is the
+      author's own (``head_owner`` equals ``author``, ignoring case,
+      both non-empty). A maintainer who reopens a contributor's branch
+      as their own PR is trusted, but the contributor's fork is not.
+
+    Everything else is untrusted: no PR, a failed association read, a
+    blank or missing ``head_owner`` (a deleted fork, or a cached row
+    from before the field was read), a head owner that differs.
+    """
+    if not isinstance(pr, dict):
+        return False
+    if pr.get("cross_repository") is False:
+        return True
+    return gh_issues.trusted(pr) and _same_login(pr.get("author"),
+                                                 pr.get("head_owner"))
+
+
+def view_trusted(repo: str, detail: dict | None) -> bool:
+    """``checkout_trusted`` for a ``cli._pr_detail`` row that carries no
+    ``association`` yet: what ``swe gh pr view --json`` reports, so the
+    Mac app can ask before it opens a terminal in the checkout.
+
+    A head branch in the base repo is trusted whoever wrote it, so the
+    author's association (one more REST read) is fetched only for a PR
+    that is, or may be, a fork's. A failed read leaves it untrusted.
+
+    ``swe gh pr view <url> --repo=R`` reads the URL's repo whatever
+    ``R`` says, so a detail whose own ``url`` names another repo than
+    ``repo`` is untrusted: the flag would describe a PR the caller did
+    not ask about, and the association read would be another PR's.
+    """
+    if not isinstance(detail, dict):
+        return False
+    named = _PR_URL.match(str(detail.get("url") or ""))
+    if named and (named.group(1).lower() != repo.lower()
+                  or named.group(2) != str(detail.get("number"))):
+        return False
+    if detail.get("cross_repository") is False:
+        return True
+    association = author_association(repo, detail.get("number"))
+    return checkout_trusted({**detail, "association": association})
+
+
+# A pull request's page: ``https://<host>/<owner>/<repo>/pull/<n>``.
+_PR_URL = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/pull/(\d+)(?:[/?#].*)?$")
+
+
+def _same_login(author, head_owner) -> bool:
+    """Two GitHub logins naming one account: case-insensitive, and
+    neither blank nor the "-" ``cli._login`` writes for none."""
+    if not isinstance(author, str) or not isinstance(head_owner, str):
+        return False
+    if author in ("", "-") or head_owner in ("", "-"):
+        return False
+    return author.lower() == head_owner.lower()
+
+
+def untrusted_checkout_note(repo: str, number, pr: dict | None,
+                            error: str = "") -> str:
+    """The failed launch's note when ``checkout_trusted`` says no: why,
+    and how to review the PR by hand instead."""
+    if not isinstance(pr, dict):
+        why = (f"swe couldn't read {repo}#{number} "
+               f"({error or 'no reply'}) to check where its code comes from")
+    elif gh_issues.trusted(pr):
+        # A trusted author whose branch sits in someone else's fork (a
+        # maintainer continuing a contributor's PR), or in a fork swe
+        # can't name the owner of.
+        author = pr.get("author")
+        who = author if author not in (None, "", "-") else "its author"
+        owner = pr.get("head_owner")
+        lives = ("lives" if pr.get("cross_repository") is True
+                 else "may live")
+        if isinstance(owner, str) and owner not in ("", "-"):
+            why = (f"{repo}#{number} is {who}'s, but its branch {lives} in "
+                   f"{owner}'s fork, and {owner} can still push to it")
+        else:
+            why = (f"{repo}#{number} is {who}'s, but its branch {lives} in "
+                   "a fork whose owner swe can't tell, so someone else "
+                   "may push to it")
+    else:
+        author = pr.get("author")
+        who = author if author not in (None, "", "-") else "its author"
+        where = ("comes from a fork"
+                 if pr.get("cross_repository") is True
+                 else "may come from a fork")
+        if pr.get("association"):
+            whom = (f"{who} is not the repo's owner, a member or a "
+                    "collaborator")
+        else:
+            whom = (f"swe couldn't confirm {who} is the repo's owner, a "
+                    "member or a collaborator")
+        why = f"{repo}#{number} {where}, and {whom}"
+    return (f"Not started: {why}. A harness runs a checkout's project "
+            "settings (hooks, MCP servers) as it starts. Make the "
+            f"checkout with `swe gh pr worktree {number} --repo={repo}`, "
+            "review it, then start the harness there from a terminal.")
+
+
+def checkout_refusal(cwd: str, home: Path | None = None) -> str | None:
+    """Why no agent may start in ``cwd`` without the owner's word, or
+    None. Only a ``manage.pr_worktree`` checkout (or a folder inside
+    one) is checked: the PR is read again, and ``checkout_trusted``
+    decides. A read that fails refuses."""
+    found = manage.pr_checkout_of(cwd, home)
+    if found is None:
+        return None
+    repo, number = found
+    fetched = fetch(repo, number, home)
+    pr = fetched.data if fetched.status == "ok" else None
+    if checkout_trusted(pr):
+        return None
+    return untrusted_checkout_note(repo, number, pr,
+                                   fetched.error or fetched.status)
 
 
 # Where ``manage.pr_worktree`` puts the checkout: its own naming, so a

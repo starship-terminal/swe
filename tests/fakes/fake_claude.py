@@ -28,7 +28,15 @@ FAKE_CLAUDE_MODE
     (each message picks: one that says "plan" asks ``ExitPlanMode``
     with a plan, as the ``plan_mode`` and ``plan_approve`` recordings
     show; one that says "subagent" acts as ``task``; any other is
-    ``ok``).
+    ``ok``), ``question`` (each turn calls AskUserQuestion through
+    ``can_use_tool``, as the ask_question recordings show: one
+    single-select question, Yes or No; two questions, one multiSelect,
+    when the message says "several"; an allow's ``answers`` come back in
+    the tool result and the reply).
+
+``set_permission_mode`` refuses what 2.1.346 refuses (set_mode_refused):
+a mode it does not know, and bypassPermissions in a CLI started without
+``--dangerously-skip-permissions``.
 
 A user message with ``priority: "now"`` mid-turn is a steer, answered
 the way the steer, steer_tool and steer_approval recordings show: in
@@ -275,13 +283,66 @@ def plan_answered(body):
     state["busy"] = False
 
 
+QUESTIONS = {
+    "one": [{"question": "Should I proceed?", "header": "Proceed",
+             "options": [{"label": "Yes", "description": "Go on."},
+                         {"label": "No", "description": "Stop here."}],
+             "multiSelect": False}],
+    "several": [{"question": "Which colors?", "header": "Colors",
+                 "options": [{"label": "Red"}, {"label": "Blue"}],
+                 "multiSelect": True},
+                {"question": "Which size?", "header": "Size",
+                 "options": [{"label": "Small"}, {"label": "Large"}],
+                 "multiSelect": False}],
+}
+
+
+def ask_question(words):
+    """AskUserQuestion through ``can_use_tool`` (ask_question)."""
+    tool = {"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion",
+            "input": {"questions": QUESTIONS[
+                "several" if "several" in words else "one"]}}
+    assistant("msg_q", [tool])
+    set_state("requires_action")
+    state["pending"] = "perm-q"
+    out({"type": "control_request", "request_id": "perm-q", "request": {
+        "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+        "display_name": "AskUserQuestion", "input": tool["input"],
+        "tool_use_id": "toolu_q", "requires_user_interaction": True}})
+
+
+def question_answered(body):
+    """Allowed with ``answers``: the tool result the CLI writes, and a
+    reply that repeats them; denied: the deny message as an error."""
+    ok = body.get("behavior") == "allow"
+    answers = (body.get("updatedInput") or {}).get("answers") or {}
+    said = ", ".join(f'"{q}"="{a}"' for q, a in answers.items())
+    out({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_q",
+         "content": f"Your questions have been answered: {said}. You can "
+         "now continue with these answers in mind." if ok
+         else body.get("message", ""), "is_error": not ok}]},
+        "parent_tool_use_id": None, "session_id": SID,
+        "tool_use_result": {"answers": answers} if ok
+        else "Error: " + body.get("message", "")})
+    say("answered: " + json.dumps(answers, sort_keys=True) if ok
+        else "skipped")
+    result()
+    set_state("idle")
+    state["busy"] = False
+
+
 def answered(resp):
     body = resp.get("response") or {}
     plan = state["pending"] == "perm-plan"
+    question = state["pending"] == "perm-q"
     state["pending"] = None
     set_state("running")
     if plan:
         plan_answered(body)
+        return
+    if question:
+        question_answered(body)
         return
     ok = body.get("behavior") == "allow"
     if ok and MODE == "slow-tool":
@@ -352,6 +413,9 @@ def start_turn(msg):
         out({"type": "control_response", "response": {"request_id": 7}})
     if MODE in ("approval", "cancel", "slow-tool"):
         ask_tool()
+        return
+    if MODE == "question":
+        ask_question(json.dumps(msg.get("message", {}).get("content", "")))
         return
     if MODE in ("slow", "crash"):
         msg_n[0] += 1
@@ -450,6 +514,18 @@ def control(msg):
             return
         ok({})
     elif sub == "set_permission_mode":
+        mode = req.get("mode")
+        if mode not in ("acceptEdits", "auto", "bypassPermissions",
+                        "default", "dontAsk", "plan"):
+            err("Cannot set permission mode: must be one of acceptEdits, "
+                "auto, bypassPermissions, default, dontAsk, plan")
+            return
+        if mode == "bypassPermissions" \
+                and "--dangerously-skip-permissions" not in sys.argv:
+            err("Cannot set permission mode to bypassPermissions because "
+                "the session was not launched with "
+                "--dangerously-skip-permissions")
+            return
         state["mode"] = req.get("mode")
         ok({"mode": req.get("mode")})
         system("status", status=None, permissionMode=req.get("mode"))
