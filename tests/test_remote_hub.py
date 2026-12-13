@@ -716,7 +716,7 @@ class TestCatalogFailedReads(unittest.TestCase):
         # A chat read is served from the hub's history; no tail is asked
         # of a satellite that can't read the harness.
         tails = []
-        self.srv.state.queue_tail = lambda *a, **kw: tails.append(a)
+        self.srv.state.queue_tail = lambda *a, **kw: (tails.append(a), True)[1]
         status, _ = self.srv.request(
             "GET", f"/v1/sessions/{key}/messages", headers=self.auth)
         self.assertEqual((status, tails), (200, []))
@@ -755,6 +755,29 @@ class TestCatalogFailedReads(unittest.TestCase):
         push([{"key": "claude:a", "ownership": "attached"},
               {"key": "codex:b"}])
         self.assertEqual(len(tails), 2)
+
+    def test_an_owed_tail_survives_a_full_queue_and_expires(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "claude:a"}])
+        self.cat.refresh()
+        key = "claude:a@sat1"
+        answers = [False, True]
+        asked = []
+        state.queue_tail = lambda m, k, s: (asked.append(k),
+                                            answers.pop(0))[1]
+        state.defer_tail("sat1", key)
+        state.resume_tails("sat1")          # backlog full: still owed
+        self.assertIn(key, state._deferred_tails)
+        state.resume_tails("sat1")          # queued: paid
+        self.assertNotIn(key, state._deferred_tails)
+        self.assertEqual(asked, [key, key])
+        # Owed longer than a row is kept: dropped, never asked.
+        state.defer_tail("sat1", key)
+        state._deferred_tails[key] = (
+            "sat1", time.time() - catalog_mod.KEEP_FAILED_S - 1)
+        state.resume_tails("sat1")
+        self.assertEqual((asked, state._deferred_tails), ([key, key], {}))
 
     def test_a_push_that_isnt_stored_emits_nothing(self):
         auth = self.srv.satellite("sat1")

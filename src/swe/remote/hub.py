@@ -434,9 +434,9 @@ class HubState:
         # Spans queue_tail's check, enqueue and record, so two opens at
         # once can't both queue. Taken before ``_cmd_lock``, never under.
         self._sat_tail_lock = threading.Lock()
-        # Tails owed for kept satellite rows a chat read: key -> machine
-        # id (defer_tail, resume_tails).
-        self._deferred_tails: dict[str, str] = {}
+        # Tails owed for kept satellite rows a chat read: key -> (machine
+        # id, when) (defer_tail, resume_tails).
+        self._deferred_tails: dict[str, tuple[str, float]] = {}
         # Guards every piece of satellite ack
         # bookkeeping below — command streams, result uploads and
         # queue_command all run on different request threads.
@@ -1173,38 +1173,48 @@ class HubState:
         harness now): no tail is asked yet, but one is owed once the row
         is the satellite's own again (``resume_tails``)."""
         with self._sat_tail_lock:
-            self._deferred_tails[session_key] = mid
+            self._deferred_tails[session_key] = (mid, time.time())
 
     def resume_tails(self, mid: str) -> None:
         """After ``mid``'s push: ask for each tail owed for one of its
-        rows that is no longer kept. A row gone since is owed nothing."""
+        rows that is no longer kept. A row gone since is owed nothing, nor
+        is one owed longer than a row is kept (KEEP_FAILED_S); one the
+        satellite's queue refuses stays owed for its next push."""
+        now = time.time()
         with self._sat_tail_lock:
-            owed = [k for k, m in self._deferred_tails.items() if m == mid]
+            for key, (_m, at) in list(self._deferred_tails.items()):
+                if now - at > catalog_mod.KEEP_FAILED_S:
+                    del self._deferred_tails[key]
+            owed = [k for k, (m, _at) in self._deferred_tails.items()
+                    if m == mid]
         for key in owed:
             row, held = self.catalog.row_held(key)
             if held:
                 continue
+            if row is not None and not self.queue_tail(
+                    mid, key, str(row.get("status") or "")):
+                continue
             with self._sat_tail_lock:
                 self._deferred_tails.pop(key, None)
-            if row is not None:
-                self.queue_tail(mid, key, str(row.get("status") or ""))
 
-    def queue_tail(self, mid: str, session_key: str, status: str) -> None:
+    def queue_tail(self, mid: str, session_key: str, status: str) -> bool:
         """Ask a satellite to tail ``session_key``, unless a tail for it
-        is already queued and not yet acked."""
+        is already queued and not yet acked. False when its queue refused
+        it (backlog full)."""
         with self._sat_tail_lock:
             with self._cmd_lock:
                 cid = self._sat_tail_cmds.get((mid, session_key))
                 if cid and cid in self._sat_cmd_seqs.get(mid, {}):
-                    return
+                    return True
             cmd = self.queue_command(
                 mid, "tail", session_key, {"status": status})
             if cmd is None:
-                return
+                return False
             if len(self._sat_tail_cmds) > 4096:
                 self._sat_tail_cmds.clear()
             self._sat_tail_cmds[(mid, session_key)] = str(
                 (cmd.get("data") or {}).get("command_id") or "")
+        return True
 
     def queue_command(
         self, mid: str, op: str, session_key: str, data: dict
