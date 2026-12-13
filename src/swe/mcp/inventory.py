@@ -70,8 +70,8 @@ def gate_reach_map(tool_data: dict, hub: dict, settings: dict,
                    disabled: dict) -> dict[str, set[str]]:
     """``{harness: hub servers it reaches through its warp-gate entry}``
     for each harness in ``tool_data`` (raw servers) that holds one: every
-    service warp-gate serves while it is on, less the harness's off list
-    when the entry names it (warp-gate's G22)."""
+    service warp-gate serves while it is on, less the off list of the
+    harness the entry names (warp-gate's G22)."""
     from swe.mcp.cli import gate_reach, get_mcp_handler, is_hub
 
     out: dict[str, set[str]] = {}
@@ -82,7 +82,7 @@ def gate_reach_map(tool_data: dict, hub: dict, settings: dict,
         if not isinstance(raw, dict):
             continue
         canonical = {gateway.GATE_NAME: get_mcp_handler(tool).parse(raw)}
-        reached = gate_reach(tool, canonical, hub, settings, disabled.get(tool, []))
+        reached = gate_reach(canonical, hub, settings, disabled)
         if reached:
             out[tool] = reached
     return out
@@ -105,6 +105,7 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
         disabled_map,
         get_hub_servers,
         get_mcp_handler,
+        is_hub,
     )
 
     secrets = load_secrets()
@@ -120,7 +121,9 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
     reached = gate_reach_map(tool_data, hub, gateway_settings, disabled)
 
     def given_to(name: str, holders: list[str]) -> list[str]:
-        return [t for t in tool_data if t in holders or name in reached.get(t, ())]
+        # The hub is the source, never a harness given a server.
+        return [t for t in tool_data
+                if not is_hub(t) and (t in holders or name in reached.get(t, ()))]
 
     seen: dict[str, dict] = {}
     for tool, servers in tool_data.items():

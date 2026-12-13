@@ -153,6 +153,19 @@ def _share(args: list[str], shared: bool) -> int:
                            "browser or REPL), and one shared copy would mix sessions up. "
                            "Pass --force to share it anyway."), file=sys.stderr)
             return 1
+    # Sharing changes how a server runs, never who is given it (G39): in
+    # single mode, a harness whose warp-gate entry would hand it a server
+    # it holds no entry for gets that server on its off list first.
+    from swe.mcp import cli as mcp_cli
+
+    kept_off: dict[str, list[str]] = {}
+    if shared:
+        tools = mcp_cli._display_tools(mcp_cli.get_mcp_tools(mcp_cli.load_registry()))
+        kept_off = mcp_cli.share_kept_off(
+            names, servers, current_settings(),
+            {t: mcp_cli.get_tool_servers(t) for t in tools if not mcp_cli.is_hub(t)},
+            mcp_cli.disabled_map())
+        mcp_cli._mark_many(kept_off, off=True)
     changed = []
     for name in names:
         entry = dict(servers[name])
@@ -171,12 +184,14 @@ def _share(args: list[str], shared: bool) -> int:
         # The call changes only the hub flag. While the gateway is on, the
         # harnesses that hold the server still have the other kind of
         # entry: ``sync`` is the command that brings them in line.
-        emit({"action": verb, "changed": changed,
+        emit({"action": verb, "changed": changed, "kept_off": kept_off,
               "sync": (sync_command(changed, gateway_only=True)
                        if changed and settings["enabled"] else None)})
         return 0
     print(f"{'shared' if shared else 'unshared'}: {', '.join(changed)}" if changed
           else c("dim", f"nothing to change: already {'shared' if shared else 'unshared'}"))
+    for harness, kept in sorted(kept_off.items()):
+        print(c("dim", f"  turned off for {harness}, which was not given it: {', '.join(kept)}"))
     if changed and settings["enabled"]:
         _sync_hint(changed, gateway_only=True)
     elif changed and shared:
@@ -1264,7 +1279,8 @@ def _connect(args: list[str], connect: bool) -> int:
             # A definition the harness changed stays, counted as skipped.
             with redirect_stdout(said):
                 code = mcp_cli._sync([mcp_cli.HUB_LABEL, harness, f"--only={only}",
-                                      "--no-interactive", "--no-adopt"], report, skip_missing=True)
+                                      "--no-interactive", "--no-adopt"], report, skip_missing=True,
+                                     keep_reach=True)
             error = strip_ansi(said.getvalue()).strip() if code else None
         except Exception as exc:  # a config that will not parse or save
             error = str(exc) or exc.__class__.__name__

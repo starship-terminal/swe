@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "data": {
+    "harnesses": [
+      "claude",
+      "cursor",
+      "codex",
+      "claude-desktop"
+    ],
+    "servers": [
+      {
+        "name": "api",
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+          "/srv/api.js"
+        ],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "remote_in": [],
+        "disabled_in": [
+          "codex",
+          "cursor"
+        ],
+        "type": null,
+        "adopted_from": null,
+        "given_to": [
+          "claude"
+        ]
+      },
+      {
+        "name": "docs",
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+          "/srv/docs.js"
+        ],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "remote_in": [],
+        "disabled_in": [
+          "claude",
+          "codex",
+          "cursor"
+        ],
+        "type": null,
+        "adopted_from": null,
+        "given_to": []
+      },
+      {
+        "name": "notes",
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+          "/srv/notes.js"
+        ],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [
+          "claude-desktop"
+        ],
+        "conflict": false,
+        "variants": [
+          [
+            "claude-desktop"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": true,
+        "remote_in": [],
+        "disabled_in": [],
+        "type": null,
+        "adopted_from": null,
+        "given_to": [
+          "claude-desktop"
+        ]
+      },
+      {
+        "name": "svc",
+        "transport": "http",
+        "command": null,
+        "args": [],
+        "url": "https://svc.example.com/mcp",
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "remote_in": [
+          "swe",
+          "quiver"
+        ],
+        "disabled_in": [
+          "claude",
+          "codex",
+          "cursor"
+        ],
+        "type": null,
+        "adopted_from": null,
+        "given_to": []
+      },
+      {
+        "name": "warp-gate",
+        "transport": "http",
+        "command": null,
+        "args": [],
+        "url": "http://127.0.0.1:9101/mcp?for=***",
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [
+          "claude",
+          "cursor",
+          "codex"
+        ],
+        "conflict": true,
+        "variants": [
+          [
+            "claude"
+          ],
+          [
+            "cursor"
+          ],
+          [
+            "codex"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": false,
+        "remote_in": [
+          "claude",
+          "cursor",
+          "codex"
+        ],
+        "disabled_in": [],
+        "type": null,
+        "adopted_from": null,
+        "given_to": [
+          "claude",
+          "cursor",
+          "codex"
+        ]
+      }
+    ]
+  }
+}

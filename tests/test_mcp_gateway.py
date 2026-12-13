@@ -1115,18 +1115,20 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.set_gateway(enabled=True)
         code, out, err = self.run_cmd("share", "api", "--json")
         self.assertEqual(code, 0, out + err)
+        # kept_off (G39): what the share turned off, {} outside single mode.
         self.assertEqual(json.loads(out)["data"], {
-            "action": "share", "changed": ["api"],
+            "action": "share", "changed": ["api"], "kept_off": {},
             "sync": "swe mcp sync swe --all --only=api --gateway-only"})
         self.assertIs(self.hub_data()["mcpServers"]["api"]["shared"], True)
         code, out, _ = self.run_cmd("share", "api", "--json")
         self.assertEqual(json.loads(out)["data"],
-                         {"action": "share", "changed": [], "sync": None})
+                         {"action": "share", "changed": [], "kept_off": {}, "sync": None})
         # With the gateway off no harness file is behind.
         self.set_gateway(enabled=False)
         code, out, _ = self.run_cmd("unshare", "api", "--json")
         self.assertEqual(json.loads(out)["data"],
-                         {"action": "unshare", "changed": ["api"], "sync": None})
+                         {"action": "unshare", "changed": ["api"], "kept_off": {},
+                          "sync": None})
         self.assertNotIn("shared", self.hub_data()["mcpServers"]["api"])
         # A stateful-looking server is still refused without --force.
         code, out, err = self.run_cmd("share", "dv__playwright", "--json")
@@ -1387,7 +1389,7 @@ class GatewayEndToEndTest(unittest.TestCase):
         data = self.check_fixture("swe-mcp-gateway-update.json", "update", "so__hn")
         self.assertEqual((data["changed"], data["restarted"], data["tools"]), (True, True, 3))
         data = self.check_fixture("swe-mcp-gateway-share.json", "unshare", "pd__notion")
-        self.assertEqual(data, {"action": "unshare", "changed": ["pd__notion"],
+        self.assertEqual(data, {"action": "unshare", "changed": ["pd__notion"], "kept_off": {},
                                 "sync": "swe mcp sync swe --all --only=pd__notion --gateway-only"})
 
     def test_help_names_every_command(self):

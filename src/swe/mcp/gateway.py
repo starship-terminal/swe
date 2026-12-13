@@ -46,15 +46,17 @@ any other ``type``.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import stat
 import string
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 GATEWAY_KEY = "gateway"
 SHARED_KEY = "shared"
@@ -86,6 +88,11 @@ HARNESS_FEATURE = "harness"
 HEALTH_PATH = "/health"
 # warp-gate's ``gateway.HARNESS_RE``: what it accepts as ``for``.
 HARNESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# warp-gate re-reads the manifest at most every 2 s (its RELOAD_EVERY_S),
+# when a request or ``/status`` asks. Waiting a little longer, then asking
+# ``/status``, means the off list just written is the one it serves from.
+STATUS_PATH = "/status"
+RELOAD_WAIT_S = 2.2
 TOKEN_KEY = "token"
 # ``gateway.services.<name>.auth: "oauth"``: warp-gate runs that URL
 # service's sign-in itself (its G16), so a harness's own ``oauth`` key on
@@ -393,10 +400,19 @@ def single_entry(port: int, token: str | None = None, harness: str | None = None
 
 def is_single_entry(canonical) -> bool:
     """Whether a harness's canonical definition is the gateway's one
-    endpoint, named for a harness or not. Any loopback port counts, as for
-    ``is_gateway_entry``."""
+    endpoint as swe writes it: no query, or one that holds ``for`` alone
+    (named for a harness, or a ``for`` warp-gate would refuse, which sync
+    then writes again). Any loopback port counts, as for
+    ``is_gateway_entry``. A loopback ``/mcp`` with any other query is not
+    swe's: it is the harness's own server under the name."""
     path = _loopback_path(canonical)
-    return path is not None and path.partition("?")[0] in (SINGLE_PATH, SINGLE_PATH + "/")
+    if path is None:
+        return False
+    head, _, query = path.partition("?")
+    if head not in (SINGLE_PATH, SINGLE_PATH + "/"):
+        return False
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return all(key == FOR_PARAM for key, _ in pairs) and (bool(pairs) or not query)
 
 
 def entry_harness(canonical) -> str | None:
@@ -419,12 +435,29 @@ def health_features(port: int, timeout: float = 1.0) -> list[str] | None:
         with urllib.request.urlopen(f"http://{HOST}:{port}{HEALTH_PATH}",
                                     timeout=timeout) as resp:
             body = json.loads(resp.read() or b"null")
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        # HTTPException: a body cut short (IncompleteRead) answers nothing.
         return None
     if not isinstance(body, dict):
         return None
     features = body.get("features")
     return [f for f in features if isinstance(f, str)] if isinstance(features, list) else []
+
+
+def wait_for_reload(port: int, token: str | None = None) -> None:
+    """Wait until the gateway on ``port`` serves from the manifest as it is
+    now: past its reload interval, then ``/status``, which re-reads it. A
+    grant that widens what a harness may run unasked is written only after
+    this, so a service just withheld is never reached under it. A gateway
+    that does not answer reads the manifest fresh when it starts."""
+    time.sleep(RELOAD_WAIT_S)
+    headers = auth_header(token) if token else {}
+    request = urllib.request.Request(f"http://{HOST}:{port}{STATUS_PATH}", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5.0) as resp:
+            resp.read()
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        pass
 
 
 def filters_by_harness(features: list[str] | None) -> bool | None:

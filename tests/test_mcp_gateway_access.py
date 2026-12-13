@@ -102,6 +102,9 @@ class AccessCase(unittest.TestCase):
                                "label": "Claude Desktop", "local_only": True},
         }
         self.features = list(self.FEATURES)
+        # warp-gate's reload wait: recorded with the rules in place at
+        # that moment, never slept through.
+        self.waits = []
         registry = {name: {} for name in config_map}
         for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
                   patch.object(cli, "MCP_SOURCE_FILE", self.hub),
@@ -111,7 +114,10 @@ class AccessCase(unittest.TestCase):
                   patch.object(permissions, "kinds_from_gate",
                                side_effect=lambda sid: KINDS.get(sid)),
                   patch.object(gateway, "health_features", create=True,
-                               side_effect=lambda port, *a, **k: self.features)):
+                               side_effect=lambda port, *a, **k: self.features),
+                  patch.object(gateway, "wait_for_reload", create=True,
+                               side_effect=lambda port, token=None: self.waits.append(
+                                   (READ_RULE in self.rules(), dict(self.off()))))):
             p.start()
             self.addCleanup(p.stop)
         self.write_hub(mode="per_server")
@@ -170,9 +176,9 @@ class AccessCase(unittest.TestCase):
         out = {n for n in (shared if names is None else names) if n in held}
         gate = held.get("warp-gate")
         if is_single(gate) and self.hub_data()["gateway"]["enabled"]:
-            off = set(self.off().get(harness, []))
-            named = named_by(gate["url"]) == harness
-            out |= {n for n in shared if not named or n not in off}
+            named = named_by(gate["url"])
+            off = set(self.off().get(named, [])) if named else set()
+            out |= {n for n in shared if n not in off}
         return out
 
     def rules(self) -> list:
@@ -253,14 +259,94 @@ class ModeChangeTest(AccessCase):
                             "--assume-mode=single"], None)
         self.assertIn("would turn off docs, svc to keep what it reaches (1 of 3)", out.getvalue())
 
-    def test_a_full_sync_in_single_mode_keeps_what_it_never_held_off(self):
+    def test_a_full_sync_hands_out_what_it_was_asked_about_as_per_server_does(self):
+        self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+        self.write("cursor", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+        self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+        # A full sync is the catch-up: what it was asked about it hands to
+        # a harness never given it, as a per_server full sync would.
+        report = self.sync()
+        self.assertEqual(report["claude"]["gateway_kept_off"], [])
+        self.assertEqual(self.reach("claude"), {"api", "docs", "svc"})
+        # One narrowed to some servers keeps the rest off.
+        report = self.sync_one("cursor", "--only=warp-gate,docs")
+        self.assertEqual(report["gateway_kept_off"], [])
+        self.write("codex", {})
+        report = self.sync_one("codex", "--only=warp-gate,docs")
+        self.assertEqual(report["gateway_kept_off"], ["api", "svc"])
+        self.assertEqual(self.reach("codex"), {"docs"})
+
+    def sync_one(self, harness, *flags):
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(["swe", harness, "--no-interactive", "--no-adopt", *flags],
+                                  report)
+        self.assertEqual(code, 0)
+        return report["targets"][0]
+
+    def test_the_marks_go_in_before_any_file_and_warp_gate_reads_them(self):
         self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
         self.edit_hub(lambda d: d["gateway"].update(mode="single"))
-        report = self.sync()
-        self.assertEqual(report["claude"]["gateway_kept_off"], ["docs", "svc"])
-        # A second full sync has nothing to keep off: the entry is in place.
-        self.assertEqual(self.sync()["claude"]["gateway_kept_off"], [])
-        self.assertEqual(self.reach("claude"), {"api"})
+        seen = {}
+        saver = self.cli.get_tool_saver
+
+        def recording(target):
+            save = saver(target)
+
+            def wrapped(servers, path):
+                seen.setdefault(target, sorted(self.off().get(target, [])))
+                return save(servers, path)
+            return wrapped if save else save
+
+        with patch.object(self.cli, "get_tool_saver", side_effect=recording):
+            self.sync("--gateway-only")
+        self.assertEqual(seen["claude"], ["docs", "svc"])
+        self.assertEqual(seen["cursor"], ["api", "docs", "svc"])
+        # One wait, after every mark and before any file.
+        self.assertEqual(len(self.waits), 1)
+        self.assertEqual(self.waits[0][1]["claude"], ["docs", "svc"])
+
+    def test_a_harness_whose_file_is_not_written_gets_its_marks_back(self):
+        self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+        self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+        saver = self.cli.get_tool_saver
+
+        def failing(target):
+            if target != "claude":
+                return saver(target)
+
+            def boom(servers, path):
+                raise OSError(28, "No space left on device")
+            return boom
+
+        with patch.object(self.cli, "get_tool_saver", side_effect=failing), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(OSError):
+                self.cli._sync(["swe", "claude", "--no-interactive", "--gateway-only"], None)
+        self.assertNotIn("claude", self.off())
+        self.assertEqual(sorted(self.servers("claude")), ["api"])
+
+    def test_a_gateway_that_does_not_answer_at_the_mode_change_keeps_reach(self):
+        for features in (None, [], ["per_session"]):
+            with self.subTest(features=features):
+                self.write_hub(mode="per_server")
+                for path in self.paths.values():
+                    path.unlink(missing_ok=True)
+                self.features = ["harness"]
+                self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+                before = self.reach("claude")
+                preview = self.sync("--gateway-only", "--dry-run", "--assume-mode=single")
+                self.features = features
+                self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+                run = self.sync("--gateway-only")
+                self.assertEqual(run["claude"]["gateway_kept_off"],
+                                 preview["claude"]["gateway_kept_off"])
+                self.assertEqual(self.servers("claude")["warp-gate"], {"url": PLAIN})
+                self.features = ["harness"]
+                self.sync()
+                self.assertEqual(self.servers("claude")["warp-gate"],
+                                 {"url": f"{PLAIN}?for=claude"})
+                self.assertEqual(self.reach("claude"), before)
 
     def test_a_server_already_off_is_not_kept_off_twice(self):
         self.write_hub(mode="per_server", off={"claude": ["docs"]})
@@ -289,9 +375,11 @@ class EntryFormTest(AccessCase):
         report = self.sync()
         self.assertEqual(self.servers("claude")["warp-gate"], {"url": f"{PLAIN}?for=claude"})
         self.assertEqual(report["claude"]["gateway_entry"], "kept")
-        # A new entry is written in the form every gateway reads.
+        # A new entry is written in the form every gateway reads. A full
+        # sync hands it what it was never given, as in per_server mode.
         self.assertEqual(self.servers("cursor")["warp-gate"], {"url": PLAIN})
         self.assertEqual(report["cursor"]["gateway_kept_off"], [])
+        self.assertNotIn("cursor", self.off())
 
     def test_an_older_gateway_gets_the_plain_entry_back(self):
         self.write_hub(mode="single")
@@ -414,6 +502,105 @@ class ToggleTest(AccessCase):
                 self.assertEqual(self.off(), before_off)
                 self.assertEqual(self.paths["claude"].read_bytes(), before_file)
 
+    def test_a_failed_last_write_puts_the_off_list_back(self):
+        # svc's reads are ask and claude reaches it: no call_read_tool.
+        # Withholding svc adds that grant, and that write fails.
+        self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"reads": "ask"}))
+        self.run_cli("enable", "svc", "--for=claude")
+        self.assertNotIn(READ_RULE, self.rules())
+        before_off = self.off()
+        from swe.mcp import permissions
+
+        original = permissions.SettingsAllowList.apply
+
+        def apply(fmt, path, servers, add, remove, ours):
+            if add:
+                raise OSError(28, "No space left on device")
+            return original(fmt, path, servers, add, remove, ours)
+
+        with patch.object(permissions.SettingsAllowList, "apply", apply):
+            code, out, err = self.run_cli("disable", "svc", "--for=claude", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["data"], {"name": "svc", "failed_in": ["claude"]})
+        self.assertIn(str(self.claude_rules), err)
+        self.assertEqual(self.off(), before_off)
+        self.assertIn("svc", self.reach("claude"))
+
+    def test_a_widening_grant_waits_for_warp_gate_to_read_the_off_list(self):
+        self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"reads": "ask"}))
+        self.run_cli("enable", "svc", "--for=claude")
+        self.waits.clear()
+        code, _, err = self.run_cli("disable", "svc", "--for=claude")
+        self.assertEqual(code, 0, err)
+        # The wait came after the list changed and before the grant.
+        self.assertEqual(len(self.waits), 1)
+        granted, off = self.waits[0]
+        self.assertFalse(granted)
+        self.assertIn("svc", off["claude"])
+        self.assertIn(READ_RULE, self.rules())
+        # Turning a service on narrows the grants: no wait.
+        self.waits.clear()
+        self.run_cli("enable", "svc", "--for=claude")
+        self.assertEqual(self.waits, [])
+
+    def test_enable_json_names_the_rules_file_on_stderr(self):
+        self.claude_rules.write_text("[]\n")
+        code, out, err = self.run_cli("enable", "svc", "--for=claude", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["data"], {"name": "svc", "failed_in": ["claude"]})
+        self.assertIn(str(self.claude_rules), err)
+
+    def test_a_failed_enable_keeps_the_copy_kept_at_disable(self):
+        kept = {"command": "node", "args": ["/srv/svc-mine.js"]}
+        self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault("disabled_defs", {})
+                      .setdefault("claude", {}).update(svc=kept))
+        # svc is listed, so reaching it adds a rule per tool, after the
+        # mark goes; that last write fails.
+        self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"expose": "listed"}))
+        from swe.mcp import permissions
+
+        original = permissions.SettingsAllowList.apply
+
+        def apply(fmt, path, servers, add, remove, ours):
+            if add:
+                raise OSError(28, "No space left on device")
+            return original(fmt, path, servers, add, remove, ours)
+
+        with patch.object(permissions.SettingsAllowList, "apply", apply):
+            code, _, _ = self.run_cli("enable", "svc", "--for=claude")
+        self.assertEqual(code, 1)
+        state = self.hub_data()["swe"]
+        self.assertIn("svc", state["disabled"]["claude"])
+        self.assertEqual(state["disabled_defs"]["claude"]["svc"], kept)
+
+    def test_a_bare_disable_retried_after_a_failure_keeps_the_first_try(self):
+        good = self.claude_rules.read_text()
+        self.claude_rules.write_text("[]\n")
+        code, _, _ = self.run_cli("disable", "api")
+        self.assertEqual(code, 0)  # cursor went off
+        self.assertNotIn("api", self.off().get("claude", []))
+        self.claude_rules.write_text(good)
+        code, _, err = self.run_cli("disable", "api")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(self.cli.master_off_map()["api"]), ["claude", "cursor"])
+        self.run_cli("enable", "api")
+        self.assertEqual(self.reach("claude"), {"api", "docs"})
+        self.assertEqual(self.reach("cursor"), {"api"})
+
+    def test_codex_holding_its_own_copy_too_loses_its_approvals(self):
+        # Codex reaches docs through its entry and holds its own copy too.
+        self.run_cli("enable", "docs", "--for=codex")
+        servers = self.cli.get_tool_servers("codex")
+        servers["docs"] = {"command": "node", "args": ["/srv/docs.js"]}
+        self.cli.get_tool_saver("codex")(servers, self.paths["codex"])
+        self.assertIn("call_read_tool", self.paths["codex"].read_text())
+        code, _, err = self.run_cli("disable", "docs", "--for=codex")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("docs", self.servers("codex"))
+        # It reaches nothing now: no approval may come back.
+        self.assertNotIn("call_read_tool", self.paths["codex"].read_text())
+        self.assertNotIn("list_services", self.paths["codex"].read_text())
+
     def test_a_read_only_rules_file_leaves_the_off_list(self):
         self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"reads": "ask"}))
         self.sync("--gateway-only")
@@ -479,10 +666,47 @@ class GivenToTest(AccessCase):
             more={"command": "node", "args": ["/srv/more.js"], "shared": True}))
         self.assertEqual(self.given()["more"]["given_to"], ["claude", "cursor", "codex"])
 
+    def test_an_entry_naming_another_harness_follows_that_harness_list(self):
+        self.go_single(claude=["api"], cursor=["docs"])
+        # A hand edit: claude's entry names cursor, so warp-gate serves it
+        # what cursor is given.
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        rows = self.given()
+        self.assertEqual(rows["docs"]["given_to"], ["claude", "cursor"])
+        self.assertEqual(rows["api"]["given_to"], [])
+        self.assertEqual(self.reach("claude"), {"docs"})
+
+    def test_the_hub_is_never_given_a_server(self):
+        code, out, err = self.run_cli("list", "swe", "--json")
+        self.assertEqual(code, 0, err)
+        for row in json.loads(out)["data"]["servers"]:
+            self.assertEqual(row["given_to"], [], row["name"])
+
     def test_with_the_gateway_off_an_entry_reaches_nothing(self):
         self.go_single(claude=["api"])
         self.edit_hub(lambda d: d["gateway"].update(enabled=False))
         self.assertEqual(self.given()["api"]["given_to"], [])
+
+
+class ListFixtureTest(AccessCase):
+    """``swe-mcp-list-reach.json``: ``swe mcp list --json`` in ``single``
+    mode with named entries, byte for byte, the shape with ``given_to``
+    the Mac app's contract tests read. Write it again with
+    ``SWE_REFRESH_FIXTURES=1 python3 -m unittest
+    tests.test_mcp_gateway_access.ListFixtureTest``."""
+
+    def test_list_with_given_to(self):
+        fixtures = (pathlib.Path(__file__).resolve().parents[1] / "app" / "mac" / "Tests"
+                    / "SWECoreTests" / "Fixtures")
+        self.write("claude-desktop", {"notes": {"command": "node", "args": ["/srv/notes.js"]}})
+        self.go_single(claude=["api"], cursor=["docs"])
+        self.run_cli("disable", "docs", "--for=cursor")
+        code, out, err = self.run_cli("list", "--json")
+        self.assertEqual(code, 0, err)
+        target = fixtures / "swe-mcp-list-reach.json"
+        if os.environ.get("SWE_REFRESH_FIXTURES"):
+            target.write_text(out)
+        self.assertEqual(out, target.read_text(), "swe-mcp-list-reach.json is not what swe prints")
 
 
 class NeighbourCommandsTest(AccessCase):
@@ -577,10 +801,162 @@ class NeighbourCommandsTest(AccessCase):
             self.assert_rule(" ".join(argv) + ", then a sync")
 
 
+class ShareReachTest(AccessCase):
+    """``gateway share`` and ``unshare`` change how a server runs, never who
+    is given it (G38: the two questions stay independent in every mode).
+    Decided by the orchestrator for G39; the owner may reverse it.
+
+    Every combination of the mode, what warp-gate says on ``/health``,
+    what Claude holds of ``notes`` (an unshared hub server), its off list
+    and whether Claude is disconnected. Each is shared, then unshared,
+    each followed by the sync the command names. After each, every
+    harness reaches ``notes`` exactly as before, and the share's preview
+    (``--assume-shared``) names exactly what ``share`` turns off. Before
+    G22 (or with no answer) an entry is plain and reaches every service
+    whatever the off list says; there, reach is checked once a later sync
+    with a warp-gate that filters has named the harness, and the marks
+    must already say what the harness was given."""
+
+    NOTES = {"command": "node", "args": ["/srv/notes.js"]}
+    CHANGED = {"command": "node", "args": ["/srv/notes-mine.js"]}
+
+    def notes_reach(self) -> dict:
+        return {h: "notes" in self.reach(h, {"notes"})
+                for h in ("claude", "cursor", "codex", "claude-desktop")}
+
+    def test_share_and_unshare_leave_reach_as_it_was(self):
+        import itertools
+
+        broken = []
+        runs = 0
+        for mode, features, held, off, disconnected in itertools.product(
+                ("per_server", "single"), (["harness"], None), ("none", "same", "changed"),
+                (False, True), (False, True)):
+            if off and held != "none":
+                continue  # a server off for a harness is not in its file
+            if disconnected and mode != "single":
+                continue
+            runs += 1
+            case = f"mode={mode} features={features} held={held} off={off} out={disconnected}"
+            self.features = features
+            self.write_hub(mode="per_server", off={"claude": ["notes"]} if off else None)
+            for path in self.paths.values():
+                path.unlink(missing_ok=True)
+            self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+            self.write("claude-desktop", {"notes": dict(self.NOTES)})
+            if mode == "single":
+                self.go_single()
+            if disconnected:
+                self.run_cli("gateway", "disconnect", "claude")
+            if held != "none":
+                servers = self.cli.get_tool_servers("claude")
+                servers["notes"] = dict(self.NOTES if held == "same" else self.CHANGED)
+                self.cli.get_tool_saver("claude")(servers, self.paths["claude"])
+            before = self.notes_reach()
+            preview = self.sync("--gateway-only", "--only=notes", "--dry-run",
+                                "--assume-shared=notes")
+            code, out, err = self.run_cli("gateway", "share", "notes", "--json")
+            if code != 0:
+                broken.append(f"share failed: {case}: {err}")
+                continue
+            shared = json.loads(out)["data"]
+            said = {h: row["gateway_kept_off"] for h, row in preview.items()
+                    if row["gateway_kept_off"]}
+            if said != (shared.get("kept_off") or {}):
+                broken.append(f"preview kept off {said}, share kept off "
+                              f"{shared.get('kept_off')}: {case}")
+            self.sync("--gateway-only", "--only=notes")
+            if features is None:
+                self.features = ["harness"]
+                self.sync("--gateway-only")
+            if self.notes_reach() != before:
+                broken.append(f"share: {before} -> {self.notes_reach()}: {case}")
+            self.run_cli("gateway", "unshare", "notes")
+            self.sync("--gateway-only", "--only=notes")
+            if self.notes_reach() != before:
+                broken.append(f"unshare: {before} -> {self.notes_reach()}: {case}")
+        self.assertEqual(runs, 24)
+        self.assertEqual(broken, [])
+
+
+class ToggleRulesMatrixTest(AccessCase):
+    """``enable`` and ``disable --for`` for each harness with a rule format,
+    with and without an own changed copy of ``api`` beside its named
+    entry (Codex keeps its approvals in the same file as its servers, so
+    a write from a copy read before the rules changed would put them
+    back). After every step and the sync that follows: the grants follow
+    what the harness reaches, and every grant in its file is one the
+    ledger records, so a later sync can take it out."""
+
+    RULES = {"claude": ".claude/settings.json", "cursor": ".cursor/cli-config.json"}
+    STEPS = (("disable", "api"), ("enable", "svc"), ("enable", "api"), ("disable", "svc"),
+             ("enable", "docs"), ("disable", "docs"))
+
+    def granted(self, harness: str) -> set:
+        """The warp-gate meta-tools the harness may run unasked."""
+        if harness == "codex":
+            text = self.paths["codex"].read_text() if self.paths["codex"].exists() else ""
+            return {t for t in ("call_read_tool", "list_services") if t in text}
+        path = self.home / self.RULES[harness]
+        if not path.exists():
+            return set()
+        allow = (json.loads(path.read_text()).get("permissions") or {}).get("allow") or []
+        out = set()
+        for tool in ("call_read_tool", "list_services"):
+            if f"mcp__warp-gate__{tool}" in allow or f"Mcp(warp-gate:{tool})" in allow:
+                out.add(tool)
+        return out
+
+    def recorded(self, harness: str) -> set:
+        from swe.mcp import permissions
+
+        rules = permissions.load_ledger().get(harness, [])
+        return {t for t in ("call_read_tool", "list_services")
+                if any("warp-gate" in r and t in r for r in rules)}
+
+    def test_grants_follow_reach_and_the_ledger_holds_them(self):
+        import itertools
+
+        broken = []
+        for harness, own in itertools.product(("claude", "cursor", "codex"), (False, True)):
+            self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+            for path in self.paths.values():
+                path.unlink(missing_ok=True)
+            self.go_single(**{harness: ["api", "docs"]})
+            if own:
+                servers = self.cli.get_tool_servers(harness)
+                servers["api"] = {"command": "node", "args": ["/srv/api.js", "--mine"]}
+                self.cli.get_tool_saver(harness)(servers, self.paths[harness])
+                self.sync()
+            for verb, name in self.STEPS:
+                code, _, err = self.run_cli(verb, name, f"--for={harness}")
+                for when in ("after the command", "after a sync"):
+                    if when == "after a sync":
+                        self.sync()
+                    label = f"{harness} own={own} {verb} {name}, {when}"
+                    if code != 0:
+                        broken.append(f"exit {code}: {label}: {err}")
+                        break
+                    off = set(self.off().get(harness, []))
+                    reached = set(SHARED) - off
+                    want = set()
+                    if reached & {"api", "docs"}:
+                        want.add("list_services")
+                        if "svc" not in reached:
+                            want.add("call_read_tool")
+                    got = self.granted(harness)
+                    if got != want:
+                        broken.append(f"granted {sorted(got)}, reach {sorted(reached)}: {label}")
+                    if got - self.recorded(harness):
+                        broken.append(f"granted {sorted(got)} but the ledger holds "
+                                      f"{sorted(self.recorded(harness))}: {label}")
+        self.assertEqual(broken[:6], [])
+
+
 class HealthProbeTest(unittest.TestCase):
     """``gateway.health_features`` against a real loopback server."""
 
-    def serve(self, body: bytes | None):
+    def serve(self, body: bytes | None, length: int | None = None):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 if body is None or self.path != "/health":
@@ -589,8 +965,12 @@ class HealthProbeTest(unittest.TestCase):
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                if length is not None:
+                    self.send_header("Content-Length", str(length))
                 self.end_headers()
                 self.wfile.write(body)
+                self.wfile.flush()
+                self.close_connection = True
 
             def log_message(self, *args):
                 pass
@@ -614,6 +994,10 @@ class HealthProbeTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(gateway.health_features(self.serve(body)), want)
 
+    def test_a_body_cut_short_answers_nothing(self):
+        port = self.serve(b'{"ok": true}', length=40)
+        self.assertIsNone(gateway.health_features(port))
+
     def test_nothing_answering(self):
         import socket
 
@@ -634,11 +1018,18 @@ class EntryHelpersTest(unittest.TestCase):
         self.assertTrue(gateway.is_single_entry(entry))
         self.assertEqual(gateway.entry_harness(entry), "qwen-code")
         self.assertIsNone(gateway.entry_harness(gateway.single_entry(8478)))
-        # Any other query is not a name; a doubled or empty one names nobody.
-        for url in ("http://127.0.0.1:1/mcp?x=1", "http://127.0.0.1:1/mcp?for=",
-                    "http://127.0.0.1:1/mcp?for=a&for=b", "http://127.0.0.1:1/mcp?for=-x"):
+        # A for that is empty, doubled or of a shape warp-gate refuses names
+        # nobody: still swe's entry, which sync writes again.
+        for url in ("http://127.0.0.1:1/mcp?for=", "http://127.0.0.1:1/mcp?for=a&for=b",
+                    "http://127.0.0.1:1/mcp?for=-x"):
             with self.subTest(url=url):
                 self.assertTrue(gateway.is_single_entry({"url": url}))
+                self.assertIsNone(gateway.entry_harness({"url": url}))
+        # Any other query is the harness's own server under the name.
+        for url in ("http://127.0.0.1:1/mcp?workspace=docs",
+                    "http://127.0.0.1:1/mcp?for=claude&workspace=docs"):
+            with self.subTest(url=url):
+                self.assertFalse(gateway.is_single_entry({"url": url}))
                 self.assertIsNone(gateway.entry_harness({"url": url}))
         # A harness name warp-gate would refuse gets the plain entry.
         self.assertEqual(gateway.single_url(1, "bad name"), "http://127.0.0.1:1/mcp")

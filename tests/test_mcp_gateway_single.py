@@ -928,9 +928,13 @@ class ConnectCommandTest(SingleModeCase):
                          (["api"], []))
         self.assertEqual(self.servers("cursor")["api"], mine)
         self.assertEqual(self.servers("cursor")["warp-gate"], GATE)
+        # Connecting keeps what it reached (G39): notes, which it never
+        # held, goes on its off list, so the disconnect hands it nothing.
+        self.assertEqual(data["targets"][0]["gateway_kept_off"], ["notes"])
         data = self.connect("disconnect", "cursor")
         self.assertEqual(self.servers("cursor")["api"], mine)
-        self.assertEqual(data["targets"][0]["added"], ["notes"])
+        self.assertEqual(data["targets"][0]["added"], [])
+        self.assertNotIn("notes", self.servers("cursor"))
 
     def test_connect_and_disconnect_refuse_while_the_hub_holds_the_name(self):
         self.set_mode("single")
@@ -1038,8 +1042,12 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(got["api"]["command"], "node")
         self.assertNotIn("notes", got)
         self.assertNotIn("warp-gate", got)
-        # Without --json too: a server the harness can no longer reach is named.
-        self.connect("connect", "cursor")
+        # Without --json too: a server the harness can no longer reach is
+        # named. A connect now would keep notes off (the disconnect left
+        # cursor without it), so start again: connected, from a full sync.
+        self.edit_hub(lambda d: d["swe"]["disabled"].pop("cursor", None))
+        self.write("cursor", {})
+        self.sync("cursor")
         result = self.run_mcp("gateway", "disconnect", "cursor")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("cursor: notes left out, no value for MCP_NOTES_KEY", result.stdout)
@@ -1147,6 +1155,38 @@ class GatePlanTest(unittest.TestCase):
         # Not selected: what the file holds, named or not.
         self.assertTrue(self.plan(dict(named), selected=False, mode="per_server",
                                   named=True)["in_place"])
+
+
+def _share_marks(cli, hub_before: dict, hub_after: dict, names, held: dict) -> dict:
+    """What ``swe mcp gateway share`` puts on the off lists (G39) going from
+    ``hub_before`` to ``hub_after``, added to ``hub_after``'s ``swe``
+    block as the command writes it. Returns the marks."""
+    marks = cli.share_kept_off(names, hub_before["mcpServers"],
+                               gateway.settings_of(hub_after), held,
+                               ((hub_before.get("swe") or {}).get("disabled") or {}))
+    off = hub_after.setdefault("swe", {}).setdefault("disabled", {})
+    for harness, kept in marks.items():
+        off.setdefault(harness, []).extend(n for n in kept if n not in off[harness])
+    return marks
+
+
+def _without_share_marks(result: tuple, marks: dict) -> tuple:
+    """A preview's (code, report, printed lines) with what a previewed
+    share keeps off taken out: once the share has written those marks, a
+    dry run finds them on the list already and has nothing to keep off."""
+    import copy
+    import re
+
+    if not marks:
+        return result
+    code, report, out = result[0], copy.deepcopy(result[1]), result[2]
+    for row in report.get("targets", []):
+        row["gateway_kept_off"] = [n for n in row.get("gateway_kept_off", [])
+                                   if n not in marks.get(row["name"], [])]
+    phrase = r"would turn off [^,]+ to keep what it reaches \(\d+ of \d+\)"
+    out = re.sub(", " + phrase, "", out)
+    out = re.sub(phrase + ", ", "", out)
+    return (code, report, out, *result[3:])
 
 
 def _one_harness(case: unittest.TestCase) -> None:
@@ -1395,14 +1435,20 @@ class HarnessReachInvariantsTest(unittest.TestCase):
     2. Turned off means not reached: once the entry names the harness, a
        shared server is reached if and only if it is not on its off list,
        and swe never writes a road to one that is.
-    3. A mode change keeps reach: a run that puts a named entry in place
-       where there was none, or takes a named entry out, leaves the
-       harness reaching exactly what it reached before.
+    3. A mode change keeps reach: a run that puts an entry in place where
+       there was none, or takes a named entry out, leaves the harness
+       reaching exactly what it reached before once the entry names it,
+       whatever warp-gate said at the run. So for an entry that goes in,
+       reach is checked again after a later full sync against a gateway
+       that filters.
     4. The off list grows only by what the report names
-       (``gateway_kept_off``): in the run that puts a named entry in
-       place, each shared server the harness held no entry for and that
-       was not off. Nothing else is added or taken away, and the dry run
-       names the same servers.
+       (``gateway_kept_off``): in the run that puts an entry in place,
+       named or not, each shared server the harness held no entry for and
+       that was not off, but for those a full run was asked about, which
+       it hands out as a per_server full sync would (the catch-up). What
+       goes on it never depends on what warp-gate said; only the entry's
+       ``?for=`` does. Nothing else is added or taken away, and the dry
+       run names the same servers.
     5. The entry names the harness exactly when warp-gate says it filters
        (or, when warp-gate does not answer, when the entry the harness
        held named it): a run that settles the entry writes no
@@ -1428,8 +1474,14 @@ class HarnessReachInvariantsTest(unittest.TestCase):
     PLAIN = {"url": f"http://127.0.0.1:{PORT}/mcp"}
     NAMED = {"url": f"http://127.0.0.1:{PORT}/mcp?for=cursor"}
     SHARED = ("api", "svc")
-    FEATURES = {"harness": ["harness", "per_session"], "none": [], "down": None}
+    # What /health says at the run: lists harness, answers without it,
+    # answers with no features key (an empty list once read), or nothing.
+    FEATURES = {"harness": ["harness", "per_session"], "without": ["per_session"],
+                "none": [], "down": None}
     DISCOVERY = "Mcp(warp-gate:list_services)"
+    # The shared servers each selection asks a full run about.
+    ASKED = {"all": {"api", "svc"}, "only api": {"api"}, "only the entry": set(),
+             "except the entry": {"api", "svc"}, "gateway-only": set()}
     READ = "Mcp(warp-gate:call_read_tool)"
 
     def setUp(self):
@@ -1460,7 +1512,8 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                                return_value={"cursor": {}, "claude-desktop": {}}),
                   patch.object(permissions, "kinds_from_gate", return_value=None),
                   patch.object(gateway, "health_features", create=True,
-                               side_effect=lambda port, *a, **k: self.answer)):
+                               side_effect=lambda port, *a, **k: self.answer),
+                  patch.object(gateway, "wait_for_reload", create=True)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1587,10 +1640,15 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                 for name in off_after & set(self.SHARED):
                     if name in after and after.get(name) != before.get(name):
                         broken.append(f"wrote a road to {name}, which is off: {label}")
-            # 3. a mode change keeps reach
-            added = named_after and not single_before
+            # 3. a mode change keeps reach; a full run also hands out the
+            # shared servers it was asked about that the harness was never
+            # given, as a per_server full sync does.
+            added = single_after and not single_before
             removed = named_before and not single_after
-            if (added or removed) and reach_after != reach_before:
+            asked = self.ASKED[case["picked"]]
+            caught_up = {n for n in self.SHARED
+                         if added and n in asked and n not in before and n not in off_before}
+            if ((named_after and added) or removed) and reach_after != reach_before | caught_up:
                 broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_after)} as "
                               f"the entry {'went in' if added else 'went'}: {label}")
             # 4. the off list grows only by what the report names
@@ -1598,8 +1656,8 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             if kept is None:
                 broken.append(f"no gateway_kept_off in the report: {label}")
                 kept = []
-            want_kept = sorted(n for n in self.SHARED
-                               if added and n not in before and n not in off_before)
+            want_kept = sorted(n for n in self.SHARED if added and n not in before
+                               and n not in off_before and n not in caught_up)
             if kept != want_kept or off_after != off_before | set(kept):
                 broken.append(f"kept off {kept}, off list {sorted(off_before)} -> "
                               f"{sorted(off_after)}, want {want_kept}: {label}")
@@ -1648,9 +1706,27 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             got_rules = {r for r in rules if r in (self.DISCOVERY, self.READ)}
             if got_rules != want_rules:
                 broken.append(f"rules {sorted(got_rules)}, reach {sorted(gate_reach)}: {label}")
-            if row["gateway_services"] and set(row["gateway_services"]) != gate_reach:
-                broken.append(f"gateway_services {row['gateway_services']}, reach "
-                              f"{sorted(gate_reach)}: {label}")
+            connected = (single_after and case["mode"] == "single" and not case["conflict"]
+                         and "warp-gate" not in off_before)
+            want_services = sorted(gate_reach) if connected else []
+            if row["gateway_services"] != want_services:
+                broken.append(f"gateway_services {row['gateway_services']}, want "
+                              f"{want_services}: {label}")
+            # 3, later: once warp-gate filters, an entry that went in at
+            # this run reaches what the harness reached before it.
+            if added:
+                self.answer = self.FEATURES["harness"]
+                later = dict(case, selection=(), force=False)
+                self.sync(later)
+                again = {n: handler.parse(e) for n, e in
+                         json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_again = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                                 .get("disabled") or {}).get("cursor", []))
+                reach_again = self.reach(again, sorted(off_again))
+                if reach_again != reach_before | caught_up:
+                    broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_again)} "
+                                  f"after a later sync with warp-gate filtering: {label}")
+                self.answer = self.FEATURES[case["features"]]
             # 8. the command-only harness
             desk = json.loads(self.desktop.read_text())["mcpServers"]
             desk_off = ((hub_after.get("swe") or {}).get("disabled") or {}).get("claude-desktop")
@@ -1660,7 +1736,7 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                     or any("url" in handler.parse(e) for e in desk.values())
                     or handler.parse(desk.get("api") or {}) != self.OWN or desk_off):
                 broken.append(f"Claude Desktop: {desk}, off {desk_off}: {label}")
-        self.assertEqual(runs, 12960)
+        self.assertEqual(runs, 17280)
         from collections import Counter
 
         tally = Counter(line.split()[0] for line in broken)
@@ -1778,17 +1854,26 @@ class SyncAssumeTest(unittest.TestCase):
 
                 changed = copy.deepcopy(hub)
                 apply(changed)
+                # A share also turns the server off where the entry would
+                # hand it to a harness never given it (G39); the preview
+                # names those marks, the dry run after finds them in place.
+                marks = (_share_marks(self.cli, hub, changed, ["api"], {"cursor": held})
+                         if change == "share api" else {})
+                previewed = _without_share_marks(previewed, marks)
                 self.write(changed, held)
                 real = self.dry_run(*flags)
                 if previewed != real:
                     broken.append(f"preview differs: {case} health={self.health}\n  preview "
                                   f"{previewed[:2]}\n  real    {real[:2]}")
                 kept_runs += self.health is not None and any(
-                    row.get("gateway_kept_off") for row in real[1]["targets"])
+                    row.get("gateway_entry") in ("added", "updated")
+                    for row in real[1]["targets"])
             self.health = None
         self.assertEqual(runs, 13824)
         self.assertEqual(broken[:5], [], f"{len(broken)} of {runs} combinations differ")
-        # The filtering half did put entries in place and keep servers off.
+        # The filtering half did put named entries in place. (A full sync
+        # hands out what it was asked about, so these keep nothing off;
+        # ScopedMatrixTest's --gateway-only runs do.)
         self.assertGreater(kept_runs, 0)
 
     def test_several_changes_in_one_preview(self):
