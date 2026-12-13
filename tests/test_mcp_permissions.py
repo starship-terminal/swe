@@ -426,6 +426,131 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(row["unwritable"], str(self.codex))
         self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
 
+    def command(self, *extra, targets=("claude", "codex", "cursor", "cline")):
+        """``swe mcp sync`` as the command line runs it: (exit status,
+        stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.cli.cmd_sync(["swe", *targets, "--no-interactive", "--no-adopt",
+                                      "--force", *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def lock_settings(self):
+        """Claude Code's settings file, readable and not writable."""
+        self.settings.chmod(stat.S_IRUSR)
+        self.addCleanup(self.settings.chmod, stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_a_rule_that_could_not_be_taken_out_fails_the_run(self):
+        # sync wrote mcp__api__*, the file then turned read-only, and
+        # writes went back to ask: the rule stays, and so does the prompt
+        # the user asked for. The run must not read as done.
+        self.run_sync()
+        self.lock_settings()
+        self.hub.write_text(json.dumps(hub()))
+        code, said, _ = self.command()
+        self.assertEqual(code, 1, said)
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.assertIn("still allowed without a prompt: mcp__api__*", said)
+        self.assertIn("Not done.", said)
+        self.assertIn("mcp__api__*", said)
+        self.assertIn(str(self.settings), said)
+        self.assertNotIn("✓ claude", said)
+        # The other harnesses were still settled, and the rule is still
+        # sync's to take out.
+        self.assertEqual(load_codex_servers(self.codex)["api"]["tools"],
+                         {"get": {"approval_mode": "approve"}})
+        self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        # Writable again: the next run takes it out and ends well.
+        self.settings.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        code, said, _ = self.command()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.rules(), ["mcp__api__get"])
+
+    def test_json_still_carries_the_report_when_a_rule_could_not_be_taken_out(self):
+        self.run_sync()
+        self.lock_settings()
+        self.hub.write_text(json.dumps(hub()))
+        code, out, err = self.command("--json")
+        self.assertEqual(code, 1, err)
+        rows = {row["name"]: row for row in json.loads(out)["data"]["targets"]}
+        self.assertEqual(rows["claude"]["permissions"],
+                         {"added": ["mcp__api__get"], "removed": ["mcp__api__*"],
+                          "unwritable": str(self.settings), "unindexed": []})
+        self.assertIsNone(rows["codex"]["permissions"]["unwritable"])
+        self.assertIn("still run without a prompt", err)
+
+    def test_a_rule_that_could_not_be_added_is_no_failure(self):
+        # Nothing of sync's is left behind: a tool that asks where it
+        # could run is the careful side, as with a home-manager file.
+        self.settings.parent.mkdir()
+        self.settings.write_text('{"permissions": {"allow": ["Bash(ls)"]}}\n')
+        self.lock_settings()
+        for extra in ((), ("--json",)):
+            code, out, err = self.command(*extra)
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("by hand: add mcp__api__*", out + err)
+            self.assertNotIn("without a prompt", out + err)
+
+    def test_a_dry_run_never_fails_over_a_rule_it_did_not_try_to_take_out(self):
+        self.run_sync()
+        self.settings.write_text("{ half edited")
+        self.hub.write_text(json.dumps(hub()))
+        code, said, _ = self.command("--dry-run")
+        self.assertEqual(code, 0, said)
+        # The real run cannot read the file either, so it cannot say the
+        # rule is gone.
+        code, said, _ = self.command()
+        self.assertEqual(code, 1, said)
+        self.assertIn("mcp__api__*", said)
+
+    def test_each_harness_is_settled_under_the_ledgers_lock(self):
+        import fcntl
+
+        real = permissions.reconcile
+        seen = []
+
+        def probing(fmt, path, *args, **kwargs):
+            # Another sync asking for the lock right now.
+            with open(str(permissions.ledger_path()) + ".lock", "a+") as other:
+                try:
+                    fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seen.append("free")
+                except BlockingIOError:
+                    seen.append("held")
+            return real(fmt, path, *args, **kwargs)
+        with patch.object(permissions, "reconcile", probing):
+            self.run_sync(targets=("claude", "codex"))
+            self.assertEqual(seen, ["held", "held"])
+            # A preview writes nothing, so it waits for nobody.
+            self.run_sync("--dry-run", targets=("claude",))
+        self.assertEqual(seen, ["held", "held", "free"])
+        # Free again once the run is over.
+        with open(str(permissions.ledger_path()) + ".lock", "a+") as other:
+            fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_codex_approval_taken_out_since_the_run_began_is_not_saved_back(self):
+        # Codex keeps its approvals in the file sync reads at its start
+        # and saves whole at its end.
+        self.run_sync(targets=("codex",))
+        self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
+                         "approve")
+        real = self.cli._gate_plan
+        landed = []
+
+        def newer(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.hub.write_text(json.dumps(hub()))
+                self.run_sync(targets=("codex",))
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", newer):
+            self.run_sync(targets=("codex",))
+        self.assertEqual(landed, [True])
+        entry = load_codex_servers(self.codex)["api"]
+        self.assertNotIn("default_tools_approval_mode", entry)
+        self.assertEqual(entry["tools"], {"get": {"approval_mode": "approve"}})
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api\tget"])
+
     def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
         def failing_saver(target):
             def save(servers, path):

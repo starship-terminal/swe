@@ -27,6 +27,7 @@ Three parts, all logic (callers print):
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -35,7 +36,8 @@ from pathlib import Path
 from typing import Callable
 
 from swe.mcp import gateway as gateway_defaults
-from swe.paths import atomic_write_text, data_dir_for
+from swe.configuration import CorruptConfigurationError
+from swe.paths import atomic_write_text, data_dir_for, locked_beside
 
 READS = "reads"
 WRITES = "writes"
@@ -322,6 +324,12 @@ class RuleFormat:
     def writes_servers(self) -> bool:
         return False
 
+    def refresh(self, path: Path, servers: dict) -> None:
+        """Bring the rules ``servers`` holds to what the file holds now.
+        Only an entry format has any: a sync reads the harness file at
+        its start and saves it whole at its end, so a rule another run
+        took out in between would go back in with the save."""
+
     def display(self, rule: str) -> str:
         """A rule as the harness file spells it, for the report."""
         return rule
@@ -559,6 +567,29 @@ class CodexApproval(RuleFormat):
     def writes_servers(self) -> bool:
         return True
 
+    def refresh(self, path: Path, servers: dict) -> None:
+        """Each entry's approval keys as ``path`` holds them now, in place
+        of the ones read with the entry at the run's start. An entry the
+        file no longer holds has none. A file that does not parse is left
+        to the save, which refuses it."""
+        from swe.mcp.codex_io import load_codex_servers
+
+        try:
+            live = load_codex_servers(path) if path.exists() else {}
+        except (CorruptConfigurationError, OSError):
+            return
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            now = live.get(name)
+            now = now if isinstance(now, dict) else {}
+            kept = {k: v for k, v in entry.items()
+                    if k not in (self.DEFAULT_KEY, self.TOOLS_KEY)}
+            for key in (self.DEFAULT_KEY, self.TOOLS_KEY):
+                if key in now:
+                    kept[key] = copy.deepcopy(now[key])
+            servers[name] = kept
+
     def rules(self, plan: "Plan") -> set[str]:
         # Inside the server's own table: no name can meet another's.
         return {g.entry if g.tool is None else f"{g.entry}\t{g.tool}" for g in plan.grants}
@@ -690,6 +721,14 @@ def ledger_path(home: Path | None = None) -> Path:
     return data_dir_for(home) / LEDGER_BASENAME
 
 
+def locked_ledger(path: Path | None = None):
+    """Hold the ledger's lock for a ``with`` block: one sync at a time
+    reads the hub, settles a harness's rules and records them."""
+    path = path or ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return locked_beside(path)
+
+
 def load_ledger(path: Path | None = None) -> dict[str, list[str]]:
     """``{harness: [rules sync wrote]}``; empty when missing or unreadable."""
     path = path or ledger_path()
@@ -727,6 +766,12 @@ class Change:
     unwritable: str | None = None
     note: str | None = None
     changed: bool = False
+
+    @property
+    def stuck(self) -> list:
+        """Rules sync wrote that are wanted no longer and could not be
+        taken out: they still let their tools run without a prompt."""
+        return list(self.removed) if self.unwritable else []
 
     def shown(self, fmt: RuleFormat) -> "Change":
         """This change with each rule as the harness file spells it."""

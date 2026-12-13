@@ -601,8 +601,10 @@ def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
     """``_sync`` in process, from the hub to one harness at a time, so a
     run that stops names the harness it stopped at and the ones it never
     reached (``failed``), and a harness that took its write is never
-    counted as failed. The reports are merged; a preview stops at the
-    first refusal."""
+    counted as failed. A harness whose allow rules could not be taken out
+    (G36) is one that failed, since a tool the hub now asks about still
+    runs there without a prompt; the run goes on to the next harness. The
+    reports are merged; a preview stops at the first refusal."""
     from swe.mcp import cli as mcp_cli
 
     merged = {"source": "swe", "dry_run": dry_run, "selected": [], "targets": [], "missing": {}}
@@ -618,8 +620,14 @@ def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
         if code:
             error = _last_line(out, err) or "swe mcp sync refused."
             if not dry_run:
-                failed = [{"harness": h, "error": error} for h in wanted[i:]]
+                failed += [{"harness": h, "error": error} for h in wanted[i:]]
             break
+        for stuck in mcp_cli.rules_stuck(report):
+            label = mcp_cli.get_tool_config(stuck["harness"]).get("label", stuck["harness"])
+            why = mcp_cli.rules_stuck_words([{**stuck, "harness": label,
+                                              "path": tilde(Path(stuck["path"]))}])
+            failed.append({"harness": stuck["harness"], "error": why})
+            error = error or why
         merged["selected"] = merged["selected"] or report["selected"]
         merged["targets"] += report["targets"]
         merged["missing"].update(report.get("missing") or {})
@@ -642,6 +650,7 @@ def _run_sync(flags: list[str], wanted: list[str], dry_run: bool) -> dict:
 def _plan_rows(report: dict) -> list[dict]:
     """The sync report per harness, as the sheet lists it."""
     from swe.mcp import cli as mcp_cli
+    from swe.mcp import permissions as mcp_permissions
 
     rows = []
     for target in report.get("targets") or []:
@@ -654,6 +663,24 @@ def _plan_rows(report: dict) -> list[dict]:
         changes = bool(target.get("added") or target.get("updated") or target.get("pruned")
                        or entry in ("added", "updated", "removed")
                        or target.get("gateway_removed"))
+        # The harness's allow rules (G36), None where it has no rule format:
+        # the file that holds them, and what the sync adds and removes.
+        # ``unwritable`` is that file when sync could not write it (or, in
+        # a preview, read it): ``added`` and ``removed`` then say what was
+        # not done.
+        rules = target.get("permissions")
+        rule_format = mcp_permissions.format_for(name)
+        if isinstance(rules, dict) and rule_format is not None:
+            stuck_in = rules.get("unwritable")
+            try:
+                held_in = tilde(rule_format.path(Path(mcp_cli.get_tool_config(name)["path"])))
+            except (OSError, KeyError, TypeError):
+                held_in = None
+            rules = {"path": held_in,
+                     "added": rules.get("added") or [], "removed": rules.get("removed") or [],
+                     "unwritable": tilde(Path(stuck_in)) if stuck_in else None}
+        else:
+            rules = None
         rows.append({
             "harness": name, "path": path, "entry": entry, "changes": changes,
             "local_only": target.get("local_only") is True,
@@ -663,6 +690,7 @@ def _plan_rows(report: dict) -> list[dict]:
             "services": target.get("gateway_services") or [],
             "removed": target.get("gateway_removed") or [],
             "via_gateway": target.get("via_gateway") or [],
+            "rules": rules,
         })
     return rows
 
@@ -742,7 +770,8 @@ def _need_binary() -> None:
 def _apply(ctx, body: dict) -> dict:
     """Make the change, then the sync that has to follow. A refusal before
     anything changes is a 409; a sync that fails after the change is a 200
-    that names the harnesses it did not reach, since the hub did change."""
+    that names the harnesses it did not reach, since the hub did change.
+    So is one that left an allow rule it should have taken out."""
     change = _parse_change(body)
     fingerprint = body.get("fingerprint")
     if not isinstance(fingerprint, str) or not fingerprint:

@@ -117,6 +117,11 @@ footer a:hover { color: var(--text); }
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD">Unreleased</a></span> <span class="pill">Not released yet</span></h2>
 <p class="release-note">Merged to main, ships in the next release.<span id="changelog-updated"></span></p>
+<h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
+<ul>
+<li><strong>A sync that could not remove an allow rule no longer reads as done.</strong> When a service's reads or writes go back to <code>ask</code> (or a hosted service is shared with reads <code>ask</code>), <code>swe mcp sync</code> takes out the allow rule it wrote earlier. With the harness's rule file read-only it could not, said so in passing and still exited 0 with a green tick, the web app's Warp-Gate page showed nothing of it, and the tools kept running without the prompt. Now <code>swe mcp sync</code> marks that harness <code>!</code>, says &quot;still allowed without a prompt&quot; with the rule, ends with &quot;Not done.&quot; and exits 1, with <code>--json</code> still printing its report. The Warp-Gate page lists the harness as not updated with the rule and the file and keeps offering Finish the sync, and its preview and result rows now list the allow rules a sync adds and removes. The Mac app, which already kept the sync owed, now also names the rule. A rule that could not be added is still no failure: the tool only asks.</li>
+<li><strong>An older sync no longer puts back an allow rule a newer change took out.</strong> A sync read the hub when it started and wrote its allow rules from that, so a run that began before a service was shared with reads <code>ask</code> (or had a picker open meanwhile) added the <code>call_read_tool</code> rule back after the newer sync had removed it, and both runs succeeded. It also saved its older copy of the rule ledger, which could leave a rule in a harness file that no ledger named, so no later sync removed it. Each harness's rules are now worked out from the hub and the ledger as they read when the rules are written, under a lock beside <code>~/.swe/data/mcp-permissions.json</code>, and Codex's approval keys are read again from <code>config.toml</code> before its file is saved.</li>
+</ul>
 <h3 id="added"><a class="anchor" href="#added"></a>Added</h3>
 <ul>
 <li><strong>Sign in to hosted services from the Mac app.</strong> The Warp-Gate view has a Sign-in dropdown beside the search field (Any sign-in, Browser sign-in, Key, None). A hosted catalogue card says who hosts it and how it signs in (&quot;Hosted by Linear · browser sign-in&quot;), and for a service that needs a browser sign-in its button is Sign in: it adds the service and signs in. An on card reads &quot;12 tools · signed in&quot;, or &quot;Not signed in&quot; with a Sign in button. In the service sheet, Account takes the place of Keys: signed in since when, Sign in again and Sign out, or the sign-in as it runs, each step with its state, the time left for the browser, Open the page again and Cancel, and on failure the step's reason and Try again. Tools is now two rows, Reads and Writes, each with its tool names and a dropdown (Always allow, Ask first, Off) that sets warp-gate's reads or writes and previews the allow-rules sync. Information says who makes the service, the host it is reached at, and that the vendor hosts it through warp-gate. warp-gate keeps the sign-in in <code>~/.warp-gate/oauth</code>; the app never shows it.</li>
@@ -210,7 +215,7 @@ version written up but never tagged is headed <code>X.Y.Z - Unreleased</code>
 and shows the same &quot;Not released yet&quot; mark in place of a date.</p>
 </li>
 </ul>
-<h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
+<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
 <ul>
 <li><p><strong>1.2.4 ships the builds 1.2.3 could not.</strong> The 1.2.3 tag has no
 wheel, DMG or appcast: its release run stopped at two test jobs
@@ -462,7 +467,7 @@ the Mac, iPhone and web resolve sheets all get the new prompt; issue
 comments in <code>--json</code> gain <code>association</code>.</p>
 </li>
 </ul>
-<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
+<h3 id="fixed-2"><a class="anchor" href="#fixed-2"></a>Fixed</h3>
 <ul>
 <li><p><strong>A hub run by a locally installed SWE.app recognises <code>tailscale serve</code> again on macOS 27.</strong> A process that is ad-hoc or Apple-Development signed (Homebrew's Python, Nix's shells, the Python a local SWE.app install bundles) sees an empty <code>netstat</code> TCP table on macOS 27, so the hub never found the Tailscale daemon behind a connection and every request through serve lost its tailnet identity. When netstat's table is empty, and only then, the hub now asks <code>nettop</code> which socket the daemon holds: it finds the daemon by its executable and root uid (never by name), accepts only exactly one <code>Established</code> row for exactly that connection, reads the listing by its fixed shape, and checks the daemon's pid kept the same executable, uid and start time across the query. The final check is the one netstat answers to (root and the daemon's own executable), a table netstat can see is never second-guessed, and anything <code>nettop</code> cannot answer with confidence still means no tailnet identity, never trust. The start-up warning now fires only when neither tool can see the hub's own test connection (<a href="https://github.com/starship-terminal/swe/issues/1950">#1950</a>).</p>
 </li>
@@ -1050,7 +1055,7 @@ node was rewritten reads whole in 25 to 45 ms (<a href="https://github.com/stars
 </li>
 </ul>
 <h2 id="121---2026-11-04" class="release"><span><a class="anchor" href="#121---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.1">1.2.1</a></span> <time datetime="2026-11-04">4 Nov 2026</time></h2>
-<h3 id="fixed-2"><a class="anchor" href="#fixed-2"></a>Fixed</h3>
+<h3 id="fixed-3"><a class="anchor" href="#fixed-3"></a>Fixed</h3>
 <ul>
 <li><strong>The tag build's Swift test step compiles again.</strong> <code>SilentHubStub</code>'s
 <code>await Self.started.bump()</code> inside a <code>Task</code> tripped a region-isolation
@@ -2846,7 +2851,7 @@ swept at the next launch. Closes
 <a href="https://github.com/starship-terminal/swe/issues/1551">#1551</a>.</p>
 </li>
 </ul>
-<h3 id="fixed-3"><a class="anchor" href="#fixed-3"></a>Fixed</h3>
+<h3 id="fixed-4"><a class="anchor" href="#fixed-4"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>build_ios.sh</code> reaches a real iPhone and a named signing team.</strong>
 The device picker took the first paired iOS device <code>devicectl</code>
@@ -3413,7 +3418,7 @@ devices keep working on the approval route unchanged.</p>
 </li>
 </ul>
 <h2 id="111---2026-10-26" class="release"><span><a class="anchor" href="#111---2026-10-26"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.1.1">1.1.1</a></span> <time datetime="2026-10-26">26 Oct 2026</time></h2>
-<h3 id="fixed-4"><a class="anchor" href="#fixed-4"></a>Fixed</h3>
+<h3 id="fixed-5"><a class="anchor" href="#fixed-5"></a>Fixed</h3>
 <ul>
 <li><p><strong>&quot;Clear search data&quot; could hang the app.</strong> With the session-index
 switch still on, the clear ran its rebuild inside the same flight it
@@ -4051,7 +4056,7 @@ it, with a hairline once they do. Collapsed, the button sits over the
 icon column as before.</p>
 </li>
 </ul>
-<h3 id="fixed-5"><a class="anchor" href="#fixed-5"></a>Fixed</h3>
+<h3 id="fixed-6"><a class="anchor" href="#fixed-6"></a>Fixed</h3>
 <ul>
 <li><p><strong>MCP sync no longer writes remote servers into Claude Desktop.</strong> Its
 config file launches local servers only (a remote one is added in
@@ -4718,7 +4723,7 @@ panel.</p>
 General as its Display and Updates cards, and GitHub and Remote share one
 Integrations page under Advanced. The list goes from 12 items to 9.</li>
 </ul>
-<h3 id="fixed-6"><a class="anchor" href="#fixed-6"></a>Fixed</h3>
+<h3 id="fixed-7"><a class="anchor" href="#fixed-7"></a>Fixed</h3>
 <ul>
 <li><p><strong>OpenCode 2.x sessions show up again.</strong> OpenCode 2.x writes new
 sessions only to <code>session_v2</code> and their turns only to
@@ -5047,7 +5052,7 @@ setup preview under <code>data.harness</code> / <code>data.mcp</code> / <code>da
 <code>--json --apply</code> invocation prints one document instead of two.</p>
 </li>
 </ul>
-<h3 id="fixed-7"><a class="anchor" href="#fixed-7"></a>Fixed</h3>
+<h3 id="fixed-8"><a class="anchor" href="#fixed-8"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>swe list --usage --json</code> served an hour-old limit reading instead of
 a fresh one.</strong> Piped output gave each provider's fetch a 2 second cap,
@@ -5322,7 +5327,7 @@ harness.json&quot;) instead, so archiving a harness stops init from touching
 its config. A path already linked stays linked — init never unlinks —
 and <code>.linkignore</code> still wins when both apply.</li>
 </ul>
-<h3 id="fixed-8"><a class="anchor" href="#fixed-8"></a>Fixed</h3>
+<h3 id="fixed-9"><a class="anchor" href="#fixed-9"></a>Fixed</h3>
 <ul>
 <li><strong><code>swe list</code> columns no longer drift when a field's content outgrows
 its declared width.</strong> <code>preformatted</code> cells are now padded to the
@@ -5541,7 +5546,7 @@ every column after it.</li>
 rather than the right. Paths in a listing tend to share a long prefix,
 and cutting the tail made whole runs of rows look identical.</li>
 </ul>
-<h3 id="fixed-9"><a class="anchor" href="#fixed-9"></a>Fixed</h3>
+<h3 id="fixed-10"><a class="anchor" href="#fixed-10"></a>Fixed</h3>
 <ul>
 <li><p><code>swe session use &lt;n&gt;</code> resumes a Cursor session again. It treated
 Cursor as limited-resume and launched a bare <code>cursor-agent</code> in the
@@ -5666,7 +5671,7 @@ already documents <code>swe harness star</code>.</li>
 notes (parked under <code>.archive/</code>, gitignored) cleaned out of the repo.</li>
 </ul>
 <h2 id="029---2026-08-20" class="release"><span><a class="anchor" href="#029---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.9">0.2.9</a></span> <time datetime="2026-08-20">20 Aug 2026</time></h2>
-<h3 id="fixed-10"><a class="anchor" href="#fixed-10"></a>Fixed</h3>
+<h3 id="fixed-11"><a class="anchor" href="#fixed-11"></a>Fixed</h3>
 <ul>
 <li><strong>v0.2.8 could not start on Python 3.10 or 3.11.</strong> <code>swe find</code>'s summary line
 used a nested f-string with implicit concatenation inside a replacement
@@ -6253,7 +6258,7 @@ new files in one shot.</li>
 <li><code>swe list --refresh</code> now also invalidates the rate limits cache (in
 addition to the session cache).</li>
 </ul>
-<h3 id="fixed-11"><a class="anchor" href="#fixed-11"></a>Fixed</h3>
+<h3 id="fixed-12"><a class="anchor" href="#fixed-12"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>mcp.json</code>'s <code>updated</code> timestamp never changed.</strong> It used <code>setdefault</code>, so
 only the first write was ever stamped; the file claimed to be hours older

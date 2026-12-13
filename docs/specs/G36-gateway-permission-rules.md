@@ -191,6 +191,39 @@ A rule file that cannot be read (a half-edited `settings.json`) changes
 nothing, and the ledger keeps what sync owned, so a later `ask` still
 takes the old rule out.
 
+### Two syncs at once
+
+A sync reads the hub, the ledger and every harness file at its start and
+writes at its end, and a picker can sit open for minutes in between. A
+change made meanwhile (a service shared with reads `ask`, `warp-gate set
+<id> --reads=ask`) is followed by its own sync, which takes rules out.
+The older run must not put them back from the hub it read earlier, so on
+a real run each harness's rules are settled like this, under a lock
+beside the ledger (`mcp-permissions.json.lock`, an `flock`):
+
+1. Read the hub again: its settings and which services are shared.
+2. Read the ledger again. The copy from the run's start may lack a rule
+   another run recorded since, and saving it would leave that rule in a
+   file with no ledger naming it.
+3. Codex only: give each entry the approval keys `config.toml` holds for
+   it now, in place of the ones read with the entry at the start. The
+   run saves that file whole, so a key another run took out would go
+   back in with the save.
+4. Work out the grants from that hub, change the rules, save the harness
+   file where an entry format changed it, and save the ledger.
+
+The lock is held from step 1 to the end of step 4, so two runs settle a
+harness one after the other. The later one has read whatever hub the
+earlier one wrote its rules from, or a newer one, so the rules end as
+the newest hub wants them once that hub's own sync has run. A dry run
+takes no lock and reads nothing again: it writes nothing.
+
+The entries an older run writes still come from the hub it read at its
+start (a stale `/mcp/<name>` entry, a copy the newer run took out). The
+rules then follow those entries and the hub as it reads now, so no rule
+is left for a tool the hub asks about, and the next sync puts the
+entries right.
+
 ## When it runs
 
 At the end of each target's turn in `swe mcp sync <hub>`, `--gateway-only`
@@ -204,6 +237,22 @@ A missing rule file and its folder are created. A file sync cannot write
 Claude Code's settings or Codex's `config.toml`) is left alone. The
 run names the file and the rules it would have written, so they can go
 into the dotfiles by hand.
+
+A rule that could not be added only means a prompt. A rule sync wrote
+that is wanted no longer and could not be taken out is different: it
+still lets its tools run without the prompt the settings now ask for.
+That run is not done:
+
+- `swe mcp sync` marks the harness `!` in place of `✓`, says "still
+  allowed without a prompt: <rules>", ends with "Not done." and what to
+  do, and exits 1. The other harnesses are still synced. `--json` still
+  prints its document.
+- The web app's Warp-Gate page lists the harness under `failed` with
+  that reason, so the strip keeps offering Finish the sync.
+- The Mac app keeps the sync owed and names the file and the rules.
+
+A dry run tried nothing, so it exits 0. A rule file that cannot be read
+counts the same on a real run: sync cannot say the rule is gone.
 
 Tool indexes are read once per run, side by side, for every service that
 may need names (one kind `allow` and the other not, or `listed`): each
@@ -219,8 +268,10 @@ may need names (one kind `allow` and the other not, or `listed`): each
 ```
 
 `unwritable` is the file's path when it could not be written (then
-`added` and `removed` say what was not done). The text output adds one part
-per target, such as `2 allow rules added, 1 removed`.
+`added` and `removed` say what was not done). With `unwritable` set and
+`removed` not empty, those rules are still in the file and the command
+exits 1 (see "When it runs"). The text output adds one part per target,
+such as `2 allow rules added, 1 removed`.
 
 ## Rules the state-matrix test checks
 
@@ -243,3 +294,13 @@ runs before. After each run:
 5. A second run changes nothing.
 6. Changing a setting back to the start and syncing gives back the
    starting file.
+
+`tests/test_mcp_permission_stale_sync.py` runs an older sync against a
+newer change and its sync ("Two syncs at once"): each gateway mode, a
+change that takes a grant away or gives one (a service shared, unshared,
+its reads or writes changed), a stdio or a hosted service, the starting
+files, the older hub's rules already written or not, and the newer sync
+landing after the older run, between its two reads of the hub, after it
+has read everything and before it writes, or before it. After both,
+rules 1, 3 and 4 hold against the newer hub, and one more sync gives the
+rules the newer hub gives when synced alone.
