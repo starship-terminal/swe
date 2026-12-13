@@ -562,8 +562,9 @@ struct McpHarnessesView: View {
             // app's own reads write data/ and cache/, so only this follows.
             .task {
                 let swe = AppHome.url().appending(path: ".swe")
-                for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" })
-                where busy.isEmpty {
+                // Every change reloads, a switch's own included: a newer
+                // read wins over one still probing, so no change is lost.
+                for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" }) {
                     await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
                     await app.warpGate.load(swe: app.swe)
                 }
