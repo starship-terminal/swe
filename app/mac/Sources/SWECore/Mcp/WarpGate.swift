@@ -1199,6 +1199,10 @@ public struct WarpGateSyncLine: Equatable, Sendable, Identifiable {
             if !rules.added.isEmpty { parts.append(verb("adds", "added") + " " + count(rules.added.count)) }
             if !rules.removed.isEmpty { parts.append(verb("removes", "removed") + " " + count(rules.removed.count)) }
             if let path = rules.unwritable { notes.append("cannot write its allow rules in \(path)") }
+            if !rules.unindexed.isEmpty {
+                notes.append("still asks about \(list(rules.unindexed))'s tools until they are listed "
+                             + "(List again in the service, then sync again)")
+            }
         }
         let all = parts + notes
         let sentence = all.isEmpty ? "no change" : all.joined(separator: "; ")
@@ -1580,7 +1584,14 @@ public final class WarpGateModel {
     @discardableResult
     public func setPermission(_ service: String, kind: WarpGateToolKind, to value: WarpGatePermission,
                               swe: SweClient) async throws -> WarpGateChange? {
-        try await set(swe: swe) { try await swe.gatewaySet(service: service, kind: kind, to: value) }
+        try await set(swe: swe) {
+            let result = try await swe.gatewaySet(service: service, kind: kind, to: value)
+            // Written: the row says so at once, so the menu offers the old
+            // value back even if the list cannot be read again; a list
+            // read that works replaces it.
+            services = services?.withPermission(kind, value, for: service)
+            return result
+        }
     }
 
     /// One `swe mcp gateway set`, owing the allow-rules sync its reply

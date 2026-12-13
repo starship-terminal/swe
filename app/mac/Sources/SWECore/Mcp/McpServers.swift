@@ -551,20 +551,26 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
             public let added: [String]
             public let removed: [String]
             public let unwritable: String?
+            /// Services whose tools had to be named and had no tool index:
+            /// their tools are still asked about.
+            public let unindexed: [String]
 
-            public init(added: [String] = [], removed: [String] = [], unwritable: String? = nil) {
+            public init(added: [String] = [], removed: [String] = [], unwritable: String? = nil,
+                        unindexed: [String] = []) {
                 self.added = added
                 self.removed = removed
                 self.unwritable = unwritable
+                self.unindexed = unindexed
             }
 
-            private enum CodingKeys: String, CodingKey { case added, removed, unwritable }
+            private enum CodingKeys: String, CodingKey { case added, removed, unwritable, unindexed }
 
             public init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 self.init(added: (try? c.decodeIfPresent([String].self, forKey: .added)) ?? [],
                           removed: (try? c.decodeIfPresent([String].self, forKey: .removed)) ?? [],
-                          unwritable: (try? c.decodeIfPresent(String.self, forKey: .unwritable)) ?? nil)
+                          unwritable: (try? c.decodeIfPresent(String.self, forKey: .unwritable)) ?? nil,
+                          unindexed: (try? c.decodeIfPresent([String].self, forKey: .unindexed)) ?? [])
             }
         }
 

@@ -16,8 +16,6 @@ struct WarpGateServiceSheet: View {
     @Environment(\.dismissSheet) private var dismiss
     var initial: WarpGateService
     var model: WarpGateModel
-    /// Opens a preview the app asks for by itself, unless one is open.
-    var previewIfFree: (WarpGateChange) -> Void = { _ in }
     /// Opens the sync preview for a switch that changes harness files.
     var preview: (WarpGateChange) -> Void
 
@@ -179,10 +177,10 @@ struct WarpGateServiceSheet: View {
         let id = service.id
         failure = nil
         Task {
+            // The model holds the request, not this sheet: the Warp-Gate
+            // view showing when the sign-in ends opens the preview.
             let outcome = await model.signIn(id, action: action, swe: app.swe)
-            if action == .login, outcome == .signedIn, let owed = model.owed, owed.service == id {
-                previewIfFree(owed)
-            }
+            if action == .login, outcome == .signedIn { model.previewAfterSignIn = id }
         }
     }
 
@@ -548,7 +546,7 @@ struct WarpGateServiceBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            Text("Always allow runs them without asking once the harness allow rules are synced. Off hides them from agents.")
+            Text("Always allow runs them without asking once the harness allow rules are synced and the tools are listed. Off hides them from agents.")
                 .font(Theme.caption).foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }

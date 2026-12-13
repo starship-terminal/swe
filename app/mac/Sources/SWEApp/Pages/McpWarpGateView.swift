@@ -139,7 +139,7 @@ struct McpWarpGateView: View {
             WarpGateConnectSheet(model: model) { change = $0 }
         }
         .cardSheet(item: $selected) { service in
-            WarpGateServiceSheet(initial: service, model: model, previewIfFree: previewIfFree) { change = $0 }
+            WarpGateServiceSheet(initial: service, model: model) { change = $0 }
         }
         .cardSheet(isPresented: $addingCustom) {
             WarpGateAddCustomSheet(model: model) { name in

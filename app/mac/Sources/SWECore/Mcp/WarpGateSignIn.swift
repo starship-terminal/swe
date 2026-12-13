@@ -411,8 +411,10 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// Whole seconds before warp-gate gives up on the browser, or nil
     /// when nothing is waiting or no limit was given.
     public func secondsLeft(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
-        guard browserWaiting, let urlSince, let timeoutSeconds else { return nil }
-        return max(0, timeoutSeconds - Int((uptime - urlSince).rounded(.down)))
+        guard browserWaiting, let urlSince, let timeoutSeconds, timeoutSeconds > 0 else { return nil }
+        let elapsed = max(0, uptime - urlSince)
+        guard elapsed < Double(timeoutSeconds) else { return 0 }
+        return timeoutSeconds - Int(elapsed.rounded(.down))
     }
 
     /// "4:59 left".
@@ -437,7 +439,8 @@ public struct WarpGateSignInRun: Equatable, Sendable {
         case .url(let address, let timeout):
             url = address
             urlSince = uptime
-            timeoutSeconds = timeout
+            // A limit that is not a positive number of seconds is none.
+            timeoutSeconds = timeout.flatMap { $0 > 0 ? $0 : nil }
         case .state(let declared):
             result = declared
             // The declared steps are the last word on each.
@@ -490,20 +493,40 @@ extension WarpGateServices {
     /// date: the declared one (or the one it had) once signed in, none once
     /// signed out.
     func withSignedIn(_ signedIn: Bool, signedInAt: Int? = nil, for id: String) -> WarpGateServices {
+        replacing(id) { $0.withSignedIn(signedIn, at: signedInAt) }
+    }
+
+    /// The same list with one service's reads or writes set.
+    func withPermission(_ kind: WarpGateToolKind, _ value: WarpGatePermission, for id: String) -> WarpGateServices {
+        replacing(id) { $0.copy(reads: kind == .reads ? value.rawValue : $0.reads,
+                                writes: kind == .writes ? value.rawValue : $0.writes) }
+    }
+
+    private func replacing(_ id: String, _ change: (WarpGateService) -> WarpGateService) -> WarpGateServices {
         WarpGateServices(endpoint: endpoint, mode: mode, reachable: reachable,
-                         services: services.map { $0.id == id ? $0.withSignedIn(signedIn, at: signedInAt) : $0 },
+                         services: services.map { $0.id == id ? change($0) : $0 },
                          catalogue: catalogue, connected: connected)
     }
 }
 
 extension WarpGateService {
     func withSignedIn(_ signedIn: Bool, at declared: Int? = nil) -> WarpGateService {
+        // warp-gate's "not signed in" error is answered by a sign-in; any
+        // other error stays until the list says otherwise.
+        let stale = signedIn && error?.lowercased().hasPrefix("not signed in") == true
+        return copy(state: stale ? "idle" : state, error: stale ? nil : error, signedIn: signedIn,
+                    signedInAt: signedIn ? declared ?? signedInAt : nil)
+    }
+
+    func copy(state: String? = nil, error: String?? = nil, reads: String?? = nil, writes: String?? = nil,
+              signedIn: Bool?? = nil, signedInAt: Int?? = nil) -> WarpGateService {
         WarpGateService(id: id, title: title, description: description, category: category, source: source,
-                        on: on, gateable: gateable, whyNot: whyNot, state: state, error: error, tools: tools,
+                        on: on, gateable: gateable, whyNot: whyNot, state: state ?? self.state,
+                        error: error ?? self.error, tools: tools,
                         toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
                         calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir, icon: icon,
-                        reads: reads, writes: writes, signedIn: signedIn,
-                        signedInAt: signedIn ? declared ?? signedInAt : nil, kind: kind,
+                        reads: reads ?? self.reads, writes: writes ?? self.writes,
+                        signedIn: signedIn ?? self.signedIn, signedInAt: signedInAt ?? self.signedInAt, kind: kind,
                         auth: auth, developer: developer, homepage: homepage, host: host)
     }
 }

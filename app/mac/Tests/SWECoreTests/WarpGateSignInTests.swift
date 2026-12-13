@@ -153,6 +153,27 @@ import Testing
         #expect(since.withSignedIn(true).signedInAt == 1700000000)
         #expect(since.withSignedIn(false, at: 1765000000).signedInAt == nil)
         #expect(since.withSignedIn(false).signedIn == false)
+        // warp-gate's "not signed in" error goes with a confirmed sign-in;
+        // another error stays.
+        let stuck = WarpGateService(id: "s", title: "S", category: "productivity", source: "builtin",
+                                    state: "error", error: "not signed in: run warp-gate login s", signedIn: false)
+        #expect(stuck.withSignedIn(true).error == nil && stuck.withSignedIn(true).state == "idle")
+        let broken = WarpGateService(id: "s", title: "S", category: "productivity", source: "builtin",
+                                     state: "error", error: "exited with status 1", signedIn: false)
+        #expect(broken.withSignedIn(true).error == "exited with status 1")
+    }
+
+    @Test func aTimeoutThatIsNotPositiveIsNone() throws {
+        var run = WarpGateSignInRun(action: .login, service: "s")
+        run.apply(.start(action: "login", service: "s",
+                         steps: [WarpGateSignInStep(id: "browser", n: 1, title: "Sign in in your browser")]))
+        run.apply(.step(id: "browser", n: 1, status: .waiting, detail: nil), uptime: 0)
+        run.apply(.url(try #require(URL(string: "https://a.test/x")), timeoutSeconds: Int.min), uptime: 0)
+        #expect(run.browserWaiting)
+        #expect(run.timeoutSeconds == nil && run.secondsLeft(uptime: 5) == nil)
+        var huge = run
+        huge.apply(.url(try #require(URL(string: "https://a.test/x")), timeoutSeconds: Int.max), uptime: 0)
+        #expect(huge.secondsLeft(uptime: 1e300) == 0)
     }
 
     @Test func theSplitterAndParserTakeOddInput() {
@@ -189,6 +210,7 @@ import Testing
         #expect(run.outcome == .signedIn)
         #expect(run.ended && !run.browserWaiting)
         #expect(run.steps.map(\.status) == [.done, .done, .done, .done, .done, .done, .done])
+        try #require(run.steps.count == 7)
         #expect(run.steps[0].detail == "auth.example.test")
         #expect(run.secondsLeft() == nil)
     }
@@ -198,6 +220,7 @@ import Testing
         #expect(run.outcome == .failed("the sign-in server answered 400: invalid_client"))
         #expect(run.steps.map(\.status) == [.done, .done, .failed, .skipped, .skipped, .skipped, .skipped])
         // A skipped step after a failure has no detail.
+        try #require(run.steps.count == 7)
         #expect(run.steps[3].detail == nil)
     }
 
@@ -779,6 +802,13 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         #expect(line.changes)
         // A rules-only change is a change, and part of what confirm compares.
         #expect(target != McpSyncReport.Target(name: "claude"))
+        // A service with no tool index still asks: the line says how to fix it.
+        let unindexed = try decoder.decode(McpSyncReport.Target.self, from: Data(#"""
+            {"name": "claude", "added": [], "updated": [], "skipped": [], "pruned": [],
+             "permissions": {"added": [], "removed": [], "unwritable": null, "unindexed": ["pd__wispr"]}}
+            """#.utf8))
+        #expect(WarpGateSyncLine.of(unindexed, dryRun: true).text
+                == "Still asks about pd__wispr's tools until they are listed (List again in the service, then sync again)")
 
         let set = #"""
             {"schema": 1, "data": {"service": "pd__wispr", "expose": "on_demand", "reads": "ask", "writes": "ask",
