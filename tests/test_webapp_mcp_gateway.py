@@ -335,6 +335,14 @@ class TestAssumeFlags(GateHome, unittest.TestCase):
         self.assertEqual((d["state"], d["services"]), ("unreadable", []))
         self.assertTrue(d["error"])
 
+    def test_a_hub_that_breaks_after_the_status_read_is_still_unreadable(self):
+        from swe.configuration import CorruptConfigurationError
+
+        with patch.object(gc, "current_settings",
+                          side_effect=CorruptConfigurationError("mcp.json: not JSON")):
+            d = self.get()
+        self.assertEqual((d["state"], d["services"]), ("unreadable", []))
+
     def test_a_command_that_raises_is_a_failure_with_its_message(self):
         def boom():
             raise OSError("disk gone")

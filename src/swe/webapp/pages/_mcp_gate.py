@@ -343,6 +343,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     registry = _readonly_registry()
     try:
         status = gc.gateway_status()
+        marks = gc.current_settings()  # the sign-in marks ``gc.judge_service`` reads
     except CorruptConfigurationError as exc:
         return {"view": "gateway", "state": "unreadable", "error": str(exc), "services": [],
                 "catalogue": [], "not_through": [], "connected": [], "categories": _categories(),
@@ -368,7 +369,6 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     holders = {row["name"]: row.get("harnesses") or [] for row, _ in pairs}
 
     services, not_through = [], []
-    marks = gc.current_settings()  # the sign-in marks ``gc.judge_service`` reads
     for row in (document or {}).get("services") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue
