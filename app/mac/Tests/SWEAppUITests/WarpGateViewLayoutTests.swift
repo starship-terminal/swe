@@ -191,6 +191,7 @@ enum OffscreenRender {
         var servicesError: String? = nil
         var query = ""
         var category: WarpGateCategory? = nil
+        var owed: WarpGateChange? = nil
     }
 
     static let states: [BoardState] = [
@@ -211,6 +212,10 @@ enum OffscreenRender {
         BoardState(name: "services-unreadable", phase: .on, status: WarpGateSample.status,
                    services: WarpGateSample.services(),
                    servicesError: "the warp-gate on PATH has no `services` command: update warp-gate"),
+        BoardState(name: "allow-rules-owed", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), owed: .syncRules),
+        BoardState(name: "sync-owed", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), owed: .share(service: "pd__notion", title: "Notion")),
     ]
 
     /// The page the way `McpServersPage` builds it around the view.
@@ -224,6 +229,7 @@ enum OffscreenRender {
         } content: {
             WarpGateBoardView(phase: state.phase, status: state.status, services: state.services,
                               loading: state.loading, servicesError: state.servicesError,
+                              syncOwed: state.owed != nil, owedNote: state.owed?.owedNote,
                               query: .constant(state.query), category: .constant(state.category),
                               actions: .init())
         }
@@ -243,7 +249,7 @@ enum OffscreenRender {
     /// widest window and at the narrowest.
     @Test func everyStateFitsThePageAtBothWidths() async throws {
         let states = Self.snapshots == nil
-            ? Self.states.filter { ["services-on", "not-installed", "not-answering"].contains($0.name) }
+            ? Self.states.filter { ["services-on", "not-installed", "not-answering", "allow-rules-owed"].contains($0.name) }
             : Self.states
         for state in states {
             for (name, window) in Self.sizes {
@@ -294,9 +300,12 @@ enum OffscreenRender {
             ("change-sheet-turn-off-ticked", changeBody(.turnOff, WarpGateSample.uninstall, ticked: true)),
             ("change-sheet-service-off-catch-up", changeBody(.unshare(service: "sr__github", title: "GitHub"),
                                                              WarpGateSample.unshareGithub)),
+            ("change-sheet-allow-rules", AnyView(WarpGateChangeBody(
+                change: .syncRules, lines: WarpGateSyncLine.lines(WarpGateSample.preview),
+                previewError: nil, running: false, failure: nil, cancel: {}, confirm: {}))),
         ]
         let checked = Set(["connect-sheet-single", "connect-sheet-per-server", "connect-sheet-gateway-off",
-                           "change-sheet-turn-off-catch-up"])
+                           "change-sheet-turn-off-catch-up", "change-sheet-allow-rules"])
         for (name, sheet) in Self.snapshots == nil ? sheets.filter({ checked.contains($0.0) }) : sheets {
             let result = try await OffscreenRender.run(name, size: size, snapshots: Self.snapshots) {
                 sheet.background(Theme.dialog)
