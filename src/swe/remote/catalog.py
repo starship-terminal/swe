@@ -587,35 +587,42 @@ def merge_remote_rows(
         loading = sorted({
             protocol.split_remote_key(str(r.get("key") or ""))[0]
             .partition(":")[0]
-            for r in (stored.get("rows") if isinstance(
-                stored.get("rows"), list) else []) if isinstance(r, dict)
+            for r in _stored_rows_of(stored, machine_id, {"*"}, set())
         } | {h for h in loading if h != "*"})
     loading_since = {h: since.get(h, now) for h in loading}
     if wildcard:
         loading_since = {**since, **loading_since}
     keep = {h for h in loading
             if now - loading_since[h] <= KEEP_FAILED_S}
+    kept: list[dict] = []
     if keep:
         # Each kept row carries when its harness's 10 minutes end, so the
         # reader drops it then even if the satellite goes quiet and no
-        # push comes to judge it again.
+        # push comes to judge it again. Its status is unknown (the
+        # satellite can't read that harness), so it has none: an old
+        # follow-up or approval must not read as needing attention now.
         for row in _stored_rows_of(stored, machine_id, keep,
                                    {row["key"] for row in out}):
             harness = protocol.split_remote_key(
                 str(row.get("key") or ""))[0].partition(":")[0]
             at = loading_since.get(harness, now)
-            out.append({**row, KEPT_UNTIL: at + KEEP_FAILED_S})
+            kept.append({**row, "status": None,
+                         KEPT_UNTIL: at + KEEP_FAILED_S})
     path = _satellite_dir(home)
     try:
         path.mkdir(parents=True, exist_ok=True)
+        # Kept rows go apart from the push's: a hub from before this
+        # reads "rows" only, so a rollback lists what the satellite
+        # reported and nothing it didn't.
         atomic_write_text(
             path / f"{_safe_mid(machine_id)}.json",
-            json.dumps({"rows": out, "loading_since": loading_since},
-                       indent=1),
+            json.dumps({"rows": out, "kept": kept,
+                        "loading_since": loading_since}, indent=1),
         )
     except OSError:
         pass
-    return out
+    return out + [{k: v for k, v in r.items() if k != KEPT_UNTIL}
+                  for r in kept]
 
 
 def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
@@ -641,7 +648,7 @@ def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
     if legacy:
         # Its rows are filtered to this machine's keys; its timers can't
         # be, so none come along.
-        stored = {"rows": stored.get("rows")}
+        stored = {"rows": stored.get("rows"), "kept": stored.get("kept")}
     return stored
 
 
@@ -649,10 +656,11 @@ def _stored_rows_of(stored: dict, machine_id: str, harnesses: set[str],
                     skip: set[str]) -> list[dict]:
     """The rows in ``stored`` (``_stored_file``) for ``machine_id`` whose
     harness is in ``harnesses`` (``*``: every row), less the keys in
-    ``skip``."""
-    rows = stored.get("rows")
+    ``skip``: the push's rows and those kept before alike."""
+    rows = [r for part in (stored.get("rows"), stored.get("kept"))
+            if isinstance(part, list) for r in part]
     out = []
-    for row in rows if isinstance(rows, list) else []:
+    for row in rows:
         if not isinstance(row, dict):
             continue
         key = str(row.get("key") or "")
@@ -670,24 +678,25 @@ def load_remote_rows(home: Path | None) -> list[dict]:
     out: list[dict] = []
     for f in satellite_files(_satellite_dir(home)):
         try:
-            rows = json.loads(f.read_text()).get("rows") or []
+            data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        mid = next((str(r.get("machine_id") or "") for r in rows
+        if not isinstance(data, dict):
+            continue
+        rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+        kept = data.get("kept") if isinstance(data.get("kept"), list) else []
+        mid = next((str(r.get("machine_id") or "") for r in rows + kept
                     if isinstance(r, dict)), "")
         if mid and is_superseded(f, mid):
             continue
-        for r in rows:
-            if not isinstance(r, dict):
+        out.extend(r for r in rows if isinstance(r, dict))
+        for r in kept:
+            # A row kept while its harness loaded: listed until its 10
+            # minutes are up, push or no push.
+            until = r.get(KEPT_UNTIL) if isinstance(r, dict) else None
+            if not isinstance(until, (int, float)) or until < now:
                 continue
-            if KEPT_UNTIL in r:
-                # A row kept while its harness loaded: gone once its 10
-                # minutes are up, push or no push.
-                until = r[KEPT_UNTIL]
-                if not isinstance(until, (int, float)) or until < now:
-                    continue
-                r = {k: v for k, v in r.items() if k != KEPT_UNTIL}
-            out.append(r)
+            out.append({k: v for k, v in r.items() if k != KEPT_UNTIL})
     return out
 
 

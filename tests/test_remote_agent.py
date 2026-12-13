@@ -180,6 +180,11 @@ class TestRemoteCatalog(unittest.TestCase):
         path = catalog_mod._satellite_dir(self.home) / f"{mid}.json"
         return path, json.loads(path.read_text())
 
+    def _stored_keys(self, mid="m1"):
+        """Every row the file holds, the push's and those kept."""
+        _path, stored = self._stored(mid)
+        return [r["key"] for r in stored["rows"] + stored.get("kept", [])]
+
     def test_stored_rows_go_after_ten_minutes_of_loading(self):
         # A satellite whose agent restarts more often than its own
         # KEEP_FAILED_S never gives up; the hub's own clock does.
@@ -189,13 +194,13 @@ class TestRemoteCatalog(unittest.TestCase):
                                       loading=["claude"])
         path, stored = self._stored()
         self.assertIn("claude", stored["loading_since"])
-        self.assertIn("claude:a@m1", [r["key"] for r in stored["rows"]])
+        self.assertIn("claude:a@m1", self._stored_keys())
         stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
         path.write_text(json.dumps(stored))
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
         _path, stored = self._stored()
-        self.assertEqual([r["key"] for r in stored["rows"]], ["codex:x@m1"])
+        self.assertEqual(self._stored_keys(), ["codex:x@m1"])
         # Read again, a later loading run counts afresh.
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}])
         self.assertEqual(self._stored()[1]["loading_since"], {})
@@ -213,7 +218,7 @@ class TestRemoteCatalog(unittest.TestCase):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
         path, stored = self._stored()
-        self.assertIn("claude:a@m1", [r["key"] for r in stored["rows"]])
+        self.assertIn("claude:a@m1", self._stored_keys())
         self.assertLess(stored["loading_since"]["claude"], time.time() - 500)
         # And back through "*" again, the claude time holds.
         catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
@@ -223,7 +228,7 @@ class TestRemoteCatalog(unittest.TestCase):
         path.write_text(json.dumps(stored))
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
-        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+        self.assertEqual(self._stored_keys(),
                          ["codex:x@m1"])
 
     def test_under_nothing_read_each_harness_has_its_own_ten_minutes(self):
@@ -237,7 +242,7 @@ class TestRemoteCatalog(unittest.TestCase):
         stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
         path.write_text(json.dumps(stored))
         catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
-        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+        self.assertEqual(self._stored_keys(),
                          ["codex:x@m1"])
         # claude's rows are gone, its timer isn't: another "*", then a
         # push naming claude with a claude row, keeps the old time, so
@@ -251,7 +256,7 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
-        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+        self.assertEqual(self._stored_keys(),
                          ["codex:x@m1"])
 
     def test_a_pre_suffix_file_stands_in_for_the_first_push(self):
@@ -281,9 +286,13 @@ class TestRemoteCatalog(unittest.TestCase):
         # The deadline is the hub's own field, never listed.
         self.assertTrue(all(catalog_mod.KEPT_UNTIL not in r for r in listed))
         path, stored = self._stored()
-        for r in stored["rows"]:
-            if catalog_mod.KEPT_UNTIL in r:
-                r[catalog_mod.KEPT_UNTIL] = time.time() - 1
+        # Kept rows live apart from the push's, which an older hub reads
+        # alone; their status is unknown, so they carry none.
+        self.assertEqual([r["key"] for r in stored["rows"]], ["codex:x@m1"])
+        self.assertEqual([(r["key"], r["status"]) for r in stored["kept"]],
+                         [("claude:a@m1", None)])
+        for r in stored["kept"]:
+            r[catalog_mod.KEPT_UNTIL] = time.time() - 1
         path.write_text(json.dumps(stored))
         self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
             self.home)], ["codex:x@m1"])
@@ -299,7 +308,8 @@ class TestRemoteCatalog(unittest.TestCase):
         stored = json.loads(
             (folder / f"{catalog_mod._safe_mid('m.1')}.json").read_text())
         self.assertGreater(stored["loading_since"]["claude"], time.time() - 60)
-        self.assertIn("claude:a@m.1", [r["key"] for r in stored["rows"]])
+        self.assertIn("claude:a@m.1",
+                      [r["key"] for r in stored["rows"] + stored["kept"]])
 
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
