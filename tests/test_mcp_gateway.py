@@ -580,6 +580,10 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.assertEqual(document["schema"], 1)
         got = document["data"]
         captured = json.loads((CAPTURED / "services-output.json").read_text())["data"]
+        # swe adds the host of a hub entry reached at a URL, and nothing else.
+        captured["services"] = [{**row, "host": "mcp.example.com"} if row["id"] == "web" else row
+                                for row in captured["services"]]
+        self.assertIn("web", [row["id"] for row in captured["services"]])
         self.assertEqual({k: v for k, v in got.items() if k != "connected"}, captured)
         self.assertEqual(got["connected"], [
             {"harness": "claude", "connected": True, "supported": True,

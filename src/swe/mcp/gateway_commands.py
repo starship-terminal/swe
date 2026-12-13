@@ -414,6 +414,41 @@ def connection_rows(registry: dict | None = None) -> list[dict]:
     return rows
 
 
+def reached_at(server) -> str | None:
+    """The host a hub entry reached at a URL calls, or None: the host
+    alone, never the path or the query, which can carry a key."""
+    from urllib.parse import urlsplit
+
+    url = server.get("url") if isinstance(server, dict) else None
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    # A ``${NAME}`` reference resolves only when warp-gate starts it.
+    return host if host and "$" not in host and "{" not in host else None
+
+
+def _with_hosts(data: dict) -> dict:
+    """warp-gate's services data with ``host`` on each service row whose
+    hub entry is reached at a URL: what the app's "Reached at" shows."""
+    from swe.mcp.cli import get_hub_servers
+
+    try:
+        hub = get_hub_servers()
+    except CorruptConfigurationError:
+        return data
+    rows = data.get("services")
+    if not isinstance(rows, list):
+        return data
+    data = dict(data)
+    data["services"] = [{**row, "host": reached_at(hub.get(row.get("id")))}
+                        if isinstance(row, dict) and reached_at(hub.get(row.get("id"))) else row
+                        for row in rows]
+    return data
+
+
 def _services(args: list[str]) -> int:
     args, json_view = take_json_flag(list(args))
     if args:
@@ -427,7 +462,7 @@ def _services(args: list[str]) -> int:
         return _refuse(str(exc), json_view)
     rows = connection_rows()
     if json_view:
-        emit({**data, "connected": rows})
+        emit({**_with_hosts(data), "connected": rows})
         return 1 if status else 0
     code = _pass_on("services", proc)
     if code:

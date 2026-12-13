@@ -1614,9 +1614,14 @@ class GatewayCompletionTest(unittest.TestCase):
     def test_subcommands_and_their_flags(self):
         subs = self.names("mcp", "gateway", "")
         for verb in ("status", "share", "unshare", "services", "tools", "set", "add", "update",
-                     "mode", "install", "uninstall", "connect", "disconnect"):
+                     "login", "logout", "mode", "install", "uninstall", "connect", "disconnect"):
             self.assertIn(verb, subs)
-        self.assertEqual(self.names("mcp", "gateway", "add", "so__hn", "--"), ["--force", "--json"])
+        self.assertEqual(self.names("mcp", "gateway", "add", "so__hn", "--"),
+                         ["--force", "--no-sign-in", "--no-browser", "--json"])
+        self.assertEqual(self.names("mcp", "gateway", "login", "pd__wispr", "--"),
+                         ["--no-browser", "--json", "--events"])
+        self.assertEqual(self.names("mcp", "gateway", "logout", "pd__wispr", "--"),
+                         ["--json", "--events"])
         self.assertEqual(self.names("mcp", "gateway", "update", "so__hn", "--"), ["--json"])
         self.assertEqual(self.names("mcp", "gateway", "share", "api", "--"), ["--force", "--json"])
         self.assertEqual(self.names("mcp", "gateway", "unshare", "api", "--"), ["--json"])
