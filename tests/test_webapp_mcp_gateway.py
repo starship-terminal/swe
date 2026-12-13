@@ -260,7 +260,9 @@ class TestServerLogos(unittest.TestCase):
         self.assertEqual(f("tinyfish"), "harness-tinyfish-color.svg")  # the id itself
         self.assertEqual(f("so__reddit"), "harness-reddit.svg")  # after the prefix
         self.assertEqual(f("rf__youtube", "no-such-logo"), "harness-youtube.svg")  # an icon with no file
-        for none in ("sources", "constellations", "rf__lazyweb", "pd__fathom", "dv__playwright", ""):
+        self.assertEqual(f("pd__fathom"), "harness-fathom-color.svg")  # a catalogue logo added later
+        self.assertEqual(f("dv__playwright"), "harness-playwright-color.svg")
+        for none in ("sources", "constellations", "rf__lazyweb", "pd__wispr", "rf__deepwiki", ""):
             self.assertIsNone(f(none), none)
 
     def test_an_icon_is_a_logo_id_never_a_path(self):
@@ -289,11 +291,14 @@ class TestGateLogosOnThePage(GateHome, unittest.TestCase):
     def test_services_and_catalogue_take_warp_gates_icon(self):
         self.services(svc("notion", icon="github"), svc("so__reddit"),
                       catalogue=[{"id": "rf__phunt", "title": "Product Hunt", "icon": "producthunt"},
-                                 {"id": "dv__playwright", "title": "Playwright", "icon": "playwright"}])
+                                 {"id": "dv__playwright", "title": "Playwright", "icon": "playwright"},
+                                 {"id": "pd__wispr", "title": "Wispr Flow", "icon": "wispr"}])
         d = self.get()
         icons = {s["id"]: s["icon"] for s in d["services"] + d["catalogue"]}
         self.assertEqual(icons, {"notion": "harness-github.svg", "so__reddit": "harness-reddit.svg",
-                                 "rf__phunt": "harness-producthunt.svg", "dv__playwright": None})
+                                 "rf__phunt": "harness-producthunt.svg",
+                                 "dv__playwright": "harness-playwright-color.svg",
+                                 "pd__wispr": None})  # no logo shipped: the page draws a letter
 
     def test_per_harness_rows_carry_the_logo(self):
         rows = {s["name"]: s["icon"] for s in mcp.get(self.ctx, {})["servers"]}
