@@ -73,14 +73,21 @@ Nothing new is stored. Both answers are already in `~/.swe/mcp.json`:
 What a harness file holds follows from the two, the gateway settings and
 whether the harness can hold a URL:
 
-| Gateway | The server | A harness that is given it holds |
-|---|---|---|
-| Off or not installed | any | its own copy |
-| On, `per_server` | shared | one `/mcp/<name>` entry |
-| On, `single` | shared | the one `warp-gate` entry, which reaches it |
-| On, either mode | not shared | its own copy |
+| Gateway | The server | A harness that can hold a URL holds | A harness that takes commands only holds |
+|---|---|---|---|
+| Off or not installed | any | its own copy | its own copy |
+| On, `per_server` | shared | one `/mcp/<name>` entry | its own copy |
+| On, `single` | shared | the one `warp-gate` entry, which reaches it | its own copy until G40; from G40 a `warp-gate` entry that runs the bridge |
+| On, either mode | not shared | its own copy | its own copy |
 
-A harness that is not given a server holds nothing for it, in every row.
+Each row is for a harness that is given the server. One that is not
+given it holds nothing for it, in every row.
+
+A harness that takes commands only (Claude Desktop) never holds a URL
+entry, so sync leaves the gateway's URL out for it, as it does today.
+"Its own copy" there means the server's command; it holds nothing for a
+server reached at a URL, shared or not. The bridge entry of G40 is for
+`single` mode only.
 
 ## Answers that change
 
