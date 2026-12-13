@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Grok 4.6 shows its intelligence score on the Models page.** Artificial Analysis scored only the Xhigh run of Grok 4.6 on Intelligence Index v5, and the app showed the High entry, which has none. A family now shows the entry Artificial Analysis has scored.
 
+### Security
+
+- **Opening a stranger's fork PR no longer runs its project config on the hub.** Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (`POST /v1/pulls/<o>/<r>/<n>/open`) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying `.claude/settings.json` hooks or a `.mcp.json` server ran them on the hub, the machine that holds `~/.swe/secrets`, after one tap. The open now starts nothing, and makes no checkout, unless the PR's author is the repo's owner, an org member or a collaborator, or its head branch lives in the repo itself; any other PR, or one the hub can't read, fails with a note pointing at `swe gh pr worktree` to review it by hand. `POST /v1/sessions` (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering `409 untrusted_checkout`. Both routes take `trust_checkout: true` as the owner's explicit word to go ahead anyway; no client sends it yet. `GET /v1/pulls/<o>/<r>/<n>` gains `checkout_trusted`, so a client can warn before it opens, and `cross_repository`, which `swe gh pr view --json` now reports too.
+
 ## [1.2.4] - 2026-11-15
 
 ### Fixed

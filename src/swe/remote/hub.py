@@ -35,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from swe.github import cli as ghcli
+from swe.github import pulls as gh_pulls
 from swe.github import shared as github_shared
 from swe.paths import atomic_write_text, read_json_dict, remote_dir_for
 from swe.remote import (
@@ -3291,6 +3292,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "model": cmd["model"] or "", "effort": cmd["effort"] or "",
                 "yolo": cmd["yolo"],
                 "provider": cmd["provider"] or "",
+                "trust_checkout": cmd["trust_checkout"],
                 "launch_id": launch_id,
             })
             if queued is None:
@@ -3308,6 +3310,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_error(422, "bad_cwd",
                              f"no such folder on this machine: {cwd}")
             return
+        # A PR checkout (the web app's Open in session makes one, then
+        # launches here) starts nothing, by keeper, ACP or tmux, unless
+        # the PR is trusted or the client sent the owner's word: a
+        # fork's head can carry hooks or an MCP server a harness runs as
+        # it starts. Any other folder skips this without a gh read.
+        if not cmd["trust_checkout"]:
+            refused = gh_pulls.checkout_refusal(cwd, state.home)
+            if refused:
+                self._send_error(409, "untrusted_checkout", refused)
+                return
         rows = state.catalog.tail_rows()
         # Failures a phone can act on answer now; launch_new itself
         # runs after the reply, since priming the pane can take 30 s and

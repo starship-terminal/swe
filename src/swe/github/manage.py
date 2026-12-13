@@ -16,6 +16,7 @@ hit answers without ever running ``gh``.
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -349,6 +350,33 @@ def pr_worktree_path(repo: str, number, home: Path | None = None) -> str:
     the folder before it exists (a pending launch's cwd, the phone's
     detail page), so this is the one place the name is built."""
     return str(worktrees_dir(home) / f"{repo.replace('/', '__')}-pr{number}")
+
+
+# ``pr_worktree_path``'s folder name read back: a GitHub owner has no
+# "_", so the first "__" splits it from the repo name, and the greedy
+# name leaves the last "-pr<n>" for the number.
+_PR_FOLDER_RE = re.compile(r"([A-Za-z0-9-]+)__(.+)-pr([0-9]{1,9})")
+
+
+def pr_checkout_of(cwd: str, home: Path | None = None
+                   ) -> tuple[str, int] | None:
+    """``(owner/repo, number)`` when ``cwd`` is a ``pr_worktree``
+    checkout under the home's ``~/.swe/worktrees``, or a folder inside
+    one; else None. Paths are compared real, so a symlinked spelling
+    of the same folder still counts."""
+    root = os.path.realpath(str(worktrees_dir(home)))
+    here = os.path.realpath(cwd)
+    try:
+        rel = os.path.relpath(here, root)
+    except ValueError:
+        return None
+    if rel == "." or rel == ".." or rel.startswith(".." + os.sep) \
+            or os.path.isabs(rel):
+        return None
+    match = _PR_FOLDER_RE.fullmatch(rel.split(os.sep, 1)[0])
+    if match is None:
+        return None
+    return f"{match.group(1)}/{match.group(2)}", int(match.group(3))
 
 
 def pr_worktree(repo: str, number: str, home: Path | None = None) -> gh.GhResult:

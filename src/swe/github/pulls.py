@@ -7,7 +7,10 @@ session: ``association`` (the author's ``author_association``, which
 decides whether the PR's text joins the prompt), ``worktree`` (where
 ``manage.pr_worktree`` puts the checkout, so the client can name the
 folder before it exists) and ``suggested_prompt`` (a review/fix brief
-the Open-in-session sheet prefills and the owner edits).
+the Open-in-session sheet prefills and the owner edits), and
+``checkout_trusted``, whether an open may start an agent in the
+checkout without the owner's explicit word (a fork PR's head can carry
+project config a harness runs as it starts).
 """
 
 from __future__ import annotations
@@ -75,10 +78,75 @@ def shape(raw: dict, repo: str, home: Path | None = None,
     ``raw`` is ``gh pr view``'s reply plus ``authorAssociation``."""
     detail = ghcli._pr_detail(raw, repo)
     detail["association"] = str(raw.get("authorAssociation") or "").upper()
+    detail["checkout_trusted"] = checkout_trusted(detail)
     detail["worktree"] = worktree_path(repo, detail.get("number"), home)
     detail["suggested_prompt"] = build_prompt(
         repo, detail, detail["worktree"], limit=prompt_limit)
     return detail
+
+
+# ------------------------------------------------------------------ checkout trust
+
+def checkout_trusted(pr: dict | None) -> bool:
+    """Whether an agent may start in PR ``pr``'s checkout without the
+    owner saying so first.
+
+    A harness loads the project's own config as it starts (Claude's
+    ``.claude/settings.json`` hooks, a ``.mcp.json`` server, another
+    harness's project file), and a fork PR's head is whatever its
+    author pushed. So the checkout is trusted only when the author is
+    the repo's owner, an org member or a collaborator
+    (``issues.TRUSTED_ASSOCIATIONS``), or the head branch lives in the
+    base repo, which takes write access to push. Anything unknown (no
+    PR, an association read that failed while ``cross_repository`` is
+    unknown) is untrusted.
+    """
+    if not isinstance(pr, dict):
+        return False
+    return gh_issues.trusted(pr) or pr.get("cross_repository") is False
+
+
+def untrusted_checkout_note(repo: str, number, pr: dict | None,
+                            error: str = "") -> str:
+    """The failed launch's note when ``checkout_trusted`` says no: why,
+    and how to review the PR by hand instead."""
+    if not isinstance(pr, dict):
+        why = (f"swe couldn't read {repo}#{number} "
+               f"({error or 'no reply'}) to check where its code comes from")
+    else:
+        author = pr.get("author")
+        who = author if author not in (None, "", "-") else "its author"
+        where = ("comes from a fork"
+                 if pr.get("cross_repository") is True
+                 else "may come from a fork")
+        if pr.get("association"):
+            whom = (f"{who} is not the repo's owner, a member or a "
+                    "collaborator")
+        else:
+            whom = (f"swe couldn't confirm {who} is the repo's owner, a "
+                    "member or a collaborator")
+        why = f"{repo}#{number} {where}, and {whom}"
+    return (f"Not started: {why}. A harness runs a checkout's project "
+            "settings (hooks, MCP servers) as it starts. Make the "
+            f"checkout with `swe gh pr worktree {number} --repo={repo}`, "
+            "review it, then start the harness there from a terminal.")
+
+
+def checkout_refusal(cwd: str, home: Path | None = None) -> str | None:
+    """Why no agent may start in ``cwd`` without the owner's word, or
+    None. Only a ``manage.pr_worktree`` checkout (or a folder inside
+    one) is checked: the PR is read again, and ``checkout_trusted``
+    decides. A read that fails refuses."""
+    found = manage.pr_checkout_of(cwd, home)
+    if found is None:
+        return None
+    repo, number = found
+    fetched = fetch(repo, number, home)
+    pr = fetched.data if fetched.status == "ok" else None
+    if checkout_trusted(pr):
+        return None
+    return untrusted_checkout_note(repo, number, pr,
+                                   fetched.error or fetched.status)
 
 
 # Where ``manage.pr_worktree`` puts the checkout: its own naming, so a

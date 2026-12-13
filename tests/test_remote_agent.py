@@ -1598,6 +1598,51 @@ class TestAgentEdges(unittest.TestCase):
         self.assertIn("Provider visibility", note)
         ln.assert_not_called()
 
+    def test_execute_launch_gates_a_pr_checkout(self):
+        """A satellite's own ``~/.swe/worktrees`` PR checkout starts no
+        harness unless the PR is trusted or the hub passed the owner's
+        ``trust_checkout``; any other folder is never read."""
+        from swe.github import gh, manage
+        from swe.github import pulls as gh_pulls
+
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        tree = manage.pr_worktree_path("o/r", 5, self.home)
+        Path(tree).mkdir(parents=True)
+        fork = gh_pulls.shape({"number": 5, "author": {"login": "x"},
+                               "isCrossRepository": True,
+                               "authorAssociation": "NONE"}, "o/r")
+        cases = [
+            ({"cwd": tree}, gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": False},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree}, gh.GhResult("upstream-error", error="down"),
+             False),
+            ({"cwd": tree, "trust_checkout": "yes"},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": True}, None, True),
+            ({"cwd": "/tmp"}, None, True),
+        ]
+        for extra, fetched, started in cases:
+            with self.subTest(extra=extra), \
+                 patch.object(supervise, "launch_new",
+                              return_value=(True, "launched", {})) as ln, \
+                 patch.object(catalog_mod, "launch_command",
+                              return_value="claude"), \
+                 patch("swe.github.pulls.fetch",
+                       return_value=fetched) as fetch:
+                ok, note, _deg = ag._execute(
+                    "k", "launch", {"harness": "claude", "prompt": "hi",
+                                    "launch_id": "l1", **extra})
+                self.assertIs(ok, started, note)
+                if started:
+                    ln.assert_called_once()
+                    fetch.assert_not_called()
+                else:
+                    ln.assert_not_called()
+                    self.assertTrue(note.startswith("Not started:"), note)
+
     def test_adopted_launch_reports_session_launched(self):
         ag = self._agent()
         ag.catalog.refresh = lambda: []

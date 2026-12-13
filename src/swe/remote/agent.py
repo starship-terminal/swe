@@ -1959,6 +1959,15 @@ class RemoteAgent:
             if op == "launch":
                 harness = str(data.get("harness") or "")
                 cwd = str(data.get("cwd") or "")
+                # The hub's PR-checkout gate, on this machine's own
+                # ~/.swe/worktrees: a fork's head can carry config a
+                # harness runs as it starts.
+                if data.get("trust_checkout") is not True:
+                    from swe.github import pulls as gh_pulls
+
+                    refused = gh_pulls.checkout_refusal(cwd, self.home)
+                    if refused:
+                        return False, refused, False
                 # Same pre-launch snapshot the hub takes: any session
                 # that exists must not be adopted.
                 known = catalog_mod.known_session_ids(

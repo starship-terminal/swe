@@ -643,15 +643,15 @@ POST /v1/sessions/{id}/approval      {request_id, decision}
 POST /v1/sessions/{id}/pin           {pinned: bool} → pin or unpin on the hub
 POST /v1/sessions/{id}/title         {title: string} → display name, "" clears it
 POST /v1/sessions/{id}/control       interrupt|compact|clear|model|effort|attach|kill|detach {mode: now|when_idle|keep}; attach also takes {mode: auto|tmux|headless|serve|appserver|acp, model?, effort?}; {value?} for model|effort; {client_id?}, echoed on a satellite's command.result
-POST /v1/sessions                    new session {machine, harness, cwd, prompt, model?, effort?, yolo?} → launch_id
+POST /v1/sessions                    new session {machine, harness, cwd, prompt, model?, effort?, yolo?, trust_checkout?} → launch_id
 POST /v1/sessions/{id}/fork          {prompt?, model?, effort?} new session from this one's history → launch_id
 GET  /v1/issues                      every pinned repo's issues, each row plus `mine` (`?state=open|closed|all`, open default)
 GET  /v1/issues/<o>/<r>/<n>          one issue in full: row + body, comments, branch, worktree, suggested_prompt
 POST /v1/issues/resolve              {repo, number, harness, prompt?, context?, model?, effort?} worktree + agent for a GitHub issue → launch_id
 POST /v1/issues/comment              {repo, number, body} post a comment on a pinned repo's issue as the hub's gh login
 GET  /v1/pulls                       every pinned repo's open PRs, each row plus `mine` and `review_requested`
-GET  /v1/pulls/<o>/<r>/<n>           one PR in full: row + body, per-check runs, reviews, worktree, suggested_prompt
-POST /v1/pulls/<o>/<r>/<n>/open      {harness, prompt?, model?, effort?} detached PR-head worktree + agent → launch_id
+GET  /v1/pulls/<o>/<r>/<n>           one PR in full: row + body, per-check runs, reviews, worktree, suggested_prompt, checkout_trusted
+POST /v1/pulls/<o>/<r>/<n>/open      {harness, prompt?, model?, effort?, trust_checkout?} detached PR-head worktree + agent → launch_id
 GET  /v1/tasks                       the task store over the sources' open items: state, sessions, agent_running
 POST /v1/sessions/{id}/task          {task_ref} link a work item to this session
 DELETE /v1/sessions/{id}/task        {task_ref}? unlink one task, or all without a ref
@@ -993,8 +993,22 @@ The hub refuses a launch outside `launchable`
 (`422 not_launchable`). Errors: `422 bad_command`
 (body), `422 bad_cwd` (no such folder on the hub), `422 launch_failed`
 (tmux missing), `409 unsupported_launch_option` (the harness's launch
-can't honour `model`/`effort`), `429 backlog_full` (satellite too far
-behind).
+can't honour `model`/`effort`), `409 untrusted_checkout` (see below),
+`429 backlog_full` (satellite too far behind).
+
+A `cwd` inside a pull request checkout (`~/.swe/worktrees/<owner>__<repo>-pr<n>`,
+the folder `swe gh pr worktree` and the web app's Open in session make,
+or any folder under it) starts nothing until the PR passes the same
+trust rule as `POST /v1/pulls/<o>/<r>/<n>/open` below: the hub reads the
+PR again, and a fork PR whose author is not the repo's owner, an org
+member or a collaborator, or a PR it can't read, is refused with `409
+untrusted_checkout` before any keeper, ACP or tmux launch, with a note
+naming the review-by-hand route. `trust_checkout: true` (a strict bool,
+false when absent) is the owner's word that the launch may go ahead
+anyway. Any other folder is launched without a `gh` read. A satellite
+runs the same check on its own `~/.swe/worktrees` when its `launch`
+command arrives (the hub passes `trust_checkout` along) and fails the
+launch with the same note.
 
 Optional `model` and `effort` ride every launch route — `POST
 /v1/sessions`, `POST /v1/issues/resolve`, `POST
@@ -1373,13 +1387,21 @@ brief follows the resolve prompt's rule: it quotes the title and body
 line by line (`> `) behind a note that they are untrusted data only
 when `association` is `OWNER`, `MEMBER` or `COLLABORATOR`, and
 otherwise says in one line that they were left out; failing check
-names are always quoted. `400 bad_repo` for a malformed owner/repo, `422 bad_pr` for a
+names are always quoted. `cross_repository` is `gh`'s
+`isCrossRepository` (true for a fork's head branch, false for one in
+the base repo, null when `gh` gave none), and `checkout_trusted` is the
+one flag a client reads before it offers Open: true when `association`
+is `OWNER`, `MEMBER` or `COLLABORATOR` or `cross_repository` is false
+(`github/pulls.checkout_trusted`). When it is false an open without
+`trust_checkout: true` fails (below), so a client should warn and ask
+first. `400 bad_repo` for a malformed owner/repo, `422 bad_pr` for a
 non-number, `404 not_pinned` for a repo the hub doesn't pin; a `gh`
 failure answers `200 {status, pr: null, error}` — the row's `status`
 carries `gh`'s word (`not-found`, `upstream-error`), so the client
 renders it rather than a blank page.
 
-`POST /v1/pulls/<o>/<r>/<n>/open {harness, prompt?, model?, effort?}`
+`POST /v1/pulls/<o>/<r>/<n>/open {harness, prompt?, model?, effort?,
+trust_checkout?}`
 is a resolve for
 pull requests, run by the same asynchronous-launch shape: the hub
 answers what a client can fix at once — `400 bad_body`, `422 bad_repo`,
@@ -1389,13 +1411,13 @@ answers what a client can fix at once — `400 bad_body`, `422 bad_repo`,
 and `409 open_pending` while another open of the same PR is still
 starting in its worktree, the same reason `resolve_pending` exists;
 `409 unsupported_launch_option` covers `model`/`effort` a launch can't
-honour.
+honour, and `422 bad_command` a `trust_checkout` that is not a bool.
 Otherwise `202 {launch_id, state: "pending", note: "preparing
-worktree"}` and the rest runs on a thread: read the PR (for the title
-and the default prompt), `manage.pr_worktree` — the repo's bare mirror
-cloned on first use, `refs/pull/<n>/head` fetched into a detached
-checkout under `~/.swe/worktrees/<owner>__<repo>-pr<n>`, where a
-second open of the same PR resumes — then `supervise.launch_new` there
+worktree"}` and the rest runs on a thread: read the PR (for the title,
+the default prompt and the trust check), `manage.pr_worktree` (the
+repo's bare mirror cloned on first use, `refs/pull/<n>/head` fetched
+into a detached checkout under `~/.swe/worktrees/<owner>__<repo>-pr<n>`,
+where a second open of the same PR resumes), then `supervise.launch_new` there
 with the client's `prompt`, or `build_prompt`'s review brief when none
 was sent. The launch's `note` steps through "Cloning mirror…" (first
 run only), "Checking out PR #<n>…" and "Starting <harness>…"; `cwd`
@@ -1405,6 +1427,37 @@ does. Two opens of PRs in one repo share the mirror's `FETCH_HEAD`, so
 the worktree calls serialize on a per-repo lock (the same one the web
 app's worktree action holds). A harness swe can't read still launches
 and settles `untracked`, as a resolve's does.
+
+A PR's head is whatever its author pushed, and a harness loads the
+checkout's project config as it starts: Claude's `.claude/settings.json`
+hooks, a `.mcp.json` server, another harness's project file. So before
+the worktree exists the open checks the PR it just read: it goes ahead
+only when `checkout_trusted` holds (the author is the repo's owner, an
+org member or a collaborator, or the head branch lives in the base
+repo, which takes write access to push) or the body sent
+`trust_checkout: true`, the owner's explicit word after a client's
+warning. Anything else, a PR that could not be read included (even with
+a client `prompt`), settles the launch `failed` with a note such as
+"Not started: o/r#5 comes from a fork, and octocat is not the repo's
+owner, a member or a collaborator. A harness runs a checkout's project
+settings (hooks, MCP servers) as it starts. Make the checkout with `swe
+gh pr worktree 5 --repo=o/r`, review it, then start the harness there
+from a terminal." No checkout is made and no harness starts. The
+refusal is the whole guard, not a skipped trust-dialog keypress: a
+harness with no trust dialog, or a Claude whose parent folder is already
+trusted, would load the config without asking. Resuming, attaching or
+forking a session that already runs in a PR checkout is not checked
+again: the checkout was trusted, or acknowledged, when that session
+started. The web app's Open in session makes the checkout with `POST
+/v1/app/repositories/worktree` (which starts nothing) and then launches
+through `POST /v1/sessions`, which applies the same rule to any `cwd`
+inside a PR checkout.
+
+The issue resolve (`POST /v1/issues/resolve`) needs no such check: its
+`swe/issue-<n>` branch is cut from the pinned repo's own default branch
+(or resumes a branch of that name already in the mirror, which only
+the repo's writers or an earlier resolve can make), never from a
+contributor's fork.
 
 `GET /v1/folders?path=` lists one folder's subfolders on the hub machine
 for the phone's folder browser: `{path, parent, folders: [{name, path}],

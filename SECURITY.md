@@ -50,6 +50,18 @@ of which hold credentials. The sensitive paths:
   are mode 600 for that reason. Review `--dry-run` output before syncing in a
   shared environment.
 
+The remote hub can start an agent in a pull request's checkout from a
+paired phone or the web app. A PR's head can come from anyone's fork and
+carry project config a harness runs as it starts (`.claude/settings.json`
+hooks, a `.mcp.json` server), on the machine that holds the files above.
+So the hub starts nothing in a PR checkout unless the author is the repo's
+owner, an org member or a collaborator, or the head branch lives in the
+repo itself; for any other PR, or one it can't read, the client must send
+`trust_checkout: true` as the owner's explicit word. Review such a PR by
+hand instead: `swe gh pr worktree <n> --repo=<owner/repo>` makes the
+checkout without starting anything. See
+[docs/remote-control.md](docs/remote-control.md).
+
 `~/.config/swe` was the root before 0.2.7. A machine upgraded from it may still
 have a copy of the old files; `swe init --migrate` moves them rather than
 deleting them, so treat the leftovers as sensitive too.
