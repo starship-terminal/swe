@@ -611,8 +611,14 @@ def merge_remote_rows(
 def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
     """What the hub stored for ``machine_id``'s last push; empty when
     there is none or it is stale (``SATELLITE_FILE_MAX_AGE_S``, as
-    ``load_remote_rows`` skips it)."""
-    path = _satellite_dir(home) / f"{_safe_mid(machine_id)}.json"
+    ``load_remote_rows`` skips it). With no file under the current name,
+    the pre-suffix one the hub still lists (``is_superseded``) stands in;
+    its rows are filtered to this machine's keys, since that name may be
+    another machine's own file."""
+    folder = _satellite_dir(home)
+    path = folder / f"{_safe_mid(machine_id)}.json"
+    if not path.exists():
+        path = folder / f"{_legacy_safe_mid(machine_id)}.json"
     try:
         if now - path.stat().st_mtime > SATELLITE_FILE_MAX_AGE_S:
             return {}

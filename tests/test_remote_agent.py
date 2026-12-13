@@ -254,6 +254,20 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
                          ["codex:x@m1"])
 
+    def test_a_pre_suffix_file_stands_in_for_the_first_push(self):
+        # "m.1" was stored as m_1.json before ids got a hash suffix; the
+        # hub still lists it until a push writes the suffixed name.
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({"rows": [
+            {"key": "claude:a@m.1", "machine_id": "m.1"},
+            {"key": "claude:z@m_1", "machine_id": "m_1"}]}))
+        out = catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                            loading=["claude"])
+        # Its own row stays; the other machine's never comes along.
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m.1", "codex:x@m.1"])
+
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
         path, _stored = self._stored()
