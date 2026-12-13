@@ -20,7 +20,7 @@ sync so the two stay independent in every mode. It builds on
 [G25](G25-warp-gate-page.md) and changes two of its answers (see
 "Answers that change").
 
-Milestones G38 to G43 are in
+Milestones G38 to G44 are in
 [docs/roadmap/milestones.yaml](../roadmap/milestones.yaml). The gateway's
 own part is in the warp-gate repo, `docs/specs/G22-per-harness-and-per-session.md`
 ([starship-terminal/warp-gate](https://github.com/starship-terminal/warp-gate)),
@@ -187,6 +187,26 @@ every connected harness in `single` mode, with its switch disabled and
 the reason on hover ("Every connected harness reaches it until
 warp-gate filters by harness").
 
+### The mode dialog's new rows (G44)
+
+The sync report is where the dialog gets its rows, so the two halves
+have separate owners:
+
+| Part | Owner |
+|---|---|
+| The dry-run report lists, per harness, the shared servers turned off to keep its reach (`gateway_kept_off`) | G39 |
+| The dry-run report lists, per harness, the URL services it loses on the way back to `per_server` (`gateway_bridge_lost`) | G40 |
+| The Mac's mode plan (`WarpGateModePlan.swift`) and the web dialog read both and draw the rows | G44 |
+
+G39 and G40 fix the field names in
+[docs/json-contracts.md](../json-contracts.md); the names here are the
+proposal. The rows, after G25's "Adds `warp-gate`" and "Removes
+`warp-gate`" words: "reaches N of M services" when turning the mode on
+leaves some turned off, and "loses N services it reached through the
+bridge" with their names under it, in the warning colour, on the way
+back. Until G44 the dialog shows its G25 rows, which stay true: they
+say which entries change, and say nothing wrong about reach.
+
 ## Claude Desktop through the bridge (G40)
 
 Claude Desktop's config takes commands only. warp-gate has
@@ -280,7 +300,7 @@ What the grid did that moves or goes:
 
 | Region | Content |
 |---|---|
-| Strip | The Warp-Gate switch, the endpoint, and one small button per harness (its logo) showing whether it goes through the gate. Each has a hover tip with the harness's name and state, and a VoiceOver label. A harness that cannot is dimmed with the reason. This replaces the Connect harnesses sheet's rows; the mode control and its dialog stay as they are. |
+| Strip | The Warp-Gate switch, the endpoint, and one small button per harness (its logo) showing whether it goes through the gate. Each has a hover tip with the harness's name and state, and a VoiceOver label. A harness that cannot is dimmed with the reason. This replaces the Connect harnesses sheet's rows. The mode control and its dialog stay where they are; the dialog gains two rows in G44. |
 | Tools row | Search, category tabs, and **Add custom service** marked "Beta". |
 | Local | Services that run on this machine. On ones first, each with its title, tool count, key state, state arrow and On switch. Catalogue entries not installed yet have an **Install** icon button. |
 | Remote | Services reached at a URL, laid out the same way. Catalogue entries not connected yet have a **Connect** icon button. |
@@ -355,6 +375,7 @@ derives it as the Mac does.
 | G41 | Mac app: control pane | G38 | standard |
 | G42 | Mac app: gateway pane | G37, G38 | standard |
 | G43 | Web app: both panes | G41, G42 | standard |
+| G44 | Mode dialog rows for kept reach and the bridge loss, Mac and web | G39, G40, G42, G43 | standard |
 
 G41 and G42 share no file and run together. Neither waits for G39: both
 work on today's payloads, and G41 enables the shared rows' switches in
@@ -379,6 +400,9 @@ shows once G23 reports it and needs no change here.
   none; a harness that takes local servers only; a row that differs from
   the hub; the Add servers sheet with results, with no match and with
   nothing left to add; loading; warp-gate not installed; a narrow window.
+- G44: the mode dialog turning the mode on with some services kept off,
+  and turning it off with a harness that loses bridged services; Mac and
+  web.
 - G42: both sections with services on; a catalogue entry installing and
   one that failed; the strip with every harness through the gate, with
   one that cannot, and in `per_server` mode; not installed; not
