@@ -282,6 +282,10 @@ enum OffscreenRender {
         // The status read said per_server, the services read, newer, says single.
         BoardState(name: "modes-differ-between-reads", phase: .on,
                    status: WarpGateSample.status(mode: WarpGate.perServer), services: WarpGateSample.services()),
+        // A refresh whose services read failed keeps the last rows: the buttons only show them.
+        BoardState(name: "services-unreadable-keeps-buttons", phase: .on,
+                   status: WarpGateSample.status(mode: WarpGate.perServer), services: WarpGateSample.services(),
+                   servicesError: "the warp-gate on PATH has no `services` command: update warp-gate"),
         BoardState(name: "per-server-mode", phase: .on, status: WarpGateSample.status(mode: WarpGate.perServer),
                    services: WarpGateSample.services(mode: WarpGate.perServer)),
         BoardState(name: "own-copies-folded", phase: .on, status: WarpGateSample.status,

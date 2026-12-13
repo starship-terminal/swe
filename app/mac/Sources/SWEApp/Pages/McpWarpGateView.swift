@@ -369,7 +369,7 @@ struct WarpGateBoardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             WarpGateStrip(phase: phase, status: status, connections: services?.connected,
-                          connectionsMode: services?.mode,
+                          connectionsMode: services?.mode, connectionsFresh: servicesError == nil,
                           connectedSummary: services.map { $0.connectedSummary(enabled: status?.enabled ?? false) },
                           applying: applying, connecting: connecting, syncOwed: syncOwed, owedNote: owedNote,
                           harnessFailure: harnessFailure, harnessNotice: harnessNotice, actions: actions)
@@ -666,6 +666,10 @@ struct WarpGateStrip: View {
     var connections: [WarpGateConnection]?
     /// The mode the services read reported, which the rows belong to.
     var connectionsMode: String?
+    /// The rows are from a services read that went through. After a failed
+    /// read the model keeps the last rows, which may be from another mode,
+    /// so the buttons only show them and click nothing until Retry reads.
+    var connectionsFresh = true
     /// "2 connected"; nil until the services are read.
     var connectedSummary: String?
     /// A change is being made and synced.
@@ -761,8 +765,10 @@ struct WarpGateStrip: View {
                 .padding(.trailing, 4)
             ForEach(connections) { row in
                 WarpGateHarnessButtonView(
-                    button: .of(row, single: single), click: actions.setConnected,
-                    write: connecting == row.harness ? .inFlight : (applying ? .waiting : .idle))
+                    button: .of(row, single: single),
+                    click: connectionsFresh ? actions.setConnected : nil,
+                    write: !connectionsFresh ? .unavailable
+                        : connecting == row.harness ? .inFlight : (applying ? .waiting : .idle))
             }
             Spacer(minLength: 0)
         }
@@ -823,7 +829,7 @@ struct WarpGateHarnessButtonView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var clickable: Bool { button.click != nil && click != nil }
-    private var waiting: Bool { write != .idle }
+    private var waiting: Bool { write == .waiting || write == .inFlight }
 
     var body: some View {
         Group {

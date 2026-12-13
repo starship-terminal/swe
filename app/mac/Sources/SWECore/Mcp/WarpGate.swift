@@ -1059,6 +1059,9 @@ public struct WarpGateHarnessButton: Equatable, Sendable, Identifiable {
         case waiting
         /// This harness's connect or disconnect runs.
         case inFlight
+        /// The last read of the services failed, so what the button shows
+        /// may be out of date and a click does nothing until it is read again.
+        case unavailable
     }
 
     private func inFlightWord() -> String { click == false ? "disconnecting" : "connecting" }
@@ -1069,6 +1072,8 @@ public struct WarpGateHarnessButton: Equatable, Sendable, Identifiable {
         case (.inFlight, _): return "\(name): \(inFlightWord()) \u{2026}"
         case (.waiting, .through), (.waiting, .canConnect):
             return "\(name): \(stateWords). Another change is running. Try again when it is done."
+        case (.unavailable, .through), (.unavailable, .canConnect):
+            return "\(name): \(stateWords), as last read. Retry reading Warp-Gate to change it."
         case (_, .through): return "\(name): \(stateWords). Click to disconnect."
         case (_, .canConnect): return "\(name): \(stateWords). Click to connect."
         default: return "\(name): \(stateWords)."
@@ -1087,6 +1092,7 @@ public struct WarpGateHarnessButton: Equatable, Sendable, Identifiable {
         switch (write, click) {
         case (.inFlight, _): return nil
         case (.waiting, _?): return "Waits for the change that is running"
+        case (.unavailable, _): return nil
         case (_, false?): return "Disconnects it from Warp-Gate"
         case (_, true?): return "Connects it to Warp-Gate"
         default: return nil

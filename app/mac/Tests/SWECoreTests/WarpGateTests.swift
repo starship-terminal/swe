@@ -1078,6 +1078,9 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(through.accessibilityLabel(while: .inFlight) == "Claude Code, disconnecting")
         let not = WarpGateHarnessButton.of(WarpGateConnection(harness: "codex"), single: true)
         #expect(not.accessibilityLabel(while: .inFlight) == "Codex, connecting")
+        // after a failed read the state may be stale: it says so and promises no click
+        #expect(through.tip(while: .unavailable) == "Claude Code: through Warp-Gate, as last read. Retry reading Warp-Gate to change it.")
+        #expect(through.accessibilityHint(while: .unavailable) == nil)
         // a button that does nothing has nothing to wait for
         let cannot = WarpGateHarnessButton.of(WarpGateConnection(harness: "claude-desktop", supported: false,
                                                                  whyNot: "local servers only"), single: true)
