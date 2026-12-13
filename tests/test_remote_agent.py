@@ -200,6 +200,30 @@ class TestRemoteCatalog(unittest.TestCase):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}])
         self.assertEqual(self._stored()[1]["loading_since"], {})
 
+    def test_the_ten_minutes_carry_through_nothing_read(self):
+        # "*" for nine minutes, then "claude": not ten more minutes.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        stored["loading_since"]["*"] -= 540
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude:a@m1", [r["key"] for r in stored["rows"]])
+        self.assertLess(stored["loading_since"]["claude"], time.time() - 500)
+        # And back through "*" again, the claude time holds.
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        stored["loading_since"] = {
+            h: at - 120 for h, at in stored["loading_since"].items()}
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+                         ["codex:x@m1"])
+
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
         path, _stored = self._stored()

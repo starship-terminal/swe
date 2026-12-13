@@ -571,13 +571,20 @@ def merge_remote_rows(
     stored = _stored_file(home, machine_id, now)
     since = stored.get("loading_since") if isinstance(
         stored.get("loading_since"), dict) else {}
-    loading_since = {
-        h: float(since.get(h) or now) if isinstance(
-            since.get(h), (int, float)) else now
-        for h in (loading or [])
-    }
-    keep = {h for h, at in loading_since.items()
-            if now - at <= KEEP_FAILED_S}
+    since = {h: float(at) for h, at in since.items()
+             if isinstance(at, (int, float))}
+    # A harness keeps the time it began loading through "*" (nothing
+    # read) and back: a satellite moving between the two must not start
+    # its 10 minutes over.
+    if "*" in (loading or []):
+        loading_since = dict(since)
+        loading_since["*"] = min(since.values(), default=now)
+    else:
+        loading_since = {
+            h: since.get(h, since.get("*", now)) for h in (loading or [])
+        }
+    keep = {h for h in (loading or [])
+            if now - loading_since.get(h, now) <= KEEP_FAILED_S}
     if keep:
         out += _stored_rows_of(stored, machine_id, keep,
                                {row["key"] for row in out})
@@ -1039,6 +1046,14 @@ class Catalog:
             return sessions
         return sorted(sessions + kept, key=lambda s: s.timestamp,
                       reverse=True)
+
+    def rows_and_loading(self) -> tuple[list[dict], list[str]]:
+        """``rows()`` and ``loading_harnesses()`` from one refresh: read
+        apart, a refresh landing between them could pair rows that lack
+        a harness with a loading list that no longer names it, and a
+        client would drop the rows it held."""
+        with self._meta_lock:
+            return self.rows(), self.loading_harnesses()
 
     def loading_harnesses(self) -> list[str]:
         """The harnesses whose sessions the rows may lack because no read

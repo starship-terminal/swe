@@ -284,6 +284,12 @@ public final class LocalHub {
             models = Dictionary(rows.compactMap { row in row.model.map { (row.key, $0) } },
                                 uniquingKeysWith: { _, newest in newest })
             var read = HubSessionOverlay(rows)
+            // A kept row is the one from the last read: the pins and names
+            // confirmed since live in the overlay shown now, not in it.
+            let listed = Set(list.sessions.map(\.key))
+            for row in rows where !listed.contains(row.key) {
+                if let shown = overlay[row.key] { read.update(row.key) { $0 = shown } }
+            }
             pins.overlay(&read, fetchedFrom: mark)
             // A meta applied after this read left (a `session.meta` or an
             // answered rename or pin) is newer than its answer too.

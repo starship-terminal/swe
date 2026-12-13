@@ -90,6 +90,13 @@ async function renderSessions(_id, rescan = false) {
   const { status, data } = await api(`/v1/app/sessions${rescan ? "?rescan=1" : ""}`);
   if (gen !== sessionsPage.gen) return;
   if (status === 401) return renderGate();
+  if (isCatalogLoading(status, data)) {
+    // The hub has just started: what the page shows stands, and the list
+    // is asked for again.
+    holdWhileUnread();
+    paintSessions();
+    return askAgainWhileLoading(gen, ["*"]);
+  }
   if (status !== 200 || !data) {
     const msg = failText(status, data, "then refresh");
     panel.innerHTML = `<div class="page">${sessionsHeader(false)}<div class="card"><p class="error">${esc(msg)}</p></div></div>`;
@@ -341,16 +348,42 @@ function askAgainWhileLoading(gen, loading) {
   sessionsPage.loadingTimer = setTimeout(() => refreshWhileLoading(gen), delay);
 }
 
+/* 503 catalog_loading: a hub that has just started has no rows at all,
+ * not even the satellites'. */
+function isCatalogLoading(status, data) {
+  return status === 503 && !!data && !!data.error && data.error.code === "catalog_loading";
+}
+
+/* Keeps the shown list as it is while the hub has read nothing, marked as
+ * loading everything (a first load starts from an empty one). */
+function holdWhileUnread() {
+  sessionsPage.data = Object.assign({ sessions: [] }, sessionsPage.data, { loading_harnesses: ["*"] });
+}
+
 /* One background read of the list: no skeleton, and the search box keeps
- * its focus. A failed read keeps what is shown and asks again later. */
+ * its focus. A 401 shows the pairing view; any other failed read keeps
+ * what is shown and asks again later. An open details sheet lives in the
+ * panel, so the repaint waits for it to close. */
 async function refreshWhileLoading(gen) {
   if (gen !== sessionsPage.gen || !onSessionsList()) return;
   const mark = pinLedger.clock;
   const { status, data } = await api("/v1/app/sessions");
   if (gen !== sessionsPage.gen || !onSessionsList()) return;
+  if (status === 401) return renderGate();
+  if (isCatalogLoading(status, data)) {
+    holdWhileUnread();
+    return askAgainWhileLoading(gen, ["*"]);
+  }
   if (status !== 200 || !data) return askAgainWhileLoading(gen, loadingHarnesses(sessionsPage.data));
   const loading = takeSessions(data, mark);
-  repaintKeepingFocus();
+  const sheet = document.getElementById("session-sheet");
+  if (sheet && sheet.open) {
+    sheet.addEventListener("close", () => {
+      if (gen === sessionsPage.gen && onSessionsList()) repaintKeepingFocus();
+    }, { once: true });
+  } else {
+    repaintKeepingFocus();
+  }
   askAgainWhileLoading(gen, loading);
 }
 
@@ -368,7 +401,9 @@ function paintSessions() {
   const notes = loadingNote(d)
     + (d.notes || []).map((n) => `<div class="card"><p class="note">${esc(n)}</p></div>`).join("");
   const actNote = s.actionNote ? `<div class="card"><p class="note">${esc(s.actionNote)}</p></div>` : "";
-  const body = !d.sessions.length && loadingHarnesses(d).includes("*")
+  // An empty list while the hub is still reading says nothing: the note
+  // above stands for it.
+  const body = !d.sessions.length && loadingHarnesses(d).length
     ? ""
     : !d.sessions.length
     ? `<div class="card"><p class="empty">No sessions listed. Sessions from every harness on the hub machine, and on paired satellites, show here.</p></div>`

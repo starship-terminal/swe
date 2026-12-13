@@ -1381,11 +1381,11 @@ class HubState:
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
 
-    def loading_harnesses(self) -> list[str]:
-        """``Catalog.loading_harnesses`` while the catalog loop runs; a
-        hub without one (tests, a satellite's state) has none."""
-        return self.catalog.loading_harnesses() \
-            if self._catalog_running else []
+    def rows_and_loading(self) -> tuple[list[dict], list[str]]:
+        """``Catalog.rows_and_loading``; a hub without a catalog loop
+        (tests, a satellite's state) has nothing loading."""
+        rows, loading = self.catalog.rows_and_loading()
+        return rows, (loading if self._catalog_running else [])
 
     def catalog_unrefreshed(self) -> bool:
         """True while the catalog loop runs but no refresh has landed:
@@ -2676,13 +2676,14 @@ class _Handler(BaseHTTPRequestHandler):
                     "the hub is still reading its sessions; try again "
                     "shortly")
                 return
+            rows, loading = self._state.rows_and_loading()
             self._send_json(200, {
                 "sessions": readstate.annotate(
-                    self._state.home, device_id, self._state.catalog.rows()),
+                    self._state.home, device_id, rows),
                 "machines": list(
                     catalog_mod.peek_machines(self._state.home).values()
                 ),
-                "loading_harnesses": self._state.loading_harnesses(),
+                "loading_harnesses": loading,
                 "server_time": time.time(),
             })
             return
@@ -2776,10 +2777,20 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/app/sessions":
             self._state.fresh_catalog()
+            # As on /v1/sessions?partial=1: before any refresh even the
+            # satellites' rows are missing, which loading_harnesses can't
+            # name. The page keeps what it shows and asks again.
+            if self._state.catalog_unrefreshed():
+                self._send_error(
+                    503, "catalog_loading",
+                    "the hub is still reading its sessions; try again "
+                    "shortly")
+                return
+            rows, loading = self._state.rows_and_loading()
             try:
                 self._state.expire_pending_approvals()
                 body = self._state.webapp.sessions(
-                    self._state.catalog.rows(),
+                    rows,
                     hub_machine_id=self._state.machine_id,
                     machines=catalog_mod.load_machines(self._state.home),
                     rescan=str((args.get("rescan") or [""])[0]) in {"1", "true"},
@@ -2792,7 +2803,7 @@ class _Handler(BaseHTTPRequestHandler):
             body["sessions"] = readstate.annotate(
                 self._state.home, device_id, body.get("sessions") or [])
             # The page keeps its rows of these and asks again shortly.
-            body["loading_harnesses"] = self._state.loading_harnesses()
+            body["loading_harnesses"] = loading
             self._send_json(200, body)
             return
 

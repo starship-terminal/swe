@@ -67,6 +67,54 @@ class TestSessionsWhileLoading(unittest.TestCase):
             return sessionsPage.data.sessions.map((r) => r.key);""")
         self.assertEqual(out, ["codex:b", "claude:a"])
 
+    def _page(self):
+        return """
+            const panel = { innerHTML: "" };
+            const sheet = { open: false, listeners: [],
+                            addEventListener(t, fn) { this.listeners.push(fn); } };
+            globalThis.document = { getElementById: (id) => id === "session-search" ? {}
+                                      : id === "session-sheet" ? sheet : panel,
+                                    activeElement: null, contains: () => true };
+            let paints = 0;
+            paintSessions = () => { paints++; };
+        """
+
+    def test_a_401_in_the_background_shows_the_pairing_view(self):
+        out = self.run_js(self._page() + """
+            sessionsPage.data = { sessions: [{ key: "claude:a" }], loading_harnesses: ["claude"] };
+            nextRead = () => ({ status: 401, data: null });
+            const before = timers.length;
+            await refreshWhileLoading(sessionsPage.gen);
+            return { gated, timers: timers.length - before };""")
+        self.assertEqual(out, {"gated": 1, "timers": 0})
+
+    def test_a_hub_that_has_read_nothing_keeps_the_page(self):
+        out = self.run_js(self._page() + """
+            sessionsPage.data = { sessions: [{ key: "claude:r@sat1" }, { key: "claude:a" }] };
+            nextRead = () => ({ status: 503, data: { error: { code: "catalog_loading" } } });
+            await refreshWhileLoading(sessionsPage.gen);
+            const held = sessionsPage.data.sessions.map((r) => r.key);
+            sessionsPage.data = null;
+            await refreshWhileLoading(sessionsPage.gen);
+            return { held, loading: sessionsPage.data.loading_harnesses,
+                     first: sessionsPage.data.sessions, timers: timers.length };""")
+        self.assertEqual(out["held"], ["claude:r@sat1", "claude:a"])
+        self.assertEqual(out["loading"], ["*"])
+        self.assertEqual(out["first"], [])
+        self.assertEqual(out["timers"], 2)
+
+    def test_an_open_details_sheet_waits_for_the_repaint(self):
+        out = self.run_js(self._page() + """
+            sessionsPage.data = { sessions: [] };
+            sheet.open = true;
+            nextRead = () => ({ status: 200, data: { sessions: [{ key: "codex:b" }], loading_harnesses: ["claude"] } });
+            await refreshWhileLoading(sessionsPage.gen);
+            const whileOpen = paints;
+            sheet.open = false;
+            sheet.listeners.forEach((fn) => fn());
+            return { whileOpen, afterClose: paints };""")
+        self.assertEqual(out, {"whileOpen": 0, "afterClose": 1})
+
     def test_the_page_says_the_hub_is_still_reading(self):
         out = self.run_js("""
             return [loadingNote({ loading_harnesses: ["*"] }),

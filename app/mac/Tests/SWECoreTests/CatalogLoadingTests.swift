@@ -175,6 +175,24 @@ extension HubStubbed {
         #expect(waits.withLock { $0 } == [.seconds(1)])
     }
 
+    @Test func aKeptRowKeepsThePinAndNameConfirmedSince() async throws {
+        let hub = try local()
+        let answers = Mutex<[(Int, Data)]>([
+            (200, Data(#"{"sessions": [{"key": "claude:a", "title": "old", "harness_title": "old"}]}"#.utf8)),
+            (200, Data(#"{"sessions": [], "loading_harnesses": ["claude"]}"#.utf8)),
+        ])
+        HubStub.requests = []
+        HubStub.handler = { _ in answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+        hub.catalogRetryDelays = []
+        await hub.refreshKeys()
+        // Pinned and renamed here, and the hub answered.
+        hub.noteMeta("claude:a", HubMetaReply(title: "Mine", harnessTitle: "old", pinned: true, pinnedAt: 9))
+        await hub.refreshKeys()
+        #expect(hub.keys == .known(["claude:a"]))
+        #expect(hub.overlay["claude:a"]?.pinned == true)
+        #expect(hub.overlay["claude:a"]?.title == "Mine")
+    }
+
     @Test func itKeepsAskingUntilTheHubHasReadEverything() async throws {
         let hub = try local()
         let asks = Mutex(0)

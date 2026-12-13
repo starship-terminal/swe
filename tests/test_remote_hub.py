@@ -640,6 +640,35 @@ class TestCatalogFailedReads(unittest.TestCase):
         self.cat.refresh()
         self.assertEqual(self._list()[1]["loading_harnesses"], [])
 
+    def test_rows_and_loading_come_from_one_refresh(self):
+        # A refresh swaps the rows and the loading list under one lock;
+        # the pair is read under it too.
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(
+                target=lambda: got.append(self.cat.rows_and_loading()))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [([], ["*"])])
+
+    def test_the_web_sessions_page_waits_for_the_first_refresh(self):
+        state = self.srv.state
+        state._catalog_running = True
+        real = HubState.fresh_catalog
+        state.fresh_catalog = lambda *a, **kw: real(state, timeout=0.1)
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"], "catalog_loading")
+        self.raise_all = True
+        self.cat.refresh()
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["loading_harnesses"], ["*"])
+
     def test_the_web_sessions_page_names_them_too(self):
         state = self.srv.state
         state._catalog_running = True
