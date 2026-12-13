@@ -177,11 +177,26 @@ class AntigravitySyncTest(unittest.TestCase):
         self.assertEqual(json.loads(out)["data"]["legacy_configs"], [])
 
 
+class FindMcpsTest(unittest.TestCase):
+    def test_the_retired_file_is_not_listed_as_unmanaged(self):
+        from swe.find.commands import _is_retired
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "mcp_config.json"
+            old.write_text("{}")
+            config_map = {"gemini": {"path": Path(tmp) / "new.json", "key": "mcpServers",
+                                     "legacy_paths": (old,)}}
+            with patch.object(cli_mod, "MCP_CONFIG_MAP", config_map):
+                self.assertTrue(_is_retired(old))
+                self.assertFalse(_is_retired(Path(tmp) / "new.json"))
+
+
 class LegacyFileDiscoveryTest(unittest.TestCase):
     """`swe find` still lists the old file, but discover never adopts from
     it: a stale copy there must not overwrite the hub or undo a removal."""
 
-    def run_discover(self, hub_servers, legacy_servers, registry):
+    def run_discover(self, hub_servers, legacy_servers, registry, legacy_text=None,
+                     live_servers=None, lock_legacy_dir=False):
         from swe.mcp import discover
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,18 +207,26 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
             new = home / ".gemini" / "config" / "mcp_config.json"
             old = home / ".gemini" / "antigravity" / "mcp_config.json"
             new.parent.mkdir(parents=True)
-            new.write_text("")
+            new.write_text(json.dumps({"mcpServers": live_servers}) if live_servers else "")
             old.parent.mkdir(parents=True)
-            old.write_text(json.dumps({"mcpServers": legacy_servers}))
+            if legacy_text is not None:
+                old.write_text(legacy_text)
+            elif legacy_servers is not None:
+                old.write_text(json.dumps({"mcpServers": legacy_servers}))
             config_map = {"gemini": {"path": new, "key": "mcpServers", "label": "Gemini",
                                      "legacy_paths": (old,), "empty_ok": True}}
-            with patch.dict(os.environ, {"HOME": str(home), "PATH": SYSTEM_PATH}), \
+            if lock_legacy_dir:
+                old.parent.chmod(0)
+            with redirect_stderr(io.StringIO()), patch.dict(os.environ, {"HOME": str(home), "PATH": SYSTEM_PATH}), \
                     patch.object(cli_mod, "MCP_CONFIG_MAP", config_map), \
                     patch.object(cli_mod, "_EXTRA_ALIASES", {}), \
                     patch.object(discover, "MCP_SOURCE_FILE", hub), \
                     patch.object(cli_mod, "MCP_SOURCE_FILE", hub), \
                     patch.object(discover, "load_registry", return_value=registry):
-                return {f.name: f.status for f in discover.discover_mcp_servers()}
+                try:
+                    return {f.name: f.status for f in discover.discover_mcp_servers()}
+                finally:
+                    old.parent.chmod(0o755)
 
     def test_stale_legacy_copy_never_changes_or_restores_the_hub(self):
         for registry in ({}, {"gemini": {}}):
@@ -213,6 +236,33 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
                 registry)
             self.assertNotIn("removed", found, registry)
             self.assertNotEqual(found.get("docs"), "changed", registry)
+
+    def test_an_unreadable_legacy_file_stops_orphan_detection(self):
+        found = self.run_discover({"docs": {"command": "node"}}, {}, {"gemini": {}},
+                                  legacy_text="{not json")
+        self.assertNotIn("docs", found)
+
+    def test_a_missing_legacy_file_leaves_orphan_detection_on(self):
+        found = self.run_discover({"docs": {"command": "node"}}, None, {"gemini": {}})
+        self.assertEqual(found.get("docs"), "orphaned")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder it cannot list")
+    def test_a_legacy_file_in_an_unlistable_folder_stops_orphan_detection(self):
+        found = self.run_discover({"docs": {"command": "node"}}, {"docs": {"command": "node"}},
+                                  {"gemini": {}}, lock_legacy_dir=True)
+        self.assertNotIn("docs", found)
+
+    def test_a_legacy_single_gateway_entry_holds_the_shared_servers(self):
+        found = self.run_discover(
+            {"api": {"command": "node", "args": ["api.js"], "shared": True}},
+            {"warp-gate": {"url": "http://127.0.0.1:8478/mcp"}}, {"gemini": {}})
+        self.assertNotIn("api", found)
+
+    def test_legacy_names_stop_counting_once_the_new_file_is_written(self):
+        found = self.run_discover({"docs": {"command": "node"}, "gone": {"command": "x"}},
+                                  {"gone": {"command": "x"}}, {"gemini": {}},
+                                  live_servers={"docs": {"command": "node"}})
+        self.assertEqual(found.get("gone"), "orphaned")
 
     def test_a_server_only_in_the_legacy_file_is_not_orphaned(self):
         found = self.run_discover({"docs": {"command": "node"}},

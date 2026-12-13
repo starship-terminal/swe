@@ -98,6 +98,9 @@ def _unreadable_tools(mcp_tools) -> set[str]:
                 load_json(p, empty_ok=cfg.get("empty_ok", False))
         except Exception:
             out.add(tool)
+    # A retired config that is there but unreadable holds no names, and
+    # --prune could delete a server whose only copy it is.
+    out.update(_legacy_state()[2])
     return out
 
 
@@ -109,35 +112,60 @@ def _resolved(path) -> Path | None:
         return None
 
 
-def _legacy_paths() -> list[tuple[Path, str]]:
-    """``(path, key)`` for every config file a harness has stopped reading
-    (``legacy_paths``), whether or not that harness is registered here.
+def _read_retired(path: Path, key: str, empty_ok: bool = True) -> tuple[dict | None, bool]:
+    """``(servers, unreadable)`` for one config file: ``({}, False)`` when
+    it is not there, ``(None, True)`` when it is there and cannot be read.
+
+    No ``exists()`` check first: on a folder that cannot be listed it says
+    False, and the file would pass for missing rather than unreadable.
+    """
+    try:
+        data = load_json(path, empty_ok=empty_ok)
+    except CorruptConfigurationError as exc:
+        if isinstance(exc.__cause__, NotADirectoryError):
+            return {}, False
+        return None, True
+    servers = data.get(key)
+    return (servers if isinstance(servers, dict) else {}), False
+
+
+def _legacy_state() -> tuple[set[str], bool, list[str]]:
+    """What the retired config files (``legacy_paths``) still hold:
+    ``(names, gate_held, unreadable)``.
+
+    Never a source for the hub, only a trace until the harness's new file
+    is written: a hub server whose only copy is in a retired file is not
+    orphaned, nor is a shared one behind the gateway's single entry held
+    there, and a retired file that cannot be read stops orphan detection.
+    Once the new file holds a server, a sync has written it, and the
+    retired file no longer counts.
     """
     from swe.mcp import cli as mcp_cli
 
-    out = []
-    for cfg in mcp_cli.MCP_CONFIG_MAP.values():
-        for path in cfg.get("legacy_paths", ()):
-            out.append((Path(str(path)), cfg.get("key", "mcpServers")))
-    return out
-
-
-def _legacy_held() -> set[str]:
-    """Server names still in a retired config file.
-
-    Not a source for the hub, but a trace: a hub server whose only harness
-    copy is there (no sync to the new path yet) is not orphaned, and
-    ``--prune`` must not delete it.
-    """
     names: set[str] = set()
-    for path, key in _legacy_paths():
-        try:
-            servers = load_json(path, empty_ok=True).get(key)
-        except (CorruptConfigurationError, OSError):
+    gate_held = False
+    unreadable: list[str] = []
+    for row in mcp_cli.retired_configs():
+        live, _ = _read_retired(row["live"], row["key"], row["empty_ok"])
+        if live:
             continue
-        if isinstance(servers, dict):
-            names.update(servers)
-    return names
+        servers, broken = _read_retired(row["path"], row["key"])
+        if broken:
+            unreadable.append(str(row["path"]))
+            continue
+        for name, entry in servers.items():
+            names.add(name)
+            if (name == gateway.GATE_NAME and isinstance(entry, dict)
+                    and gateway.is_single_entry(normalize_server(entry))):
+                gate_held = True
+    return names, gate_held, unreadable
+
+
+def _legacy_paths() -> list[Path]:
+    """Every retired config file, expanded."""
+    from swe.mcp import cli as mcp_cli
+
+    return [row["path"] for row in mcp_cli.retired_configs()]
 
 
 def _registered_paths(mcp_tools) -> set:
@@ -155,7 +183,7 @@ def _registered_paths(mcp_tools) -> set:
         path = (get_tool_config(tool) or {}).get("path")
         if path and (real := _resolved(path)) is not None:
             out.add(real)
-    for path, _key in _legacy_paths():
+    for path in _legacy_paths():
         if (real := _resolved(path)) is not None:
             out.add(real)
     return out
@@ -301,13 +329,15 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # uninstall touches no harness file until the sync that follows,
         # and pruning in between would delete the hub's only definition.
         # A hub server stored under the entry's own name stays too.
+        legacy_names, legacy_gate, _ = _legacy_state()
+        gate_held = gate_held or legacy_gate
         behind_gate = set()
         if gate_held:
             behind_gate = {n for n, server in source.items()
                            if gateway.is_shared(server) and gateway.gate_shaped(server)
                            } | {gateway.GATE_NAME}
         for name in sorted(set(source) - set(by_name) - held_off - behind_gate
-                           - _legacy_held()):
+                           - legacy_names):
             findings.append(
                 McpFinding(
                     name=name,

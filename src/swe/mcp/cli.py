@@ -1854,6 +1854,25 @@ def _home_rel(path: str) -> str:
     return "~" + path[len(home):] if path.startswith(home + os.sep) else path
 
 
+def retired_configs() -> list[dict]:
+    """Every config file a harness has stopped reading (``legacy_paths``),
+    for every known harness, registered here or not:
+    ``[{tool, path, key, live, empty_ok}]`` with ``path`` (the retired
+    file) and ``live`` (the file the harness reads now) expanded.
+    """
+    out = []
+    for tool, cfg in MCP_CONFIG_MAP.items():
+        for path in cfg.get("legacy_paths", ()):
+            try:
+                retired = Path(str(path)).expanduser()
+                live = Path(str(cfg["path"])).expanduser()
+            except RuntimeError:
+                continue  # ``~missing-user`` has no home to expand into
+            out.append({"tool": tool, "path": retired, "key": cfg.get("key", "mcpServers"),
+                        "live": live, "empty_ok": cfg.get("empty_ok", False)})
+    return out
+
+
 def legacy_configs(targets) -> list[dict]:
     """Old config files a target's harness has stopped reading that still
     hold servers: ``[{name, label, path, moved_to, servers}]``.
