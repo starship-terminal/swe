@@ -166,14 +166,81 @@ AI Coding Tools
 </ul>
 <p><strong>swe</strong> puts a single, consistent front door on all of it — without wrapping or replacing the tools themselves. It reads their logs read-only and shells out to the real binaries.</p>
 <h2 id="features"><a class="anchor" href="#features"></a>Features</h2>
+<!-- Outline only. Each row gets a demo clip in a second column once the Mac clips are
+     re-recorded as swe. Planned clips, in row order: sessions, search, usage, limits, chat, github, compute, menubar, status, skills, mcp, agentsmd, plugins, swe, reports, remote. -->
+
 <table>
 <thead>
 <tr>
-  <th>Area</th>
+  <th>Feature</th>
   <th>What you get</th>
 </tr>
 </thead>
 <tbody>
+<tr>
+  <td><strong>Sessions, every agent</strong></td>
+  <td>One list of recent sessions across 16 agents, with tokens and cost on each row. Start or resume one from the list, or straight from your calendar.</td>
+</tr>
+<tr>
+  <td><strong>Transcript search</strong></td>
+  <td>Transcripts from Claude Code, Codex, Gemini CLI, Copilot, Cursor, Devin, Droid and more are indexed on your machine, so what you asked an agent last month comes back as you type.</td>
+</tr>
+<tr>
+  <td><strong>Usage and cost</strong></td>
+  <td>Heatmaps, a calendar, charts over time and a live snapshot of tokens and dollars per agent, model and project. API prices are tracked per model, or set your own.</td>
+</tr>
+<tr>
+  <td><strong>Limits and accounts</strong></td>
+  <td>Quota bars, reset times and plan for every account. Open Claude or Codex as any of them, each in its own window.</td>
+</tr>
+<tr>
+  <td><strong>Chat and steer live</strong></td>
+  <td>Open a running session, follow its live transcript, and queue or steer the next turn without switching windows.</td>
+</tr>
+<tr>
+  <td><strong>GitHub, built in</strong></td>
+  <td>Notifications, pull requests, issues, releases and workflow runs for your repos. Merge a PR, re-run a job, or hand the PR to an agent.</td>
+</tr>
+<tr>
+  <td><strong>Compute</strong></td>
+  <td>CPU, memory, threads and fan speed for what your agents run. Find the MCP servers and dev servers they left behind, and stop them.</td>
+</tr>
+<tr>
+  <td><strong>Menu bar and widgets</strong></td>
+  <td>Your tightest limit sits in the menu bar. Desktop widgets show usage, the activity heatmap, top models and limits.</td>
+</tr>
+<tr>
+  <td><strong>Service status</strong></td>
+  <td>Anthropic, OpenAI, GitHub, Cursor and more at a glance. When a provider goes down, the incident shows up in the menu bar.</td>
+</tr>
+<tr>
+  <td><strong>Skills everywhere</strong></td>
+  <td>Every SKILL.md across your harnesses in one list, linked so each agent sees the same set. See <a href="#skills">Skills</a>.</td>
+</tr>
+<tr>
+  <td><strong>MCP sync</strong></td>
+  <td>Compare MCP servers across tools, add one once, and sync it to every harness instead of pasting the same block five times.</td>
+</tr>
+<tr>
+  <td><strong>One AGENTS.md</strong></td>
+  <td>Write your instructions once, globally or per project. Every harness links to the same file. See <a href="https://github.com/starship-terminal/swe/blob/main/docs/instructions.md">instructions</a>.</td>
+</tr>
+<tr>
+  <td><strong>Plugin explorer</strong></td>
+  <td>Every marketplace's plugins in one place. Install, enable and disable them per harness.</td>
+</tr>
+<tr>
+  <td><strong>One command: swe</strong></td>
+  <td><code>swe use cc</code>, <code>swe session -i</code>, <code>swe list</code>. Setup finds your agents and API providers on its own, and arguments pass straight through. See <a href="#quick-start">Quick start</a>.</td>
+</tr>
+<tr>
+  <td><strong>Session reports</strong></td>
+  <td>Daily and weekly write-ups of what your agents did, with a cost preview before anything runs and follow-ups you can launch later.</td>
+</tr>
+<tr>
+  <td><strong>Remote control</strong></td>
+  <td>A small hub on your machine talks to the iOS and web app over your tailnet. See which sessions are working, waiting or done, steer them, and check limits away from your desk. See <a href="https://github.com/starship-terminal/swe/blob/main/docs/remote-control.md">remote control</a>.</td>
+</tr>
 <tr>
   <td><strong>Registry</strong></td>
   <td>List every AI coding CLI with tags, aliases, versions, and install status</td>
@@ -183,20 +250,8 @@ AI Coding Tools
   <td>Start any tool by name or alias; extra args pass straight through (<code>execvp</code>)</td>
 </tr>
 <tr>
-  <td><strong>Sessions</strong></td>
-  <td>Unified, time-sorted view of recent sessions across 16 agents + one-command resume</td>
-</tr>
-<tr>
   <td><strong>Models</strong></td>
   <td>Aggregate model usage parsed read-only from each tool's session logs</td>
-</tr>
-<tr>
-  <td><strong>Skills</strong></td>
-  <td>Discover, list, catalog, symlink, and move skills across harness roots</td>
-</tr>
-<tr>
-  <td><strong>MCP sync</strong></td>
-  <td>Inspect, compare, validate, and copy MCP servers between tools</td>
 </tr>
 <tr>
   <td><strong>Rate limits</strong></td>
@@ -213,10 +268,6 @@ AI Coding Tools
 <tr>
   <td><strong>Providers</strong></td>
   <td>Manage API keys and metadata for 27 built-in LLM providers, plus your own</td>
-</tr>
-<tr>
-  <td><strong>Remote control</strong></td>
-  <td>Watch and steer sessions from a phone: hub + web app + iOS app over Tailscale</td>
 </tr>
 </tbody>
 </table>
