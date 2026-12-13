@@ -260,7 +260,9 @@ class TestServerLogos(unittest.TestCase):
         self.assertEqual(f("tinyfish"), "harness-tinyfish-color.svg")  # the id itself
         self.assertEqual(f("so__reddit"), "harness-reddit.svg")  # after the prefix
         self.assertEqual(f("rf__youtube", "no-such-logo"), "harness-youtube.svg")  # an icon with no file
-        for none in ("sources", "constellations", "rf__lazyweb", "pd__fathom", "dv__playwright", ""):
+        self.assertEqual(f("dv__playwright"), "harness-playwright-color.svg")  # after the prefix, colour first
+        self.assertEqual(f("dv__trigger", "trigger-dev"), "harness-trigger-dev.svg")  # warp-gate's icon
+        for none in ("sources", "constellations", "rf__lazyweb", "pd__fathom", ""):
             self.assertIsNone(f(none), none)
 
     def test_an_icon_is_a_logo_id_never_a_path(self):
@@ -293,7 +295,8 @@ class TestGateLogosOnThePage(GateHome, unittest.TestCase):
         d = self.get()
         icons = {s["id"]: s["icon"] for s in d["services"] + d["catalogue"]}
         self.assertEqual(icons, {"notion": "harness-github.svg", "so__reddit": "harness-reddit.svg",
-                                 "rf__phunt": "harness-producthunt.svg", "dv__playwright": None})
+                                 "rf__phunt": "harness-producthunt.svg",
+                                 "dv__playwright": "harness-playwright-color.svg"})
 
     def test_per_harness_rows_carry_the_logo(self):
         rows = {s["name"]: s["icon"] for s in mcp.get(self.ctx, {})["servers"]}

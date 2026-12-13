@@ -341,13 +341,13 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             "pd__gslides": "googleslides", "node_repl": "nodejs", "codex-computer-use": "codex",
             "openaiDeveloperDocs": "openai", "dv__github": "github", "dv__linear": "linear", "pd__notion": "notion",
             "sr__brave": "brave", "dv__supabase": "supabase", "dv__sentry": "sentry", "dv__vercel": "vercel",
-            "sr__exa": "exa", "tinyfish": "tinyfish",
+            "sr__exa": "exa", "tinyfish": "tinyfish", "dv__playwright": "playwright",
         ]
         for (server, logo) in expected {
             #expect(WarpGate.logoID(for: server) == logo, "\(server)")
         }
         for server in ["sources", "constellations", "lazyweb", "rf__lazyweb", "openpencil", "paper-design",
-                       "pd__fathom", "dv__playwright", "sr__context7", "trigger"] {
+                       "pd__fathom", "sr__context7", "trigger"] {
             #expect(WarpGate.logoID(for: server) == nil, "\(server)")
         }
     }
@@ -912,5 +912,170 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let whole = McpInventory(harnesses: ["cursor", "codex"], servers: [entry, hubOnly])
         #expect(whole.activeHarnesses == ["cursor"])
         #expect(whole.withoutGatewayEntry.activeHarnesses.isEmpty)
+    }
+}
+
+
+// MARK: - The gateway pane (G42)
+
+/// The gateway pane's Local, Remote and Own copies sections, the harness
+/// strip, and the per-session field, from values alone.
+@Suite struct WarpGatePaneTests {
+    private func services(_ json: String) throws -> WarpGateServices {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(WarpGateServices.self, from: Data(json.utf8))
+    }
+
+    @Test func aServiceRowCarriesTheRunsFieldWhenWarpGateSendsIt() throws {
+        let list = try services(#"""
+        {"endpoint": "http://127.0.0.1:8478/mcp", "mode": "single", "reachable": true,
+         "services": [
+           {"id": "dv__playwright", "on": true, "runs": "per_session", "instances": 2},
+           {"id": "pd__notion", "on": true, "runs": "once"},
+           {"id": "dv__linear", "on": true},
+           {"id": "odd", "on": true, "runs": 7}],
+         "catalogue": [], "connected": []}
+        """#)
+        let byId = Dictionary(uniqueKeysWithValues: list.services.map { ($0.id, $0) })
+        #expect(byId["dv__playwright"]?.runs == "per_session")
+        #expect(byId["dv__playwright"]?.runsPerSession == true)
+        #expect(byId["pd__notion"]?.runsPerSession == false)
+        // a warp-gate from before G23, and a value of an unknown shape: no tag
+        #expect(byId["dv__linear"]?.runs == nil)
+        #expect(byId["dv__linear"]?.runsPerSession == false)
+        #expect(byId["odd"]?.runs == nil)
+    }
+
+    @Test func aHubServiceIsOnTheSideItsHubEntryNames() {
+        let notion = WarpGateService(id: "pd__notion")
+        let hosted = WarpGateService(id: "pd__wispr", kind: "hosted", host: "api.wisprflow.ai")
+        // the hub's entry decides, whatever the row says
+        #expect(WarpGateSide.of(notion, hubRemote: false) == .local)
+        #expect(WarpGateSide.of(notion, hubRemote: true) == .remote)
+        #expect(WarpGateSide.of(hosted, hubRemote: false) == .local)
+        // not in the server list: the row's own host or kind
+        #expect(WarpGateSide.of(notion, hubRemote: nil) == .local)
+        #expect(WarpGateSide.of(hosted, hubRemote: nil) == .remote)
+        #expect(WarpGateSide.of(WarpGateService(id: "x", host: "example.com"), hubRemote: nil) == .remote)
+        #expect(WarpGateSide.of(WarpGateService(id: "y", kind: "hosted"), hubRemote: nil) == .remote)
+    }
+
+    @Test func aCatalogueEntryIsOnTheSideOfItsKind() {
+        #expect(WarpGateSide.of(WarpGateCatalogueEntry(id: "a", kind: "hosted")) == .remote)
+        #expect(WarpGateSide.of(WarpGateCatalogueEntry(id: "b", kind: "built")) == .local)
+        #expect(WarpGateSide.of(WarpGateCatalogueEntry(id: "c", kind: "manual")) == .local)
+        #expect(WarpGateSide.of(WarpGateCatalogueEntry(id: "d")) == .local)
+        #expect(WarpGateSide.local.addWord == "Install")
+        #expect(WarpGateSide.remote.addWord == "Connect")
+        #expect(WarpGateSide.allCases.map(\.title) == ["Local", "Remote"])
+    }
+
+    private func sample() -> WarpGateServices {
+        WarpGateServices(
+            services: [
+                WarpGateService(id: "a_notes", title: "Notes", on: false, state: "off"),
+                WarpGateService(id: "b_linear", title: "Linear", on: true),
+                WarpGateService(id: "c_asana", title: "Asana", on: true, kind: "hosted", host: "mcp.asana.com"),
+                WarpGateService(id: "d_atlas", title: "Atlas", on: false, state: "off", kind: "hosted"),
+                WarpGateService(id: "e_repl", title: "REPL", on: false, gateable: false, whyNot: "stateful", state: "off"),
+                WarpGateService(id: "f_exa", title: "Exa", on: true),
+            ],
+            catalogue: [
+                WarpGateCatalogueEntry(id: "dv__supabase", title: "Supabase", addable: true, whyNot: nil, kind: "built"),
+                WarpGateCatalogueEntry(id: "pd__granola", title: "Granola", addable: true, whyNot: nil, kind: "hosted"),
+                WarpGateCatalogueEntry(id: "so__x", title: "X"),
+            ])
+    }
+
+    @Test func sectionsListServicesOnFirstThenOffThenTheCatalogue() {
+        let sections = WarpGateBoard.make(sample()).sections()
+        func names(_ rows: [WarpGateRow]) -> [String] {
+            rows.map {
+                switch $0.kind {
+                case .service(let service): "\(service.title)\(service.on ? "" : " (off)")"
+                case .entry(let entry): "+\(entry.title)"
+                }
+            }
+        }
+        #expect(names(sections.local) == ["Exa", "Linear", "Notes (off)", "+Supabase", "+X"])
+        // Asana is on, Atlas is off in the hub, Granola is not in the hub
+        #expect(names(sections.remote) == ["Asana", "Atlas (off)", "+Granola"])
+        #expect(sections.ownCopies.map(\.id) == ["e_repl"])
+        #expect(sections.count(.local) == 5 && sections.count(.remote) == 3)
+    }
+
+    @Test func theHubEntryMovesAServiceBetweenSections() {
+        let board = WarpGateBoard.make(sample())
+        // Linear's hub entry is a URL; Asana's is a command
+        let sections = board.sections(hubRemote: ["b_linear": true, "c_asana": false])
+        let local = sections.local.compactMap { row -> String? in
+            if case .service(let service) = row.kind { service.id } else { nil }
+        }
+        let remote = sections.remote.compactMap { row -> String? in
+            if case .service(let service) = row.kind { service.id } else { nil }
+        }
+        #expect(!local.contains("b_linear") && remote.contains("b_linear"))
+        #expect(local.contains("c_asana") && !remote.contains("c_asana"))
+    }
+
+    @Test func aFilterNarrowsEverySection() {
+        let sections = WarpGateBoard.make(sample(), query: "gran").sections()
+        #expect(sections.local.isEmpty && sections.ownCopies.isEmpty)
+        #expect(sections.remote.map(\.id) == ["entry:pd__granola"])
+    }
+
+    @Test func aSectionFoldsAfterTenRowsUnlessFilteredOrUnfolded() {
+        let rows = (1...14).map { WarpGateRow(kind: .service(WarpGateService(id: "s\($0)"))) }
+        let folded = WarpGateSections.fold(rows, expanded: false, filtering: false)
+        #expect(folded.shown.count == 10 && folded.hidden == 4)
+        #expect(folded.shown.map(\.id) == rows.prefix(10).map(\.id))
+        let open = WarpGateSections.fold(rows, expanded: true, filtering: false)
+        #expect(open.shown.count == 14 && open.hidden == 0)
+        let searching = WarpGateSections.fold(rows, expanded: false, filtering: true)
+        #expect(searching.shown.count == 14 && searching.hidden == 0)
+        let ten = WarpGateSections.fold(Array(rows.prefix(10)), expanded: false, filtering: false)
+        #expect(ten.shown.count == 10 && ten.hidden == 0)
+    }
+
+    @Test func aHarnessButtonSaysWhereItStandsInWords() {
+        func button(_ row: WarpGateConnection, single: Bool = true) -> WarpGateHarnessButton {
+            .of(row, single: single)
+        }
+        let through = button(WarpGateConnection(harness: "claude", connected: true))
+        #expect(through.state == .through && through.goesThrough)
+        #expect(through.tip == "Claude Code: through Warp-Gate. Click to disconnect.")
+        #expect(through.accessibilityLabel == "Claude Code, through Warp-Gate")
+        #expect(through.accessibilityHint == "Disconnects it from Warp-Gate")
+        #expect(through.click == false)
+
+        let not = button(WarpGateConnection(harness: "codex"))
+        #expect(not.state == .canConnect && !not.goesThrough && !not.dimmed)
+        #expect(not.tip == "Codex: not through Warp-Gate. Click to connect.")
+        #expect(not.click == true)
+
+        let cannot = button(WarpGateConnection(harness: "claude-desktop", supported: false, whyNot: "local servers only"))
+        #expect(cannot.state == .cannot("Local servers only") && cannot.dimmed)
+        #expect(cannot.tip == "Claude Desktop: cannot connect: local servers only.")
+        #expect(cannot.accessibilityHint == nil && cannot.click == nil)
+
+        // before one entry per harness is in use nothing is clickable
+        let would = button(WarpGateConnection(harness: "codex"), single: false)
+        #expect(would.state == .wouldConnect && would.click == nil)
+        #expect(would.tip == "Codex: would connect with one entry per harness.")
+        let off = button(WarpGateConnection(harness: "cursor", off: true), single: false)
+        #expect(off.state == .switchedOff && off.tip == "Cursor: switched off for Warp-Gate.")
+    }
+
+    @Test func everyHarnessGetsAButtonInSwesOrder() {
+        let rows = [WarpGateConnection(harness: "claude", connected: true), WarpGateConnection(harness: "codex")]
+        #expect(rows.map { WarpGateHarnessButton.of($0, single: true).harness } == ["claude", "codex"])
+    }
+
+    @Test func theCatalogueMarksPlaywrightAndTriggerHaveLogos() {
+        #expect(WarpGate.logoID(for: "dv__playwright", icon: "playwright") == "playwright")
+        #expect(WarpGate.logoID(for: "dv__trigger", icon: "trigger-dev") == "trigger-dev")
+        #expect(HarnessIcons.icon(for: "playwright")?.isColor == true)
+        #expect(HarnessIcons.icon(for: "trigger-dev")?.isColor == false)
     }
 }

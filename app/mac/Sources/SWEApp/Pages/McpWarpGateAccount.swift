@@ -134,7 +134,12 @@ struct WarpGateAccountSection: View {
 /// - `signin:<id>`: that service's sheet, running its sign-in;
 /// - `cancel`: with `signin`, Cancel once the browser step waits;
 /// - `tools`: the sheet's Reads and Writes rows open;
-/// - `bottom`: the sheet scrolled to its end.
+/// - `bottom`: the sheet scrolled to its end;
+/// - `query:<text>`: the search field's text;
+/// - `mode`: the mode sheet;
+/// - `unfold:local|remote`: those sections unfolded;
+/// - `add:<id>|<id>`: Install or Connect pressed on those catalogue
+///   entries, so an add can be captured while it runs and after it failed.
 ///
 /// A release build ignores it.
 enum WarpGateDebug {
@@ -166,6 +171,19 @@ enum WarpGateDebug {
     }
 
     static var scrollsToBottom: Bool { parts["bottom"] != nil }
+
+    static var query: String? { parts["query"] }
+
+    static var unfolds: Set<WarpGateSide> {
+        Set((parts["unfold"] ?? "").split(separator: "|").compactMap { WarpGateSide(rawValue: String($0)) })
+    }
+
+    static var opensModeSheet: Bool { parts["mode"] != nil }
+
+    /// The catalogue entries whose add starts by itself.
+    static var adds: [String] {
+        parts["add"].map { $0.split(separator: "|").map(String.init) } ?? []
+    }
 
     /// With `cancel`, presses Cancel once the browser step waits.
     @MainActor static func signInStarted(_ id: String, model: WarpGateModel) {

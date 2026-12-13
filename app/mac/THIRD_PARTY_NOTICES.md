@@ -374,6 +374,13 @@ Where each came from is in `Resources/harness-icons.tsv`:
   and Node.js come from Simple Icons 16.38.0 (simple-icons, CC0-1.0),
   imported as single-colour marks; each is a trademark of its owner, used
   only to name the service, and its source URL is in `harness-icons.tsv`.
+- The MCP server marks for Playwright and Trigger.dev come from each
+  project's own GitHub repository (microsoft/playwright, the trace
+  viewer's logo, Apache-2.0; triggerdotdev/trigger.dev, the triangle in
+  the webapp's logo, Apache-2.0). Playwright's masks keep their colours
+  with the viewBox cropped around them; Trigger.dev's triangle is drawn
+  alone as a single-colour mark. Both are trademarks of their owners,
+  used only to name the service.
 - The `tool-*.svg` marks Settings draws for uninstalled terminals and
   editors — Ghostty, iTerm2, WezTerm, Cursor, Zed, VSCodium and Xcode —
   come from Simple Icons (simple-icons, CC0-1.0); Visual Studio Code's
