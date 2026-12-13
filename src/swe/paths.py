@@ -700,8 +700,39 @@ def read_json_shared(path: "Path", build=None):
     return data
 
 
+def private_mode(mode: "int | None") -> int:
+    """The permission bits a private file ends with: 0600 for a new file
+    (``mode`` None), else ``mode`` with every group and other bit taken
+    off. Bits are only ever removed: an owner's 0400 stays 0400, and a
+    file its owner locked (0) stays locked. The ``SWECore`` ``PrivateFile``
+    rule, kept in step."""
+    return 0o600 if mode is None else mode & 0o700
+
+
+def private_mode_change(path: "Path") -> "tuple[int, int] | None":
+    """``(mode now, private mode)`` when the file at ``path`` (through a
+    symlink, the file it points at) has a group or other bit, else None,
+    as it is for a private or missing file."""
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except OSError:
+        return None
+    return (mode, private_mode(mode)) if mode & 0o077 else None
+
+
+def make_private(path: "Path") -> "tuple[int, int] | None":
+    """Take group and other access off the file at ``path`` (through a
+    symlink, the file it points at). Returns ``(before, after)`` when the
+    mode changed, None when it was already private or is missing. Raises
+    ``OSError`` when the change is refused."""
+    change = private_mode_change(path)
+    if change is not None:
+        os.chmod(path, change[1])
+    return change
+
+
 def atomic_write_text(path: "Path", text: str, *, private: bool = False) -> None:
-    """Write ``text`` to ``path`` atomically, preserving its permissions.
+    """Write ``text`` to ``path`` atomically, keeping its permissions.
 
     The tmp-file-then-rename pattern this replaces created the temp file
     fresh under the process umask, so renaming it over a 0600 file left
@@ -709,15 +740,17 @@ def atomic_write_text(path: "Path", text: str, *, private: bool = False) -> None
     0600 for that reason, and `swe mcp sync` was quietly widening them to
     world-readable on every run.
 
-    An existing file's mode is carried over. ``private=True`` floors a new
-    file at 0600, for anything that may hold credentials.
+    Without ``private`` an existing file's mode is carried over and a new
+    file is 0600 (``mkstemp``'s). ``private=True``, for anything that may hold
+    credentials, ends the file at ``private_mode``: 0600 when new, and an
+    existing file's mode minus every group and other bit, so a config an
+    older swe or another tool left 0644 comes out 0600.
     """
     atomic_write_bytes(path, text.encode("utf-8"), private=private)
 
 
 def atomic_write_bytes(path: "Path", data: bytes, *, private: bool = False) -> None:
     """``atomic_write_text`` for bytes that must land exactly as given."""
-    import os
     import tempfile
 
     # Write through a symlink instead of replacing it: os.replace on a
@@ -730,14 +763,18 @@ def atomic_write_bytes(path: "Path", data: bytes, *, private: bool = False) -> N
     try:
         mode = os.stat(path).st_mode & 0o777
     except OSError:
-        mode = 0o600 if private else None
+        mode = None
+    if private:
+        mode = private_mode(mode)
 
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
                                dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        # mkstemp is 0600; widen only to whatever the file already was.
+        # mkstemp is 0600, so the data is never readable by others while
+        # it is written. A plain file then takes the mode it had; a
+        # private one never takes a group or other bit.
         if mode is not None:
             os.chmod(tmp, mode)
         os.replace(tmp, path)
@@ -779,13 +816,21 @@ def backup_tree(path: "Path", home: "Path | None" = None) -> "Path":
       are copied as links, which is also what you want when restoring.
     * Two backups of the same path in one second collided and raised
       FileExistsError. A counter disambiguates.
+
+    What it copies may hold credentials (a harness MCP config with
+    resolved tokens), so the backups folder is 0700, tightened when an
+    older swe left it wider, and a copied file never keeps a group or
+    other bit (``private_mode``). A backups folder that is a symlink
+    keeps whatever access its real folder has.
     """
     import shutil
     from datetime import datetime
 
     home = home or Path.home()
     dest_dir = backups_dir_for(home)
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not dest_dir.is_symlink():
+        os.chmod(dest_dir, 0o700)
 
     try:
         flat = str(path.relative_to(home)).replace("/", "_")
@@ -803,4 +848,6 @@ def backup_tree(path: "Path", home: "Path | None" = None) -> "Path":
         shutil.copytree(path, dest, symlinks=True)
     else:
         shutil.copy2(path, dest, follow_symlinks=False)
+        if not dest.is_symlink():
+            make_private(dest)
     return dest

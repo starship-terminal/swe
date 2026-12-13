@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Grok 4.6 shows its intelligence score on the Models page.** Artificial Analysis scored only the Xhigh run of Grok 4.6 on Intelligence Index v5, and the app showed the High entry, which has none. A family now shows the entry Artificial Analysis has scored.
 
+### Security
+
+- **Harness MCP configs end mode 600 after `swe mcp sync`.** Sync writes resolved tokens into each harness's MCP config, but its private write only set 0600 on a file it created: a config that already existed kept its mode, so one left 0644 stayed readable by every user on the machine with real tokens in it. A private write now always takes the group and other bits off (0644 and 0640 become 0600, 0755 becomes 0700; a stricter 0400 stays 0400), whether the file is new or not, and through a symlink to the file it points at. Sync also tightens a harness config it finds up to date without rewriting it, and says so on the harness's line ("file mode 0644 tightened to 0600"; with `--dry-run`, "would be tightened", and nothing changes). The `--json` report's rows carry `mode_tightened`. The same rule now covers `swe init`'s MCP write into extra accounts' `.claude.json` and `config.toml`, and the Codex plugin switch's edit of `config.toml`. Backups in `~/.swe/backups` are private too: the folder is 0700, and a backed-up file loses its group and other bits, so the copy of a token-bearing config taken before `swe doctor` syncs it is not readable by others.
+
 ## [1.2.4] - 2026-11-15
 
 ### Fixed
