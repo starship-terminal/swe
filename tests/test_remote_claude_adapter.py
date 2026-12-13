@@ -2272,6 +2272,13 @@ class TestDisplayPath(unittest.TestCase):
                 self.assertLessEqual(len(shown), 160)
                 self.assertTrue(shown.endswith(
                     f"… in {where.rsplit('/', 1)[1]}"))
+        for pad in range(40, 112):
+            with self.subTest(pad=pad):
+                secret = '"password": "hunter2-long-secret"'
+                shown = wire.tool_summary("Grep", {
+                    "pattern": "x" * pad + f" {secret} tail",
+                    "path": f"/w/{secret}"}, cwd="/w/proj")
+                self.assertNotIn("hunter2", shown)
         far = wire.tool_summary("Glob", {"pattern": "*.py",
                                          "path": "/x/" + "b/" * 80 + "c"})
         self.assertLessEqual(len(far), 160)

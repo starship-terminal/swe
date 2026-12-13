@@ -576,10 +576,14 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
             detail = pattern.strip().splitlines()[0]
             if name == "Glob":
                 detail = display_path(detail, cwd, home)
+            # Redacted whole, before either part is cut: a cut can break
+            # the shape a secret is recognised by.
+            detail = _redact_secrets(detail)
             where = tool_input.get("path")
             scope = ""
             if isinstance(where, str) and where.strip():
-                where = display_path(where.strip(), cwd, home)
+                where = _redact_secrets(display_path(where.strip(), cwd,
+                                                     home))
                 if where != ".":
                     scope = f" in {_middle(where, _SUMMARY_LIMIT // 2)}"
             room = _SUMMARY_LIMIT - len(f"{name} · ") - len(scope)
