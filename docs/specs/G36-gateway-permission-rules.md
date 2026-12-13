@@ -201,11 +201,11 @@ The older run must not put them back from the hub it read earlier, so on
 a real run each harness's rules are settled like this, under a lock
 beside the ledger (`mcp-permissions.json.lock`, an `flock`):
 
-1. Read the hub again: its settings and which services are shared. When
-   it differs from the hub the run started with, read the tool indexes
-   again too: a tool's kind may have changed with the settings (a read
-   made a write, reads then allowed), and the old kind under the new
-   settings would allow a tool the hub asks about.
+1. Read the hub again (its settings and which services are shared) and
+   the tool indexes. warp-gate owns a tool's kind and can change it (a
+   read made a write) with the hub left as it is, so an index read at
+   the run's start could put back a rule a newer sync took out for that
+   tool. A real run reads the indexes here only, once per harness.
 2. Read the ledger again. The copy from the run's start may lack a rule
    another run recorded since, and saving it would leave that rule in a
    file with no ledger naming it.
@@ -281,9 +281,11 @@ That run is not done:
 A dry run tried nothing, so it exits 0. A rule file that cannot be read
 counts the same on a real run: sync cannot say the rule is gone.
 
-Tool indexes are read once per run, side by side, for every service that
-may need names (one kind `allow` and the other not, or `listed`): each
-`warp-gate tools <id> --json` takes about a sixth of a second.
+Tool indexes are read side by side for every service that may need names
+(one kind `allow` and the other not, or `listed`): each `warp-gate tools
+<id> --json` takes about a sixth of a second. A dry run reads them once,
+a real run once per harness with a rule format, when it settles that
+harness's rules (see "Two syncs at once").
 
 ## Report
 

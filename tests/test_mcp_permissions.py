@@ -785,32 +785,51 @@ class SyncTest(unittest.TestCase):
                          "approve")
         self.assertIn("docs", self.ledger()["harnesses"]["codex"])
 
-    def test_an_older_run_reads_the_tool_index_again_when_the_hub_changed(self):
-        # reads ask, writes allow, and get is a read: only put runs free.
-        kinds = {"get": "reads", "put": "writes"}
-        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask", "writes": "allow"}})))
-        real = self.cli._gate_plan
-        landed = []
+    def test_an_older_run_reads_the_tool_index_when_it_settles_the_rules(self):
+        # warp-gate owns a tool's kind and can change it with the hub left
+        # as it is, or together with the settings.
+        for swap_settings in (False, True):
+            with self.subTest(swap_settings=swap_settings):
+                kinds = {"get": "reads", "put": "writes"}
+                first = ({"reads": "ask", "writes": "allow"} if swap_settings
+                         else {"reads": "allow", "writes": "ask"})
+                self.hub.write_text(json.dumps(hub(services={"api": first})))
+                real = self.cli._gate_plan
+                landed = []
 
-        def newer(*args, **kwargs):
-            if not landed:
-                landed.append(True)
-                # get becomes a write, and the settings swap over: reads
-                # allow, writes ask. Nothing of api runs free now.
-                kinds["get"] = "writes"
-                self.hub.write_text(json.dumps(hub(services={
-                    "api": {"reads": "allow", "writes": "ask"}})))
-                self.run_sync(targets=("claude",))
+                def newer(*args, **kwargs):
+                    if not landed:
+                        landed.append(True)
+                        # get becomes a write. Nothing of api runs free now:
+                        # writes ask (after the swap, or all along).
+                        kinds["get"] = "writes"
+                        if swap_settings:
+                            self.hub.write_text(json.dumps(hub(services={
+                                "api": {"reads": "allow", "writes": "ask"}})))
+                        self.run_sync(targets=("claude",))
+                        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
+                    return real(*args, **kwargs)
+                with patch.object(permissions, "kinds_from_gate", lambda sid: dict(kinds)):
+                    self.run_sync(targets=("claude",))
+                    self.assertEqual(self.rules(),
+                                     ["mcp__api__put" if swap_settings else "mcp__api__get"])
+                    with patch.object(self.cli, "_gate_plan", newer):
+                        self.run_sync(targets=("claude",))
+                self.assertEqual(landed, [True])
+                # The kind read at the older run's start would allow get.
                 self.assertNotIn("permissions", json.loads(self.settings.read_text()))
-            return real(*args, **kwargs)
-        with patch.object(permissions, "kinds_from_gate", lambda sid: dict(kinds)):
-            self.run_sync(targets=("claude",))
-            self.assertEqual(self.rules(), ["mcp__api__put"])
-            with patch.object(self.cli, "_gate_plan", newer):
-                self.run_sync(targets=("claude",))
-        self.assertEqual(landed, [True])
-        # The old kind (a read) under the new settings would allow get.
-        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
+
+    def test_a_codex_config_that_does_not_decode_is_one_that_cannot_be_read(self):
+        from swe.configuration import CorruptConfigurationError
+
+        self.codex.parent.mkdir()
+        self.codex.write_bytes(b'[mcp_servers.api]\ncommand = "caf\xe9"\n')
+        with self.assertRaises(CorruptConfigurationError):
+            load_codex_servers(self.codex)
+        self.assertIsNone(self.cli._entries_now("codex"))
+        servers = {"api": {"command": "x", "default_tools_approval_mode": "approve"}}
+        permissions.CodexApproval().refresh(self.codex, servers)
+        self.assertEqual(servers["api"]["default_tools_approval_mode"], "approve")
 
     def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
         def failing_saver(target):

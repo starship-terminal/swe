@@ -2103,16 +2103,15 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     perm_on = sorted(n for n, cfg in source_servers.items() if gateway_defaults.is_shared(cfg))
     perm_ledger = mcp_permissions.load_ledger() if hub_source else {}
     perm_kinds: dict[str, dict | None] = {}
-    if hub_source and gateway["enabled"] and any(
+    # Read here for a dry run only. A real run reads them when it settles
+    # each harness's rules, under the lock: warp-gate owns a tool's kind
+    # and can change it (a read made a write) with the hub left as it is,
+    # and the kind read here would then put back a rule a newer sync took
+    # out for that tool.
+    if hub_source and dry_run and gateway["enabled"] and any(
             mcp_permissions.format_for(t) for t in targets):
         perm_kinds.update(mcp_permissions.prefetch(
             mcp_permissions.needs_index(hub_data, perm_on), mcp_permissions.kinds_from_gate))
-
-    # What the indexes above were read under. A run that finds the hub
-    # changed since reads them again: a tool's kind may have changed with
-    # the settings (a read made a write, reads then allowed), and the old
-    # kind under the new settings would allow what the hub asks about.
-    perm_kinds_under = _rule_state(hub_data) if hub_source else None
 
     def _perm_kinds(sid: str):
         if sid not in perm_kinds:
@@ -2626,13 +2625,11 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_guard.enter_context(mcp_permissions.locked_ledger())
                     perm_hub = load_json(MCP_SOURCE_FILE)
                     perm_enabled, perm_shared = _rule_inputs(perm_hub)
-                    if _rule_state(perm_hub) != perm_kinds_under:
-                        perm_kinds.clear()
-                        if perm_enabled:
-                            perm_kinds.update(mcp_permissions.prefetch(
-                                mcp_permissions.needs_index(perm_hub, perm_shared),
-                                mcp_permissions.kinds_from_gate))
-                        perm_kinds_under = _rule_state(perm_hub)
+                    perm_kinds.clear()
+                    if perm_enabled:
+                        perm_kinds.update(mcp_permissions.prefetch(
+                            mcp_permissions.needs_index(perm_hub, perm_shared),
+                            mcp_permissions.kinds_from_gate))
                     perm_ledger = mcp_permissions.load_ledger()
                     if not (added or updated or pruned or gateway_removed or gate_changed):
                         # This run changes no entry here, so the file keeps
@@ -2851,15 +2848,6 @@ def _rule_inputs(hub_data: dict) -> tuple[bool, list[str]]:
         n for n, cfg in servers.items() if gateway_defaults.is_shared(cfg)
         and not (n == gate_name and gateway_defaults.is_single_entry(normalize_server(cfg))))
     return gateway_defaults.settings_of(hub_data)["enabled"], shared
-
-
-def _rule_state(hub_data: dict | None) -> str:
-    """Everything in the hub the allow rules follow, as one comparable
-    value: the gateway block (on or off, mode, each service's settings)
-    and which servers are shared."""
-    enabled, shared = _rule_inputs(hub_data or {})
-    return json.dumps([enabled, shared, (hub_data or {}).get(gateway_defaults.GATEWAY_KEY)],
-                      sort_keys=True, default=str)
 
 
 def _permission_parts(change, unindexed: list[str], dry_run: bool) -> list[str]:

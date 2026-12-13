@@ -340,7 +340,9 @@ def load_codex_servers(path: Path = CODEX_CONFIG) -> dict[str, dict]:
         return {}
     try:
         text = path.read_text()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
+        # Bytes that do not decode are a file that cannot be read, as for
+        # ``load_json``: never an empty one, and never a crash mid-sync.
         raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
     _, region, _ = split_codex_toml(text)
     return parse_codex_mcp_region(region)
