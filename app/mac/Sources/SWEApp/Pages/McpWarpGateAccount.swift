@@ -9,7 +9,8 @@ import SwiftUI
 
 struct WarpGateAccountSection: View {
     var account: WarpGateAccount
-    /// Another service's sign-in is running: Sign in waits for it.
+    /// A sign-in's process is still running (another service's, or this
+    /// one's, ending after its state line): Sign in and Try again wait.
     var waiting = false
     var action: (WarpGateAccount.Button) -> Void
 

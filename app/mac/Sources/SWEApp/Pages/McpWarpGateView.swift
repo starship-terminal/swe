@@ -62,7 +62,13 @@ struct McpWarpGateView: View {
         do {
             let result = try await model.add(entry.id, title: entry.title, noSignIn: signsIn, swe: app.swe)
             await app.mcp.load(swe: app.swe, for: app.swePath)
-            if signsIn, let row = model.services?.services.first(where: { $0.id == entry.id }) {
+            if signsIn {
+                // The new row, or one standing in for it when the list
+                // could not be read again: the sign-in runs either way.
+                let row = model.services?.services.first { $0.id == entry.id }
+                    ?? WarpGateService(id: entry.id, title: entry.title, category: entry.category,
+                                       source: "builtin", signedIn: false, kind: entry.kind, auth: entry.auth,
+                                       developer: entry.developer, homepage: entry.homepage)
                 open(row, signingIn: true)
             } else if result.sync != nil {
                 change = .syncService(service: entry.id, title: entry.title)
@@ -76,6 +82,12 @@ struct McpWarpGateView: View {
     /// which the sheet follows. The run is the model's, so it goes on if
     /// the sheet closes. A service just added owes the sync that hands it
     /// out: its preview opens once it is signed in.
+    /// A preview the app opens by itself waits for one already open, and
+    /// never replaces it: the strip still offers it afterwards.
+    private func previewIfFree(_ owed: WarpGateChange) {
+        if change == nil { change = owed }
+    }
+
     private func open(_ service: WarpGateService, signingIn start: Bool = false) {
         selected = service
         guard start else { return }
@@ -83,7 +95,7 @@ struct McpWarpGateView: View {
         Task {
             let outcome = await model.signIn(id, swe: app.swe)
             if outcome == .signedIn, let owed = model.owed, owed.service == id {
-                change = owed
+                previewIfFree(owed)
             }
         }
         WarpGateDebug.signInStarted(id, model: model)
@@ -118,7 +130,7 @@ struct McpWarpGateView: View {
             WarpGateConnectSheet(model: model) { change = $0 }
         }
         .cardSheet(item: $selected) { service in
-            WarpGateServiceSheet(initial: service, model: model) { change = $0 }
+            WarpGateServiceSheet(initial: service, model: model, previewIfFree: previewIfFree) { change = $0 }
         }
         .cardSheet(isPresented: $addingCustom) {
             WarpGateAddCustomSheet(model: model) { name in

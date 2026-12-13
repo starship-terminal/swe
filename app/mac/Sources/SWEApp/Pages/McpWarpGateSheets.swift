@@ -16,6 +16,8 @@ struct WarpGateServiceSheet: View {
     @Environment(\.dismissSheet) private var dismiss
     var initial: WarpGateService
     var model: WarpGateModel
+    /// Opens a preview the app asks for by itself, unless one is open.
+    var previewIfFree: (WarpGateChange) -> Void = { _ in }
     /// Opens the sync preview for a switch that changes harness files.
     var preview: (WarpGateChange) -> Void
 
@@ -61,7 +63,9 @@ struct WarpGateServiceSheet: View {
         WarpGateServiceBody(
             service: service,
             switchNote: step?.note ?? "Warp-Gate's state could not be read, so the switch waits.",
-            account: account, signInElsewhere: model.signingIn.map { $0 != service.id } ?? false,
+            // Any run's process still ending, this service's included:
+            // Sign in and Try again wait for its slot.
+            account: account, signInElsewhere: model.signingIn != nil,
             tools: tools, toolsLoading: toolsLoading, openTools: $openTools, openKinds: $openKinds,
             settingKey: $settingKey, keyDraft: $keyDraft,
             busy: busy, locked: busy == nil && (model.isWriting || step == nil),
@@ -175,7 +179,7 @@ struct WarpGateServiceSheet: View {
         Task {
             let outcome = await model.signIn(id, action: action, swe: app.swe)
             if action == .login, outcome == .signedIn, let owed = model.owed, owed.service == id {
-                preview(owed)
+                previewIfFree(owed)
             }
         }
     }
@@ -256,7 +260,7 @@ struct WarpGateServiceBody: View {
     /// The Account section in place of Keys; nil for a service warp-gate
     /// signs no one in to.
     var account: WarpGateAccount? = nil
-    /// Another service's sign-in is running: this one's waits.
+    /// A sign-in's process is still running: this one's buttons wait.
     var signInElsewhere = false
     /// nil until the first read lands.
     var tools: WarpGateTools?

@@ -1606,6 +1606,8 @@ public final class WarpGateModel {
             guard result.sync != nil else { return nil }
             return owed == .syncRules ? .syncRules : .finishSync
         } catch {
+            // swe never ran: nothing was written, so nothing new is owed.
+            if case SweError.notInstalled? = error as? SweError { owed = before }
             await load(swe: swe)
             throw error
         }

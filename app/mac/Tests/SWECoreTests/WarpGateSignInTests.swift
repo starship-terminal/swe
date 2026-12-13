@@ -461,6 +461,16 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
     private let stderr: String
     private let hold: Bool
     private var interrupted = false
+    private var gaveUp = false
+
+    private func giveUp() {
+        let resume = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            gaveUp = true
+            defer { waiter = nil }
+            return waiter
+        }
+        resume?.resume()
+    }
     private var waiter: CheckedContinuation<Void, Never>?
     private(set) var streamed: [[String]] = []
 
@@ -501,13 +511,19 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         for text in lines {
             line(text)
             if hold, text.contains(#""event": "url""#) {
+                // Its own way out: a Cancel that never arrives ends the
+                // stream as a failure after 10 s, not a hung suite.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 10) { self.giveUp() }
                 await withCheckedContinuation { continuation in
                     let now = lock.withLock { () -> Bool in
-                        if interrupted { return true }
+                        if interrupted || gaveUp { return true }
                         waiter = continuation
                         return false
                     }
                     if now { continuation.resume() }
+                }
+                if lock.withLock({ gaveUp && !interrupted }) {
+                    return CommandResult(status: 99, stdout: Data(), stderr: "no Cancel arrived")
                 }
                 line(#"{"event": "step", "id": "browser", "n": 3, "status": "stopped", "detail": "stopped by SIGINT"}"#)
                 line(#"{"event": "state", "data": {"state": "stopped", "service": "pd__wispr", "steps": [], "lines": ["No sign-in was saved."]}}"#)
@@ -692,6 +708,18 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             try await model.setPermission("pd__wispr", kind: .writes, to: .off, swe: swe)
         }
         #expect(model.owed == .syncRules)
+    }
+
+    @Test func aSetThatNeverRanOwesNothingNew() async throws {
+        let runner = ScriptedRunner(rules(signedIn: true) + [
+            (["mcp", "gateway", "set"], CommandResult(status: 127, stdout: Data(), stderr: "env: swe: No such file or directory\n"))])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        await #expect(throws: SweError.notInstalled("swe")) {
+            try await model.setPermission("pd__wispr", kind: .reads, to: .off, swe: swe)
+        }
+        #expect(model.owed == nil)
     }
 
     @Test func addingASignInServiceSkipsTheSignInForTheSheetToRun() async throws {
