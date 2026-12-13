@@ -39,6 +39,12 @@ HARNESSES = {
     "codex": (".codex/config.toml", "mcp_servers", "toml"),
 }
 DESKTOP = "Library/Application Support/Claude/claude_desktop_config.json"
+# swe as these tests run it: a temporary HOME does not keep a sync off a
+# warp-gate listening on PORT on this machine, so /health is answered here
+# as by a warp-gate that is not running (nothing answers), whatever runs.
+RUN_SWE = ("import runpy, swe.mcp.gateway as g; "
+           "g.health_features = lambda *a, **k: None; "
+           "runpy.run_module('swe.mcp', run_name='__main__', alter_sys=True)")
 
 
 class SingleModeCase(unittest.TestCase):
@@ -76,7 +82,7 @@ class SingleModeCase(unittest.TestCase):
         env["PATH"] = SYSTEM_PATH
         env["PYTHONPATH"] = str(PROJECT_SRC) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        return subprocess.run([sys.executable, "-m", "swe.mcp", *args], capture_output=True,
+        return subprocess.run([sys.executable, "-c", RUN_SWE, *args], capture_output=True,
                               text=True, env=env, timeout=120)
 
     def sync(self, *args, ok=True):
@@ -1488,7 +1494,9 @@ class HarnessReachInvariantsTest(unittest.TestCase):
     7. Allow rules follow reach: the entry's discovery tools are allowed
        only while it reaches ``api`` (the one service with an ``allow``),
        and ``call_read_tool`` only while it reaches ``api`` and not
-       ``svc``, whose reads are ``ask``.
+       ``svc``, whose reads are ``ask``, and warp-gate is known to
+       withhold ``svc``: it said it filters by harness at the run (and
+       confirmed its reload, which the stub always does).
     8. The command-only harness never holds the entry or a URL, keeps its
        own copy and its off list.
     """
@@ -1736,7 +1744,7 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             want_rules = set()
             if "api" in gate_reach:
                 want_rules.add(self.DISCOVERY)
-                if "svc" not in gate_reach:
+                if "svc" not in gate_reach and case["features"] == "harness":
                     want_rules.add(self.READ)
             got_rules = {r for r in rules if r in (self.DISCOVERY, self.READ)}
             if got_rules != want_rules:

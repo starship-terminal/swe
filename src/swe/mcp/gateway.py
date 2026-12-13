@@ -427,6 +427,18 @@ def entry_harness(canonical) -> str | None:
     return values[0]
 
 
+def entry_port(canonical) -> int | None:
+    """The loopback port a ``warp-gate`` entry goes to, or None when it is
+    not one. An entry left on an old port after a port change still goes
+    there until a sync rewrites it."""
+    if not is_single_entry(canonical):
+        return None
+    try:
+        return urlsplit(canonical["url"]).port
+    except ValueError:
+        return None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse redirects: a listener on the gateway's port that sends the
     request elsewhere must not get the access token sent on with it."""

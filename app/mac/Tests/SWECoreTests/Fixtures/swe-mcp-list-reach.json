@@ -127,15 +127,11 @@
           "cursor",
           "codex"
         ],
-        "conflict": true,
+        "conflict": false,
         "variants": [
           [
-            "claude"
-          ],
-          [
-            "cursor"
-          ],
-          [
+            "claude",
+            "cursor",
             "codex"
           ]
         ],

@@ -137,6 +137,15 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
                 # so it agrees with a harness holding the command itself.
                 ident_raw = resolve_secrets(gateway.without_flags(hub[name]), secrets)
                 ident_canonical = hub_handler.parse(ident_raw)
+            elif (name == gateway.GATE_NAME and name not in hub
+                  and gateway.entry_harness(canonical) is not None):
+                # Sync names each harness in its own warp-gate entry
+                # (``/mcp?for=<harness>``, G39): two harnesses holding the
+                # one endpoint agree, whichever harness each names. The
+                # port still counts, and so does an entry of the harness's
+                # own under the name (not swe's form).
+                ident_canonical = {**canonical, "url": gateway.single_url(
+                    gateway.entry_port(canonical) or 0)}
             entry = seen.setdefault(
                 name, {"raw": raw, "canonical": canonical, "tools": [],
                        "identities": [], "remote": []})

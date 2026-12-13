@@ -106,6 +106,10 @@ Not given is not the same as turned off. A full hub sync
 (`swe mcp sync swe --all`) still hands a harness the hub servers it was
 never given, as it does today; the page offers that only as the
 unticked catch-up box. Turning a server off is what keeps it away.
+In `single` mode that means servers that are not shared: a shared one
+is reached or turned off, and the run that writes a harness's
+`warp-gate` entry, a full sync included, keeps what it reached by
+turning off the rest (G39, below).
 
 A harness that takes commands only (Claude Desktop) never holds a URL
 entry, so sync leaves the gateway's URL out for it, as it does today.

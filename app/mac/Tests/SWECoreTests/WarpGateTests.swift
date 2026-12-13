@@ -893,6 +893,11 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let api = try server("api", inHub: true)
         #expect(entry.isGatewayEntry)
         #expect(McpInventory(harnesses: ["cursor"], servers: [entry, api]).withoutGatewayEntry.servers == [api])
+        // The entry sync writes once warp-gate filters by harness (G39).
+        let named = try server("warp-gate", inHub: false,
+                               definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=cursor""#)
+        #expect(named.isGatewayEntry)
+        #expect(McpInventory(harnesses: ["cursor"], servers: [named, api]).withoutGatewayEntry.servers == [api])
         // A server that merely has the name is a server like any other:
         // the hub's, or a harness's own under another definition, which
         // sync reports as a conflict and the grid must still show.
@@ -903,7 +908,9 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
                                    definition: #""transport": "http", "url": "https://gate.example.com/mcp""#)
         let perServer = try server("warp-gate", inHub: false,
                                    definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp/api""#)
-        for kept in [hubs, own, elsewhere, perServer] {
+        let otherQuery = try server("warp-gate", inHub: false,
+                                    definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?team=a""#)
+        for kept in [hubs, own, elsewhere, perServer, otherQuery] {
             #expect(!kept.isGatewayEntry)
             #expect(McpInventory(harnesses: ["cursor"], servers: [kept, api]).withoutGatewayEntry.servers == [kept, api])
         }

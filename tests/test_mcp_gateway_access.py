@@ -431,8 +431,17 @@ class ModeChangeTest(AccessCase):
         self.sync("--gateway-only")
         self.assertEqual(sorted(self.off()["claude"]), ["docs", "svc"])
         self.assertNotIn(READ_RULE, self.rules())
-        self.reload_answers = True
+        # A retry finds the marks in place, and still asks: unconfirmed,
+        # still no grant.
+        self.waits.clear()
         self.sync("--gateway-only")
+        self.assertEqual(len(self.waits), 1)
+        self.assertNotIn(READ_RULE, self.rules())
+        # Confirmed in its own run, the grant follows.
+        self.reload_answers = True
+        self.waits.clear()
+        self.sync("--gateway-only")
+        self.assertEqual(len(self.waits), 1)
         self.assertIn(READ_RULE, self.rules())
 
     def test_the_text_says_a_plain_entry_keeps_reach_once_named(self):
@@ -504,6 +513,48 @@ class EntryFormTest(AccessCase):
         report = self.sync()
         self.assertEqual(report["claude"]["gateway_entry"], "updated")
         self.assertEqual(self.servers("claude")["warp-gate"], {"url": f"{PLAIN}?for=claude"})
+
+    def test_a_gateway_that_does_not_answer_keeps_the_harness_the_entry_names(self):
+        # Only a gateway that says it filters has the name set right:
+        # with no answer, rewriting it would change whose off list serves
+        # the entry. A port change moves the entry and keeps the name.
+        self.write_hub(mode="single", off={"cursor": ["docs"]})
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        self.features = None
+        report = self.sync()
+        self.assertEqual(report["claude"]["gateway_entry"], "kept")
+        self.assertEqual(self.servers("claude")["warp-gate"], {"url": f"{PLAIN}?for=cursor"})
+        self.edit_hub(lambda d: d["gateway"].update(port=PORT + 1))
+        report = self.sync()
+        self.assertEqual(report["claude"]["gateway_entry"], "updated")
+        self.assertEqual(self.servers("claude")["warp-gate"],
+                         {"url": f"http://127.0.0.1:{PORT + 1}/mcp?for=cursor"})
+
+    def test_a_narrowed_run_keeps_a_copy_the_entry_does_not_reach(self):
+        # cursor's entry names claude, whose list has docs off: its own
+        # /mcp/docs entry is its only road to docs, and a run narrowed to
+        # docs (the entry not settled) keeps it.
+        self.write_hub(mode="single", off={"claude": ["docs"]})
+        self.write("cursor", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=claude"},
+                              "docs": {"url": f"http://127.0.0.1:{PORT}/mcp/docs"}})
+        report = self.sync("--only=docs", "--force")
+        self.assertIn("docs", self.servers("cursor"))
+        self.assertEqual(report["cursor"]["gateway_removed"], [])
+        self.assertIn("docs", self.reach("cursor"))
+
+    def test_entries_naming_each_harness_are_no_conflict(self):
+        self.write_hub(mode="single")
+        self.sync()
+        row = self.given()["warp-gate"]
+        self.assertFalse(row["conflict"])
+        self.assertEqual(row["variants"], [["claude", "cursor", "codex"]])
+        # Another port, or a server of the harness's own under the name,
+        # still is one.
+        self.write("cursor", {"warp-gate": {"type": "http",
+                                            "url": f"http://127.0.0.1:{PORT + 1}/mcp?for=cursor"}})
+        self.assertTrue(self.given()["warp-gate"]["conflict"])
+        self.write("cursor", {"warp-gate": {"command": "node", "args": ["/srv/my-gate.js"]}})
+        self.assertTrue(self.given()["warp-gate"]["conflict"])
 
 
 class ToggleTest(AccessCase):
@@ -649,9 +700,16 @@ class ToggleTest(AccessCase):
         self.assertEqual(code, 0, err)
         self.assertIn("svc", self.off()["claude"])
         self.assertNotIn(READ_RULE, self.rules())
-        # A later sync, once warp-gate confirms, writes it.
-        self.reload_answers = True
+        # A sync still unconfirmed asks again and holds it back.
+        self.waits.clear()
         self.sync("--gateway-only")
+        self.assertEqual(len(self.waits), 1)
+        self.assertNotIn(READ_RULE, self.rules())
+        # Once warp-gate confirms in that sync's own run, it writes it.
+        self.reload_answers = True
+        self.waits.clear()
+        self.sync("--gateway-only")
+        self.assertEqual(len(self.waits), 1)
         self.assertIn(READ_RULE, self.rules())
 
     def test_enable_json_names_the_rules_file_on_stderr(self):
@@ -1152,6 +1210,269 @@ class ToggleRulesMatrixTest(AccessCase):
                         broken.append(f"granted {sorted(got)} but the ledger holds "
                                       f"{sorted(self.recorded(harness))}: {label}")
         self.assertEqual(broken[:6], [])
+
+
+class ConfirmedGrantMatrixTest(AccessCase):
+    """Invariant (G39): a rule that is right only because warp-gate
+    withholds a service from the harness is written in a run only if that
+    run asked warp-gate and it confirmed: it filters by harness, it is the
+    one at the port the harness's entry goes to, and it has read the off
+    lists (``wait_for_reload``, asked in that run). A rule an earlier run
+    held back is asked about again. Here: svc's reads are ``ask``, so
+    ``call_read_tool`` is allowed only while svc is withheld.
+
+    Rows: harness (rules file apart, or in the harness file for Codex) x
+    how the grant comes (the mode change's own run, a later run after one
+    that was not confirmed, full or narrowed, a ``disable``) x what
+    warp-gate answers (confirms; does not confirm the reload; does not
+    filter; the entry is on a port it no longer listens on). After each
+    row a full sync against a warp-gate that confirms writes the grant."""
+
+    granted = ToggleRulesMatrixTest.granted
+    RULES = ToggleRulesMatrixTest.RULES
+    ANSWERS = ("confirms", "unconfirmed", "no filter", "old port")
+    WAYS = ("mode change", "retry", "narrowed retry", "disable")
+
+    def answer(self, answer: str) -> None:
+        self.features = [] if answer == "no filter" else ["harness"]
+        self.reload_answers = answer != "unconfirmed"
+        if answer == "old port":
+            self.edit_hub(lambda d: d["gateway"].update(port=PORT + 1))
+
+    def test_a_grant_that_relies_on_withholding_waits_for_a_confirmation_in_its_own_run(self):
+        import itertools
+
+        broken = []
+        for harness, way, answer in itertools.product(("claude", "cursor", "codex"),
+                                                      self.WAYS, self.ANSWERS):
+            label = f"{harness} {way} {answer}"
+            self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+            for path in [*self.paths.values(), *(self.home / r for r in self.RULES.values())]:
+                path.unlink(missing_ok=True)
+            self.features, self.reload_answers = ["harness"], True
+            if way == "mode change":
+                for h in (harness,):
+                    self.write(h, {n: {"url": f"http://127.0.0.1:{PORT}/mcp/{n}"}
+                                   for n in ("api", "docs")})
+                self.answer(answer)
+                self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+                self.waits.clear()
+                self.sync("--gateway-only")
+            elif way in ("retry", "narrowed retry"):
+                self.reload_answers = False
+                self.go_single(**{harness: ["api", "docs"]})
+                if self.granted(harness) - {"list_services"}:
+                    broken.append(f"granted before any confirmation: {label}")
+                    continue
+                self.answer(answer)
+                self.waits.clear()
+                self.sync(*(("--only=api",) if way == "narrowed retry" else ("--gateway-only",)))
+            else:
+                self.go_single(**{harness: ["api", "docs", "svc"]})
+                self.answer(answer)
+                self.waits.clear()
+                code, _, err = self.run_cli("disable", "svc", f"--for={harness}")
+                if code != 0:
+                    broken.append(f"exit {code}: {label}: {err}")
+                    continue
+            got = "call_read_tool" in self.granted(harness)
+            # The mode change writes its entry at the port it finds, and a
+            # full retry moves the entry there: only a run that leaves the
+            # entry where it was meets the old port.
+            moved = answer == "old port" and way in ("mode change", "retry")
+            # A gateway that does not filter gets the plain entry back from
+            # a run that settles it, and nothing is withheld from that.
+            want = answer == "confirms" or moved
+            if got != want:
+                broken.append(f"call_read_tool {'granted' if got else 'held back'}: {label}")
+            if got and not self.waits:
+                broken.append(f"granted with no wait in its run: {label}")
+            # Once warp-gate confirms, the next sync catches up, if the
+            # harness still has svc withheld.
+            self.features, self.reload_answers = ["harness"], True
+            self.waits.clear()
+            self.sync()
+            withheld = "svc" in self.off().get(harness, []) and named_by(
+                self.servers(harness).get("warp-gate", {}).get("url")) == harness
+            if withheld and "call_read_tool" not in self.granted(harness):
+                broken.append(f"the confirmed sync after did not catch up: {label}")
+        self.assertEqual(broken[:8], [])
+
+
+class MarksStandWithTheirFileTest(AccessCase):
+    """Invariant (G39): after a sync, a target holds the marks the run
+    made for it exactly when its harness file was written with the entry
+    they keep reach for. A run that fails part way takes back the marks of
+    every target not written, and leaves those of every target written,
+    whatever fails after its save (its allow rules, the ledger, the
+    report). Rows: the target that fails (first, second, third) x where
+    (its save; after its save), and a run stopped while warp-gate reads
+    the marks, before any file."""
+
+    ORDER = ("claude", "cursor", "codex")
+
+    def test_marks_stand_exactly_for_the_files_written(self):
+        import itertools
+
+        broken = []
+        saver = self.cli.get_tool_saver
+        parts = self.cli._permission_parts
+        rows = [*itertools.product(range(3), ("at its save", "after its save")),
+                (None, "during the reload wait")]
+        for failing, where in rows:
+            label = (f"{self.ORDER[failing]} fails {where}" if failing is not None
+                     else f"stopped {where}")
+            self.write_hub(mode="per_server")
+            for path in self.paths.values():
+                path.unlink(missing_ok=True)
+            for h in self.ORDER:
+                self.write(h, {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+            self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+            armed = []
+
+            def wrapped(target, failing=failing, where=where, armed=armed):
+                real = saver(target)
+                if real is None or failing is None or target != self.ORDER[failing]:
+                    return real
+
+                def save(servers, path):
+                    if where == "at its save":
+                        raise OSError(28, "No space left on device")
+                    real(servers, path)
+                    armed.append(target)
+                return save
+
+            def report(*a, armed=armed, **k):
+                if armed:
+                    raise OSError(5, "Input/output error")
+                return parts(*a, **k)
+
+            stop = (KeyboardInterrupt() if failing is None else None)
+            with patch.object(self.cli, "get_tool_saver", side_effect=wrapped), \
+                    patch.object(self.cli, "_permission_parts", side_effect=report), \
+                    patch.object(gateway, "wait_for_reload",
+                                 side_effect=stop or (lambda *a, **k: True)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                try:
+                    self.cli._sync(["swe", "--all", "--no-interactive", "--no-adopt",
+                                    "--gateway-only"], None)
+                except (OSError, KeyboardInterrupt):
+                    pass
+                else:
+                    broken.append(f"no failure: {label}")
+                    continue
+            for i, h in enumerate(self.ORDER):
+                written = failing is not None and (
+                    i < failing or (i == failing and where == "after its save"))
+                holds = is_single(self.servers(h).get("warp-gate"))
+                marks = sorted(self.off().get(h, []))
+                if holds != written:
+                    broken.append(f"{h} {'holds' if holds else 'lacks'} the entry: {label}")
+                if marks != (["docs", "svc"] if written else []):
+                    broken.append(f"{h} marks {marks}: {label}")
+        self.assertEqual(broken[:8], [])
+
+
+class FailedDisableTest(AccessCase):
+    """Invariant (G39): a ``disable --for`` that fails for a harness
+    leaves that harness as it was: the hub's mark and kept copy, the
+    harness file and its allow rules. Rows: what the harness holds for
+    ``api`` (its own copy with no warp-gate entry; the named entry alone;
+    the named entry and a copy re-added while ``api`` is off) x the mark
+    was there already or not x a harness with a rules format or none x
+    what fails (the hub write, the harness file, the rules file)."""
+
+    def test_a_failed_disable_leaves_the_harness_as_it_was(self):
+        import itertools
+        from swe.mcp import permissions
+
+        own = {"command": "node", "args": ["/srv/api.js", "--mine"]}
+        kept_before = {"command": "node", "args": ["/srv/api-old.js"]}
+        broken = []
+        rows = itertools.product(("copy only", "entry only", "entry and copy"),
+                                 (False, True), (True, False),
+                                 ("hub", "harness file", "rules file"))
+        for shape, marked, has_format, fails in rows:
+            if shape == "entry only" and marked:
+                continue  # off already: nothing to switch, nothing to fail
+            label = f"{shape} marked={marked} format={has_format} {fails} fails"
+            self.write_hub(mode="per_server")
+            for path in [*self.paths.values(), self.claude_rules]:
+                path.unlink(missing_ok=True)
+            if shape == "copy only":
+                self.write("claude", {"api": own})
+            else:
+                self.go_single(claude=["api", "docs"])
+                if shape == "entry and copy":
+                    servers = self.cli.get_tool_servers("claude")
+                    servers["api"] = own
+                    self.cli.get_tool_saver("claude")(servers, self.paths["claude"])
+            if marked:
+                def mark(d):
+                    state = d.setdefault("swe", {})
+                    state.setdefault("disabled", {}).setdefault("claude", []).append("api")
+                    state.setdefault("disabled_defs", {}).setdefault("claude", {})[
+                        "api"] = kept_before
+                self.edit_hub(mark)
+            state = self.hub_data().get("swe") or {}
+            before = ({h: sorted(v) for h, v in (state.get("disabled") or {}).items()},
+                      state.get("disabled_defs") or {},
+                      self.paths["claude"].read_bytes(),
+                      self.claude_rules.read_bytes() if self.claude_rules.exists() else None)
+            saver = self.cli.get_tool_saver
+            fmt_for = permissions.format_for
+            apply = permissions.SettingsAllowList.apply
+
+            def no_save(target):
+                if target != "claude":
+                    return saver(target)
+
+                def boom(servers, path):
+                    raise OSError(28, "No space left on device")
+                return boom
+
+            def broken_apply(fmt, path, servers, add, remove, ours):
+                if add or remove:
+                    raise OSError(28, "No space left on device")
+                return apply(fmt, path, servers, add, remove, ours)
+
+            def no_hub(state):
+                raise OSError(30, "Read-only file system")
+
+            patches = [patch.object(permissions, "format_for",
+                                    side_effect=lambda h: fmt_for(h) if has_format else None)]
+            if fails == "hub":
+                patches.append(patch.object(self.cli, "_save_swe_state", side_effect=no_hub))
+            elif fails == "harness file":
+                patches.append(patch.object(self.cli, "get_tool_saver", side_effect=no_save))
+            else:
+                patches.append(patch.object(permissions.SettingsAllowList, "apply",
+                                            broken_apply))
+            try:
+                for p in patches:
+                    p.start()
+                code, out, err = self.run_cli("disable", "api", "--for=claude", "--json")
+            except Exception as exc:  # noqa: BLE001
+                broken.append(f"raised {exc!r}: {label}")
+                continue
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+            data = json.loads(out)["data"] if out.strip() else {}
+            state = self.hub_data().get("swe") or {}
+            after = ({h: sorted(v) for h, v in (state.get("disabled") or {}).items()},
+                     state.get("disabled_defs") or {},
+                     self.paths["claude"].read_bytes(),
+                     self.claude_rules.read_bytes() if self.claude_rules.exists() else None)
+            if "claude" in (data.get("disabled_in") or []):
+                continue  # nothing it wrote failed (no rule to change, say)
+            if code == 0:
+                broken.append(f"exit 0 without turning it off: {label}")
+            for what, b, a in zip(("marks", "kept copies", "harness file", "rules"),
+                                  before, after):
+                if a != b:
+                    broken.append(f"{what} changed: {label}")
+        self.assertEqual(broken[:8], [])
 
 
 class HealthProbeTest(unittest.TestCase):
