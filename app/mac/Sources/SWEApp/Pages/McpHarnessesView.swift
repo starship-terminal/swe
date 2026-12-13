@@ -514,16 +514,19 @@ struct McpHarnessesView: View {
     /// it. Both reads start after the time is taken, so they see every
     /// write up to it, a terminal's included, and the watcher skips the
     /// events the write raised instead of reading everything a second
-    /// time. A write that fails is read after too: it may have changed a
-    /// file before it stopped. Neither read probes a server's health.
+    /// time. A change from outside that lands during the reads is read
+    /// once more (`McpRereadAfterWrite`). A write that fails is read after
+    /// too: it may have changed a file before it stopped. Neither read
+    /// probes a server's health.
     private func ownWrite<T>(_ write: () async throws -> T) async throws -> T {
         writing += 1
         defer { writing -= 1 }
         let result: Result<T, any Error>
         do { result = .success(try await write()) } catch { result = .failure(error) }
-        seenStamp = Self.hubStamp()
-        await model.reload(swe: app.swe, for: app.swePath)
-        await app.warpGate.load(swe: app.swe)
+        await McpRereadAfterWrite.run(stamp: Self.hubStamp, record: { seenStamp = $0 }) {
+            await model.reload(swe: app.swe, for: app.swePath)
+            await app.warpGate.load(swe: app.swe)
+        }
         return try result.get()
     }
 

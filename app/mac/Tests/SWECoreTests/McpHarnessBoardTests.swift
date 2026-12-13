@@ -363,6 +363,54 @@ import Testing
         #expect(board.gatewayNote != nil)
     }
 
+    @Test func rowAFirstReadThatFailsInSingleModeMarksNothingAndStillShowsTheNote() {
+        // No list was ever read and no harness holds a `/mcp/<name>` URL:
+        // nothing is marked shared, so nothing is locked, but claude, which
+        // is connected, may reach servers placed as not given.
+        let first = gateway(single: true, shared: [], connected: []).with(list: .failed)
+        let board = McpHarnessBoard.make(servers: unplaced, harness: "claude", gateway: first)
+        #expect(board.candidates.allSatisfy { $0.unavailable == nil })
+        #expect(board.gatewayNote?.hasPrefix("Warp-Gate could not be read") == true)
+        // The same with the status failed.
+        let status = McpGatewayFacts(phase: .failed("x"), list: .failed)
+        #expect(McpHarnessBoard.make(servers: unplaced, harness: "claude", gateway: status).gatewayNote != nil)
+        // Not when every server carries `given_to`, nor in `per_server` mode.
+        let listed = [server("a", in: [], givenTo: [])]
+        #expect(McpHarnessBoard.make(servers: listed, harness: "claude", gateway: first).gatewayNote == nil)
+        #expect(McpHarnessBoard.make(servers: unplaced, harness: "claude",
+                                     gateway: gateway(shared: []).with(list: .failed)).gatewayNote == nil)
+    }
+
+    // MARK: The read after the pane's own write
+
+    /// A stamp that moves when `moves` says, and counts the reads.
+    private final class Clock {
+        var time = Date(timeIntervalSince1970: 0)
+        var reads = 0
+        var recorded: [Date?] = []
+    }
+
+    @Test func aWriteIsReadOnceWhenNothingElseChangesTheFile() async {
+        let clock = Clock()
+        await McpRereadAfterWrite.run(stamp: { clock.time }, record: { clock.recorded.append($0) }) {
+            clock.reads += 1
+        }
+        #expect(clock.reads == 1)
+        #expect(clock.recorded == [Date(timeIntervalSince1970: 0)])
+    }
+
+    @Test func aChangeDuringTheReadIsReadOnceMoreAndNoMore() async {
+        let clock = Clock()
+        // A terminal writes mcp.json during every read.
+        await McpRereadAfterWrite.run(stamp: { clock.time }, record: { clock.recorded.append($0) }) {
+            clock.reads += 1
+            clock.time += 1
+        }
+        #expect(clock.reads == 2)
+        // The second read started after the time it recorded.
+        #expect(clock.recorded == [Date(timeIntervalSince1970: 0), Date(timeIntervalSince1970: 1)])
+    }
+
     @Test func rowAGatewayNotInstalledOrOffPlacesEverything() {
         for phase in [WarpGatePhase.notInstalled, .off] {
             let facts = McpGatewayFacts(phase: phase, single: true, services: ["shared": service("shared")],

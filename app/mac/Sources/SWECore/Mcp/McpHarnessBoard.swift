@@ -32,6 +32,12 @@ public enum McpGatewayRead: Sendable, Equatable {
 /// | status failed (mode unknown)            | marked shared       | unknown: switch locked, Add disabled, note shown     |
 /// | on, `single`, list failed               | marked shared       | unknown: switch locked, Add disabled, note shown     |
 /// | status or list failed                   | not marked shared   | from `harnesses` and `disabled_in`, Add enabled      |
+/// | status or list failed, nothing marked   | any                 | as above, and the note still shows                   |
+///
+/// The note ("Warp-Gate could not be read") shows whenever the read the
+/// placement needs failed and some server has no `given_to`: a first read
+/// that fails in `single` mode marks nothing shared, yet a connected
+/// harness may reach servers the list places as not given.
 ///
 /// A server is marked shared when the last service list read (a stale one
 /// included) runs it, or when the list's `url` for it is swe's own
@@ -558,7 +564,7 @@ public struct McpHarnessBoard: Equatable, Sendable {
             turnedOff: byTitle(off, \.title, \.id),
             candidates: byTitle(candidates, \.title, \.id),
             takesLocalOnly: McpServer.localOnly.contains(harness),
-            gatewayNote: servers.contains { gateway.unsettled($0, in: harness) == .failed }
+            gatewayNote: gateway.placement == .failed && servers.contains { $0.givenTo == nil }
                 ? "Warp-Gate could not be read, so servers it runs for \(HarnessMark(harness).name) may be missing here."
                 : nil)
     }
@@ -586,5 +592,22 @@ public struct McpHarnessBoard: Equatable, Sendable {
             case (nil, nil): $0.offset < $1.offset
             }
         }.map(\.element)
+    }
+}
+
+/// The read that follows one of the control pane's own writes. It takes
+/// `mcp.json`'s time and records it, so the watcher skips the events the
+/// write raised, then reads. A change from outside that lands during the
+/// read moves the time: the read runs once more, and no more than that.
+public enum McpRereadAfterWrite {
+    public static func run(stamp: () -> Date?, record: (Date?) -> Void, reread: () async -> Void,
+                           isolation: isolated (any Actor)? = #isolation) async {
+        let before = stamp()
+        record(before)
+        await reread()
+        let after = stamp()
+        guard after != before else { return }
+        record(after)
+        await reread()
     }
 }
