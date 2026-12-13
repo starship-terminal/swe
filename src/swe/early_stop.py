@@ -10,9 +10,11 @@ imported here, so holding costs nothing.
 
 import signal
 
-# The commands a stop is held for, as each entry point sees its arguments.
+# The commands a stop is held for, as each entry point sees its arguments:
+# the sign-in commands, and `add --json`, which is relayed the same way.
 _SIGN_IN = (["mcp", "gateway", "login"], ["mcp", "gateway", "logout"],
             ["gateway", "login"], ["gateway", "logout"])
+_ADD = (["mcp", "gateway", "add"], ["gateway", "add"])
 
 
 class EarlyStop:
@@ -27,8 +29,12 @@ class EarlyStop:
 
 def hold(argv: list[str]) -> None:
     """Hold SIGINT, SIGTERM and SIGHUP from here on when ``argv`` (the
-    arguments after the program) is a sign-in command."""
-    if not any(argv[:len(command)] == command for command in _SIGN_IN):
+    arguments after the program) is a sign-in command or ``add --json``
+    (text ``add`` runs warp-gate in the terminal, which takes Ctrl-C
+    itself)."""
+    held = any(argv[:len(command)] == command for command in _SIGN_IN) or (
+        any(argv[:len(command)] == command for command in _ADD) and "--json" in argv)
+    if not held:
         return
     stop = EarlyStop()
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
