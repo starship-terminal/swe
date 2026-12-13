@@ -115,8 +115,9 @@ footer a:hover { color: var(--text); }
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD">Unreleased</a></span> <span class="pill">Not released yet</span></h2>
-<p class="release-note">Merged to main, ships in the next release.<span id="changelog-updated"></span></p>
+<h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD">Unreleased</a></span></h2>
+<p class="release-note">Nothing merged since the last release.</p>
+<h2 id="124---2026-12-13" class="release"><span><a class="anchor" href="#124---2026-12-13"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.4">1.2.4</a></span> <time datetime="2026-12-13">13 Dec 2026</time></h2>
 <h3 id="added"><a class="anchor" href="#added"></a>Added</h3>
 <ul>
 <li><p><strong>The Warp-Gate page and Mac app follow an expose change with the allow-rules sync.</strong> A service sheet's &quot;How agents see it&quot; ran <code>swe mcp gateway set</code> and dropped the sync its reply names, so in <code>single</code> mode the allow rules <code>swe mcp sync</code> writes (G36) stayed on the old setting. Now a reply with a <code>sync</code> opens its preview, &quot;Update the allow rules&quot;, and until it runs the strip says &quot;A service's setting changed, so the harness allow rules are out of date.&quot; and offers Finish the sync, the same owed state a share or mode change whose sync stopped leaves. The web page's <code>gateway_set</code> passes on <code>changed</code> and <code>sync</code>. On the Mac, while a sync for one service is still owed, an expose change waits for it, as Add does.</p>
@@ -201,12 +202,21 @@ changed (read from GitHub when the page loads, and left out if GitHub
 does not answer). A version with no release page no longer shows
 stray brackets, as in &quot;[1.1.0]&quot;. Heading anchors are unchanged. A
 version written up but never tagged is headed <code>X.Y.Z - Unreleased</code>
-and shows the same &quot;Not released yet&quot; mark in place of a date; 1.2.4
-is one, and its entry now says so instead of claiming a release.</p>
+and shows the same &quot;Not released yet&quot; mark in place of a date.</p>
 </li>
 </ul>
 <h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
 <ul>
+<li><p><strong>1.2.4 ships the builds 1.2.3 could not.</strong> The 1.2.3 tag has no
+wheel, DMG or appcast: its release run stopped at two test jobs
+(test stubs the Nix sandbox could not start, and Mac unit tests that
+blocked every test thread on a 3-core runner). Both are test fixes
+with no change to the product, and both checks now run on pull
+requests. Everything listed under 1.2.3 first ships in 1.2.4, along
+with everything merged since: 1.2.4 was written up on 2026-11-15 and
+not tagged until 2026-12-13, so 1.2.2 stayed the newest release in
+between.</p>
+</li>
 <li><p><strong>Undo right after a restore removes every file the restore brought back (Linux).</strong> A restore keeps a file whose birth time is not after the checkpoint, since it may be older. Linux stamps files from a clock that moves once a timer tick and reads up to a tick (1 to 10 ms) behind <code>time.time_ns()</code>, the checkpoint's time. A file made within a tick after a checkpoint was therefore born before it: an Undo that ran quickly enough after a restore kept files the restore had just brought back (&quot;Kept ...: its dates say it may be older than the checkpoint&quot;) instead of removing them. No file's content was lost. A snapshot a restore may go back to now waits, before it reads the files, until that clock has passed its time (what is left of the tick), so every file made after a checkpoint is born after it; the rule for what a restore may remove is unchanged. A file in a folder that can be listed but not searched now counts as one the checkpoint did not look at, so a restore keeps it whatever its dates say. macOS was not affected. This is also the cause of the one-off <code>8 != 9</code> failure of <code>tests/test_remote_checkpoints.py</code> in the Nix job.</p>
 </li>
 <li><p><strong>A hosted service reaches each harness through warp-gate.</strong> warp-gate's <code>add</code> of a hosted service (Wispr Flow, Linear and the other vendor-run servers in its catalogue) writes a shared hub entry reached at a URL, and warp-gate holds that service's one session and, for one it signs in to, the only token. With the gateway in <code>per_server</code> mode, <code>swe mcp sync swe</code> still wrote the vendor's URL into each harness, where a service that needs warp-gate's sign-in could not work, and in <code>single</code> mode it wrote that URL beside the <code>warp-gate</code> entry, so each tool showed twice. Sync now treats a shared URL entry like a shared command: its <code>/mcp/&lt;name&gt;</code> entry (with the access token's header when <code>gateway.token</code> is on), or the one <code>warp-gate</code> entry, and <code>--gateway-only</code> swaps a vendor URL an older sync wrote for it. <code>discover</code> never pulls that gateway URL back over the vendor's, and keeps such a service shared when a harness edits its URL. A URL entry warp-gate does not serve stays as it is: one marked <code>type: sse</code>, or one carrying a harness's own <code>oauth</code> key that warp-gate does not sign in to (<code>gateway.services.&lt;name&gt;.auth</code>). To move harnesses synced before this change, run <code>swe mcp sync swe --all --gateway-only</code>.</p>
@@ -240,19 +250,6 @@ is one, and its entry now says so instead of claiming a release.</p>
 </li>
 <li><p><strong>Opening a fork PR in a session asks first, on every client.</strong> A harness runs a checkout's hooks and MCP servers as it starts, and a fork's branch is whatever the fork's owner pushed. The hub already refuses to start an agent in such a checkout without the owner's word; the clients now ask for that word instead of failing. On a PR whose branch lives in a fork (unless its author is the repo's owner, a member or a collaborator and the fork is the author's own), or one that could not be read, Start shows a confirm that names the author, the fork's owner, the harness and the machine it would run on, with Cancel and &quot;Open anyway&quot;: inline in the web app's Open in session panel and its Tasks page, and as a dialog on the iPhone's Pulls tab and Tasks tab and the Mac's Tasks page. Only &quot;Open anyway&quot; sends <code>trust_checkout: true</code>, and nothing is checked out before it. A trusted PR opens exactly as before, with no extra step and no new key in its request. The Mac app's Repositories page was not covered by the hub's check, because it makes the checkout and types <code>cd &lt;checkout&gt; &amp;&amp; &lt;harness&gt;</code> into your terminal itself: it now reads the PR first and shows the same confirm before it makes the checkout. For that, <code>swe gh pr view --json</code> reports <code>checkout_trusted</code>, the hub's rule computed by swe (the author's association is read only when the head branch is not in the repo). A swe or hub too old to report the flag reads as untrusted, so the confirm appears.</p>
 </li>
-</ul>
-<h2 id="124---unreleased" class="release"><span><a class="anchor" href="#124---unreleased"></a>1.2.4</span> <span class="pill">Not released yet</span></h2>
-<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
-<ul>
-<li><strong>1.2.4 is not released yet, and 1.2.2 is the newest release you can
-install.</strong> 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
-could not, but no <code>v1.2.4</code> tag was pushed, so it has no wheel, DMG or
-appcast either. The 1.2.3 tag has none because its release run
-stopped at two test jobs (test stubs the Nix sandbox could not start,
-and Mac unit tests that blocked every test thread on a 3-core
-runner). Both are test fixes with no change to the product, and both
-checks now run on pull requests. Everything listed under 1.2.3 and
-under Unreleased first ships in the next release.</li>
 </ul>
 <h2 id="123---2026-11-15" class="release"><span><a class="anchor" href="#123---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.3">1.2.3</a></span> <time datetime="2026-11-15">15 Nov 2026</time></h2>
 <h3 id="added-1"><a class="anchor" href="#added-1"></a>Added</h3>
@@ -458,7 +455,7 @@ the Mac, iPhone and web resolve sheets all get the new prompt; issue
 comments in <code>--json</code> gain <code>association</code>.</p>
 </li>
 </ul>
-<h3 id="fixed-2"><a class="anchor" href="#fixed-2"></a>Fixed</h3>
+<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
 <ul>
 <li><p><strong>A hub run by a locally installed SWE.app recognises <code>tailscale serve</code> again on macOS 27.</strong> A process that is ad-hoc or Apple-Development signed (Homebrew's Python, Nix's shells, the Python a local SWE.app install bundles) sees an empty <code>netstat</code> TCP table on macOS 27, so the hub never found the Tailscale daemon behind a connection and every request through serve lost its tailnet identity. When netstat's table is empty, and only then, the hub now asks <code>nettop</code> which socket the daemon holds: it finds the daemon by its executable and root uid (never by name), accepts only exactly one <code>Established</code> row for exactly that connection, reads the listing by its fixed shape, and checks the daemon's pid kept the same executable, uid and start time across the query. The final check is the one netstat answers to (root and the daemon's own executable), a table netstat can see is never second-guessed, and anything <code>nettop</code> cannot answer with confidence still means no tailnet identity, never trust. The start-up warning now fires only when neither tool can see the hub's own test connection (<a href="https://github.com/starship-terminal/swe/issues/1950">#1950</a>).</p>
 </li>
@@ -1046,7 +1043,7 @@ node was rewritten reads whole in 25 to 45 ms (<a href="https://github.com/stars
 </li>
 </ul>
 <h2 id="121---2026-11-04" class="release"><span><a class="anchor" href="#121---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.1">1.2.1</a></span> <time datetime="2026-11-04">4 Nov 2026</time></h2>
-<h3 id="fixed-3"><a class="anchor" href="#fixed-3"></a>Fixed</h3>
+<h3 id="fixed-2"><a class="anchor" href="#fixed-2"></a>Fixed</h3>
 <ul>
 <li><strong>The tag build's Swift test step compiles again.</strong> <code>SilentHubStub</code>'s
 <code>await Self.started.bump()</code> inside a <code>Task</code> tripped a region-isolation
@@ -2842,7 +2839,7 @@ swept at the next launch. Closes
 <a href="https://github.com/starship-terminal/swe/issues/1551">#1551</a>.</p>
 </li>
 </ul>
-<h3 id="fixed-4"><a class="anchor" href="#fixed-4"></a>Fixed</h3>
+<h3 id="fixed-3"><a class="anchor" href="#fixed-3"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>build_ios.sh</code> reaches a real iPhone and a named signing team.</strong>
 The device picker took the first paired iOS device <code>devicectl</code>
@@ -3409,7 +3406,7 @@ devices keep working on the approval route unchanged.</p>
 </li>
 </ul>
 <h2 id="111---2026-10-26" class="release"><span><a class="anchor" href="#111---2026-10-26"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.1.1">1.1.1</a></span> <time datetime="2026-10-26">26 Oct 2026</time></h2>
-<h3 id="fixed-5"><a class="anchor" href="#fixed-5"></a>Fixed</h3>
+<h3 id="fixed-4"><a class="anchor" href="#fixed-4"></a>Fixed</h3>
 <ul>
 <li><p><strong>&quot;Clear search data&quot; could hang the app.</strong> With the session-index
 switch still on, the clear ran its rebuild inside the same flight it
@@ -4047,7 +4044,7 @@ it, with a hairline once they do. Collapsed, the button sits over the
 icon column as before.</p>
 </li>
 </ul>
-<h3 id="fixed-6"><a class="anchor" href="#fixed-6"></a>Fixed</h3>
+<h3 id="fixed-5"><a class="anchor" href="#fixed-5"></a>Fixed</h3>
 <ul>
 <li><p><strong>MCP sync no longer writes remote servers into Claude Desktop.</strong> Its
 config file launches local servers only (a remote one is added in
@@ -4714,7 +4711,7 @@ panel.</p>
 General as its Display and Updates cards, and GitHub and Remote share one
 Integrations page under Advanced. The list goes from 12 items to 9.</li>
 </ul>
-<h3 id="fixed-7"><a class="anchor" href="#fixed-7"></a>Fixed</h3>
+<h3 id="fixed-6"><a class="anchor" href="#fixed-6"></a>Fixed</h3>
 <ul>
 <li><p><strong>OpenCode 2.x sessions show up again.</strong> OpenCode 2.x writes new
 sessions only to <code>session_v2</code> and their turns only to
@@ -5043,7 +5040,7 @@ setup preview under <code>data.harness</code> / <code>data.mcp</code> / <code>da
 <code>--json --apply</code> invocation prints one document instead of two.</p>
 </li>
 </ul>
-<h3 id="fixed-8"><a class="anchor" href="#fixed-8"></a>Fixed</h3>
+<h3 id="fixed-7"><a class="anchor" href="#fixed-7"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>swe list --usage --json</code> served an hour-old limit reading instead of
 a fresh one.</strong> Piped output gave each provider's fetch a 2 second cap,
@@ -5318,7 +5315,7 @@ harness.json&quot;) instead, so archiving a harness stops init from touching
 its config. A path already linked stays linked — init never unlinks —
 and <code>.linkignore</code> still wins when both apply.</li>
 </ul>
-<h3 id="fixed-9"><a class="anchor" href="#fixed-9"></a>Fixed</h3>
+<h3 id="fixed-8"><a class="anchor" href="#fixed-8"></a>Fixed</h3>
 <ul>
 <li><strong><code>swe list</code> columns no longer drift when a field's content outgrows
 its declared width.</strong> <code>preformatted</code> cells are now padded to the
@@ -5537,7 +5534,7 @@ every column after it.</li>
 rather than the right. Paths in a listing tend to share a long prefix,
 and cutting the tail made whole runs of rows look identical.</li>
 </ul>
-<h3 id="fixed-10"><a class="anchor" href="#fixed-10"></a>Fixed</h3>
+<h3 id="fixed-9"><a class="anchor" href="#fixed-9"></a>Fixed</h3>
 <ul>
 <li><p><code>swe session use &lt;n&gt;</code> resumes a Cursor session again. It treated
 Cursor as limited-resume and launched a bare <code>cursor-agent</code> in the
@@ -5662,7 +5659,7 @@ already documents <code>swe harness star</code>.</li>
 notes (parked under <code>.archive/</code>, gitignored) cleaned out of the repo.</li>
 </ul>
 <h2 id="029---2026-08-20" class="release"><span><a class="anchor" href="#029---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.9">0.2.9</a></span> <time datetime="2026-08-20">20 Aug 2026</time></h2>
-<h3 id="fixed-11"><a class="anchor" href="#fixed-11"></a>Fixed</h3>
+<h3 id="fixed-10"><a class="anchor" href="#fixed-10"></a>Fixed</h3>
 <ul>
 <li><strong>v0.2.8 could not start on Python 3.10 or 3.11.</strong> <code>swe find</code>'s summary line
 used a nested f-string with implicit concatenation inside a replacement
@@ -6249,7 +6246,7 @@ new files in one shot.</li>
 <li><code>swe list --refresh</code> now also invalidates the rate limits cache (in
 addition to the session cache).</li>
 </ul>
-<h3 id="fixed-12"><a class="anchor" href="#fixed-12"></a>Fixed</h3>
+<h3 id="fixed-11"><a class="anchor" href="#fixed-11"></a>Fixed</h3>
 <ul>
 <li><p><strong><code>mcp.json</code>'s <code>updated</code> timestamp never changed.</strong> It used <code>setdefault</code>, so
 only the first write was ever stamped; the file claimed to be hours older
@@ -6459,23 +6456,5 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
     <a href="https://github.com/starship-terminal/swe">GitHub</a>
   </div>
 </footer>
-<script>
-(async () => {
-  const slot = document.getElementById('changelog-updated');
-  if (!slot) return;
-  try {
-    const res = await fetch('https://api.github.com/repos/starship-terminal/swe/commits?path=CHANGELOG.md&sha=main&per_page=1');
-    if (!res.ok) return;
-    const iso = (await res.json())[0].commit.committer.date;
-    const day = new Date(iso);
-    if (Number.isNaN(day.getTime())) return;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const time = document.createElement('time');
-    time.dateTime = iso.slice(0, 10);
-    time.textContent = day.getUTCDate() + ' ' + months[day.getUTCMonth()] + ' ' + day.getUTCFullYear();
-    slot.append(' Last updated ', time, '.');
-  } catch (err) { /* The note reads fine without the date. */ }
-})();
-</script>
 </body>
 </html>
