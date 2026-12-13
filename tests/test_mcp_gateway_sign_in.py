@@ -500,9 +500,14 @@ class SignInSubprocessTest(unittest.TestCase):
         # The app's Cancel can reach swe before its relay is in place: the
         # CLI holds the stop from its first lines, and no warp-gate starts.
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+        # Without coverage's subprocess hook: its .pth line imports coverage
+        # under a bare `except:`, which swallows a SIGINT that lands then,
+        # so the stop would be lost before swe's first line runs.
+        env = {k: v for k, v in self.env().items()
+               if k not in ("COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG")}
         proc = subprocess.Popen([sys.executable, "-m", "swe.cli", "mcp", "gateway", "login",
                                  "pd__wispr", "--events"], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, env=self.env())
+                                stderr=subprocess.PIPE, text=True, env=env)
         self.addCleanup(self.stop, proc)
         time.sleep(0.15)
         proc.send_signal(signal.SIGINT)
@@ -542,11 +547,16 @@ class SignInSubprocessTest(unittest.TestCase):
     def test_stopping_warp_gate_stops_what_it_started(self):
         from swe.mcp import gateway_commands as gc
 
+        # The process warp-gate starts ignores SIGTERM, so only the kill
+        # that follows the grace period ends it.
         child_pid = self.home / "child.pid"
         (self.home / "bin" / "warp-gate").write_text(
             "#!/bin/sh\n"
-            f"\"{sys.executable}\" -c 'import time; time.sleep(30)' &\n"
-            f"echo $! > \"{child_pid}\"\n"
+            f"\"{sys.executable}\" -c 'import os, pathlib, signal, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"pathlib.Path(\"{child_pid}\").write_text(str(os.getpid()))\n"
+            "time.sleep(30)' &\n"
+            f"while [ ! -s \"{child_pid}\" ]; do sleep 0.05; done\n"
             "echo '{\"event\": \"start\"}'\n"
             "sleep 30\n")
 
@@ -559,7 +569,7 @@ class SignInSubprocessTest(unittest.TestCase):
             code = gc.cmd_gateway(["login", "pd__wispr", "--events"])
         self.assertEqual(code, 1)
         pid = int(child_pid.read_text())
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 15
         while time.monotonic() < deadline and _alive(pid):
             time.sleep(0.05)
         if _alive(pid):

@@ -897,6 +897,21 @@ def _signal_group(proc: subprocess.Popen, signum: int) -> None:
             pass
 
 
+def _end_group(pgid: int, deadline: float) -> None:
+    """Waits until process group ``pgid`` is empty or ``deadline`` passes,
+    then kills what is left of it."""
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def _relay(sub: str, command: list[str], proc: subprocess.Popen,
            stdout_mode: str) -> tuple[int, str]:
     """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
@@ -1002,6 +1017,10 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
             except subprocess.TimeoutExpired:
                 _signal_group(proc, signal.SIGKILL)
                 proc.wait()
+            # Something it started can outlive it (one that ignores
+            # SIGTERM): whatever is left of the group after the grace
+            # period is killed.
+            _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
     returncode = proc.returncode
     out = b"".join(captured)
     said = b"".join(held).decode("utf-8", errors="replace")
