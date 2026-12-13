@@ -1807,6 +1807,13 @@ public final class WarpGateModel {
         interrupters[service]?.interrupt()
     }
 
+    /// Cancels every sign-in still running, for the app quitting: each
+    /// swe passes SIGINT to its warp-gate, which stops and does not wait
+    /// out its browser timeout with no one to see it.
+    public func interruptAll() {
+        for service in interrupters.keys { cancelSignIn(service) }
+    }
+
     /// Forgets a run that is over, so the Account section reads the
     /// service list's word again. A running one stays.
     public func clearSignIn(_ service: String) {

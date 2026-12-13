@@ -24,6 +24,7 @@ struct WarpGateServiceSheet: View {
     @State private var tools: WarpGateTools?
     @State private var toolsLoading = false
     @State private var openTools: Set<String> = []
+    @State private var toolQuery = ""
     @State private var openKinds: Set<WarpGateToolKind> = WarpGateDebug.openToolKinds
     @State private var confirmingSignOut = false
     @State private var settingKey: String?
@@ -66,7 +67,8 @@ struct WarpGateServiceSheet: View {
             // Any run's process still ending, this service's included:
             // Sign in and Try again wait for its slot.
             account: account, signInElsewhere: model.signingIn != nil,
-            tools: tools, toolsLoading: toolsLoading, openTools: $openTools, openKinds: $openKinds,
+            tools: tools, toolsLoading: toolsLoading, toolQuery: $toolQuery, openTools: $openTools,
+            openKinds: $openKinds,
             settingKey: $settingKey, keyDraft: $keyDraft,
             busy: busy, locked: busy == nil && (model.isWriting || step == nil),
             message: message, failure: failure,
@@ -265,6 +267,7 @@ struct WarpGateServiceBody: View {
     /// nil until the first read lands.
     var tools: WarpGateTools?
     var toolsLoading: Bool
+    @Binding var toolQuery: String
     @Binding var openTools: Set<String>
     /// The Reads and Writes rows that are open.
     @Binding var openKinds: Set<WarpGateToolKind>
@@ -336,7 +339,9 @@ struct WarpGateServiceBody: View {
                         .font(Theme.sectionTitle).tracking(-0.5)
                         .foregroundStyle(Theme.textPrimary).lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(service.isBuiltIn ? "Built in" : "Custom")
+                        // "Catalogue" fits a hosted service and a built one
+                        // alike; Information says which.
+                        Text(service.isBuiltIn ? "Catalogue" : "Custom")
                             .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         if let repo = service.repo {
                             Text("·").font(Theme.caption).foregroundStyle(Theme.textMuted)
@@ -372,8 +377,25 @@ struct WarpGateServiceBody: View {
 
     private var facts: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Facts(label: "State", value: mark.word, arrow: mark.arrow)
-            if let error = service.error, !error.isEmpty {
+            if service.needsSignIn {
+                // Not an error to fix in a terminal: the Account section
+                // below starts it.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("State").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .frame(width: detailLabelWidth, alignment: .leading)
+                    HStack(alignment: .center, spacing: 6) {
+                        StateArrow(kind: .yellow)
+                        Text("Not signed in").font(Theme.bodySmall).foregroundStyle(Theme.warningText)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Text("Sign in below to start it.")
+                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, detailLabelWidth + 10)
+            } else {
+                Facts(label: "State", value: mark.word, arrow: mark.arrow)
+            }
+            if !service.needsSignIn, let error = service.error, !error.isEmpty {
                 // The message of a service in error, under its state.
                 Text(error)
                     .font(Theme.caption).foregroundStyle(Theme.dangerText)
@@ -497,6 +519,9 @@ struct WarpGateServiceBody: View {
                               : "Turn the service on to list its tools")
                 }
             }
+            if let listed = tools?.tools, !listed.isEmpty {
+                SearchField(prompt: "Search tools", text: $toolQuery)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 kindRow(.reads)
                 Divider().overlay(Theme.rowDivider)
@@ -520,10 +545,14 @@ struct WarpGateServiceBody: View {
         }
     }
 
-    /// "Reads 9", open to the names, with its dropdown.
+    /// "Reads 9", open to the names, with its dropdown. A search narrows
+    /// both rows to the tools that match ("2 of 9") and opens the ones
+    /// with a match.
     private func kindRow(_ kind: WarpGateToolKind) -> some View {
-        let listed = tools?.tools.map(kind.tools)
-        let open = openKinds.contains(kind) && listed != nil
+        let searching = !toolQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        let all = tools?.tools.map(kind.tools)
+        let listed = all.map { _ in kind.tools(tools?.matching(toolQuery) ?? []) }
+        let open = (openKinds.contains(kind) || searching) && listed?.isEmpty == false
         let current = service.permission(kind)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -537,8 +566,9 @@ struct WarpGateServiceBody: View {
                             .rotationEffect(.degrees(open ? 90 : 0))
                             .frame(width: 12)
                         Text(kind.title).font(Theme.bodySmall).foregroundStyle(Theme.textPrimary)
-                        if let listed {
-                            Text("\(listed.count)").font(Theme.caption).foregroundStyle(Theme.textMuted).monospacedDigit()
+                        if let listed, let all {
+                            Text(searching ? "\(listed.count) of \(all.count)" : "\(all.count)")
+                                .font(Theme.caption).foregroundStyle(Theme.textMuted).monospacedDigit()
                         }
                     }
                     .contentShape(.rect)
@@ -558,9 +588,15 @@ struct WarpGateServiceBody: View {
             }
             .frame(minHeight: Theme.fieldHeight + 4)
             if open, let listed {
-                toolRows(listed)
-                    .padding(.leading, 20)
-                    .transition(.opacity)
+                Group {
+                    if listed.count > Self.unscrolledTools {
+                        ScrollView { toolRows(listed) }.frame(height: Self.toolsHeight)
+                    } else {
+                        toolRows(listed)
+                    }
+                }
+                .padding(.leading, 20)
+                .transition(.opacity)
             }
         }
         .padding(.vertical, 4)

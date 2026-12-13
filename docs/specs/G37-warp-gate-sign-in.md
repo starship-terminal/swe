@@ -50,30 +50,61 @@ The Warp-Gate view, extended (no new page).
   state, and on failure the failed step's reason and Try again. After
   Cancel the box shows whatever the last line declares (a failure
   already reported wins over the stop). A run with no state line ends
-  "without a result" (or with what swe said), offers Try again, and the
-  service list read after it says where the sign-in stands; when that
-  read fails, the run's declared sign-in or sign-out stands in for the
-  row. The run belongs to the model, so closing the sheet does not stop
-  it, and a catalogue Sign in waits while another sign-in runs.
+  "The sign-in ended without a result." and offers Try again; it never
+  shows swe's or warp-gate's stderr (it can hold the sign-in address),
+  only swe's own refusals (warp-gate missing or too old, a usage line).
+  Cancel pressed and no state line reads stopped. The service list read
+  after a run says where the sign-in stands; when that read fails, the
+  run's declared sign-in or sign-out stands in for the row. The run
+  belongs to the model, so closing the sheet does not stop it, quitting
+  the app interrupts it, and a card's Sign in is off (with a tip) while
+  another sign-in runs.
+- **Header and State.** The sheet's header names where the service came
+  from ("Catalogue · <id>" or "Custom · <id>"). A service that needs a
+  sign-in and has none reads State "Not signed in" in the warning style,
+  with "Sign in below to start it."
 - **Tools** is two rows, Reads and Writes, each open to its tool names,
   each with a dropdown (Always allow, Ask first, Off) bound to the
-  service's `reads` or `writes` through `swe mcp gateway set`. While the
-  gateway is on the allow-rules sync is owed and its preview opens.
+  service's `reads` or `writes` through `swe mcp gateway set`. A search
+  field above them filters both rows ("n of m") and opens a row that
+  holds a match; a long row scrolls in place. While the gateway is on
+  the allow-rules sync is owed and its preview opens.
 - **Information**: Developer (name and site), Reached at (host only),
   Runs ("Hosted by the vendor, through warp-gate", "Built in" or
   "Custom").
 
-The rules live in `SWECore/Mcp/WarpGateSignIn.swift` with their tests in
-`WarpGateSignInTests.swift`: the event parser, a run's reducer and
-outcome, `WarpGateAccount` (every row state against every run state),
-the filter, the card lines and the Information section.
+### What the Account box shows
 
-## Owed to warp-gate
+`WarpGateAccount.of` holds this table and `theAccountStateMatrix` in
+`WarpGateSignInTests.swift` checks every row state against every run
+state. A declared `signed in` or `signed out` is the news; otherwise the row
+decides whether the service is signed in, and the run supplies the reason
+and its steps. A run with no state line counts as stopped after Cancel, else as failed with the reason
+"The sign-in ended without a result."
 
-Manifest rows carry `kind`, `auth`, `developer`, `homepage` and
-`signed_in_at` only from the warp-gate that adds them (with `--events`).
-Before it, the app leaves Developer and "since <date>" out and reads a
-URL entry as hosted.
+| Row `signed_in` | Run ended | Headline (style) | Under it | Buttons |
+|---|---|---|---|---|
+| any | still running | Signing in or Signing out | the steps, the browser's time left | Open the page again (browser step), Cancel |
+| any | declared signed in | Signed in (success) | since <date> · refreshes on its own | Sign in again, Sign out |
+| any | declared signed out | Not signed in (warning) | | Sign in |
+| true | sign-in failed | Still signed in (success) | the failed step's reason | Try again, Sign out |
+| true | sign-in stopped | Still signed in (success) | The new sign-in was stopped. | Try again, Sign out |
+| true | sign-out failed or stopped | Still signed in (success) | the reason, or The sign-out was stopped. | Try again |
+| false or null | sign-in failed | Not signed in (danger) | the failed step's reason | Try again |
+| false or null | sign-out failed | Not signed out, or Sign-out incomplete (danger) | the reason | Try again |
+| false or null | sign-in stopped | Stopped (neutral) | The sign-in was stopped. No sign-in was saved. | Sign in |
+| false or null | sign-out stopped | Stopped (neutral) | The sign-out was stopped. | Sign out |
+| true | no run | Signed in (success) | since <date> · refreshes on its own | Sign in again, Sign out |
+| false | no run | Not signed in (warning) | | Sign in |
+| null | no run | no Account box: Keys instead | | |
+
+## Older warp-gate
+
+warp-gate's main branch puts `kind`, `auth`, `developer`, `homepage`
+and `signed_in_at` on manifest rows and sends `--events`. An older
+warp-gate leaves them out: the app then leaves Developer and "since
+<date>" out, reads a URL entry as hosted, and `swe mcp gateway login`
+says warp-gate is too old for the command or the flag.
 
 ## Debug states
 

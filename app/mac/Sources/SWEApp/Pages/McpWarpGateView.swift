@@ -90,7 +90,9 @@ struct McpWarpGateView: View {
 
     private func open(_ service: WarpGateService, signingIn start: Bool = false) {
         selected = service
-        guard start else { return }
+        // One sign-in at a time; the card's button waits too, so this is
+        // only a guard: the sheet opens with nothing started or refused.
+        guard start, model.signingIn == nil else { return }
         let id = service.id
         Task {
             let outcome = await model.signIn(id, swe: app.swe)
@@ -323,7 +325,8 @@ struct WarpGateBoardView: View {
             LazyVGrid(columns: Self.columns, spacing: 10) {
                 ForEach(board.on) { service in
                     WarpGateServiceCard(service: service, open: actions.open.map { open in { open(service) } },
-                                        signIn: actions.signIn.map { signIn in { signIn(service) } })
+                                        signIn: actions.signIn.map { signIn in { signIn(service) } },
+                                        signInWaits: signingIn)
                         .transition(.opacity)
                 }
             }
@@ -602,6 +605,8 @@ struct WarpGateServiceCard: View {
     /// A service marked for warp-gate's sign-in and not signed in offers
     /// "Sign in" in place of its state.
     var signIn: (() -> Void)? = nil
+    /// Another sign-in is running: Sign in waits for it.
+    var signInWaits = false
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -631,6 +636,8 @@ struct WarpGateServiceCard: View {
             if offersSignIn, let signIn {
                 Button("Sign in", action: signIn)
                     .secondaryButton()
+                    .disabled(signInWaits)
+                    .help(signInWaits ? "Another sign-in is running. Try again when it is done." : "")
                     .padding(.trailing, Self.padding)
                     .accessibilityLabel("Sign in to \(service.title)")
                     .transition(.opacity)

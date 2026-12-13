@@ -354,9 +354,17 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// warp-gate's (and swe's) exit status for a stopped run.
     public static let stoppedStatus: Int32 = 130
 
-    /// A run that ended with no state line and nothing said.
+    /// A run that ended with no state line.
     public static func noResult(_ action: WarpGateSignInAction) -> String {
         "The \(action == .login ? "sign-in" : "sign-out") ended without a result."
+    }
+
+    /// swe's own refusal of a sign-in, from the last line of its stderr:
+    /// warp-gate missing or too old, a usage line. nil for anything else.
+    static func sweRefusal(_ stderr: String) -> String? {
+        let last = SweClient.plain(stderr).split(separator: "\n").last.map(String.init) ?? ""
+        let known = ["warp-gate is not on PATH", "the warp-gate on PATH ", "Usage: swe mcp gateway "]
+        return known.contains { last.hasPrefix($0) } ? last : nil
     }
 
     public var ended: Bool { result != nil || failure != nil }
@@ -447,20 +455,22 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// what swe said, or a plain sentence when it said nothing.
     public mutating func end(status: Int32, stderr: String) {
         guard result == nil, failure == nil else { return }
-        // swe's own word for a run stopped before warp-gate started:
-        // exit 130 and nothing said.
-        let said = SweClient.plain(stderr)
-        if status == Self.stoppedStatus && said.isEmpty {
+        // No state line. After Cancel, or with the stopped status, the run
+        // was stopped (before warp-gate could say so): nothing of stderr is
+        // shown, which may hold a traceback.
+        if cancelling || status == Self.stoppedStatus {
             result = WarpGateSignInResult(state: WarpGateSignInResult.stopped, service: service)
             return
         }
-        // Anything else with no state line (killed, crashed, refused)
-        // ended with no result: what swe said, else that plain fact. The
-        // service list read after it says where the sign-in stands.
+        // Otherwise it ended with no result. Only swe's own refusals are
+        // shown in its words (warp-gate missing or too old); anything else
+        // on stderr can hold warp-gate's text, the sign-in address among
+        // it, so the plain sentence stands in. The service list read after
+        // it says where the sign-in stands.
         if status == 127, let missing = SweClient.envNotFoundName(stderr) {
             failure = SweError.notInstalled(missing).localizedDescription
-        } else if !said.isEmpty {
-            failure = said
+        } else if let refusal = Self.sweRefusal(stderr) {
+            failure = refusal
         } else {
             failure = Self.noResult(action)
         }
@@ -503,8 +513,13 @@ public enum WarpGateAccount: Equatable, Sendable {
     /// The service answered without a sign-in.
     case notNeeded
     case running(WarpGateSignInRun)
-    /// Stopped or failed: the declared state stays up, with its reason.
+    /// Stopped or failed, on a service that is not signed in: the declared
+    /// state stays up, with its reason.
     case ended(WarpGateSignInRun)
+    /// Stopped or failed while the service stays signed in (a "Sign in
+    /// again" or a sign-out that did not go through): the earlier sign-in
+    /// stands, and the run gives the reason and its steps.
+    case kept(WarpGateSignInRun, since: Date?)
 
     /// A button the section offers.
     public enum Button: Hashable, Sendable {
@@ -527,7 +542,15 @@ public enum WarpGateAccount: Equatable, Sendable {
 
     /// nil for a service warp-gate runs no sign-in for and no run: the
     /// sheet shows its Keys instead.
+    ///
+    /// Once a run has ended, a state it declared that changes the sign-in
+    /// (`signed in`, `signed out`) is the news; otherwise the row (the
+    /// service list's `signed_in`) decides whether the service is signed
+    /// in, and the run gives the reason and its steps. A failed or stopped
+    /// "Sign in again" therefore reads "Still signed in", never "Not
+    /// signed in". docs/specs/G37-warp-gate-sign-in.md has the table.
     public static func of(signedIn: Bool?, signedInAt: Int?, run: WarpGateSignInRun?) -> WarpGateAccount? {
+        let rowSince = signedInAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
         if let run {
             switch run.outcome {
             case .running: return .running(run)
@@ -536,7 +559,8 @@ public enum WarpGateAccount: Equatable, Sendable {
                 return .signedIn(since: at.map { Date(timeIntervalSince1970: TimeInterval($0)) })
             case .signedOut: return .notSignedIn
             case .noSignInNeeded: return .notNeeded
-            case .stopped, .failed: return .ended(run)
+            case .stopped, .failed:
+                return signedIn == true ? .kept(run, since: rowSince) : .ended(run)
             }
         }
         switch signedIn {
@@ -552,6 +576,7 @@ public enum WarpGateAccount: Equatable, Sendable {
         case .notSignedIn: "Not signed in"
         case .notNeeded: "No sign-in needed"
         case .running(let run): run.action == .login ? "Signing in" : "Signing out"
+        case .kept: "Still signed in"
         case .ended(let run):
             switch run.outcome {
             case .stopped: "Stopped"
@@ -565,7 +590,7 @@ public enum WarpGateAccount: Equatable, Sendable {
 
     public var tone: Tone {
         switch self {
-        case .signedIn: .success
+        case .signedIn, .kept: .success
         case .notSignedIn: .warning
         case .notNeeded, .running: .neutral
         case .ended(let run): run.outcome == .stopped ? .neutral : .danger
@@ -581,6 +606,12 @@ public enum WarpGateAccount: Equatable, Sendable {
             style.timeZone = timeZone
             return "since \(since.formatted(style)) · refreshes on its own"
         case .notSignedIn, .notNeeded, .running: return nil
+        case .kept(let run, _):
+            if case .failed(let reason) = run.outcome {
+                return reason ?? (run.action == .login ? "The new sign-in did not go through."
+                                  : "The sign-out did not go through.")
+            }
+            return run.action == .login ? "The new sign-in was stopped." : "The sign-out was stopped."
         case .ended(let run):
             if case .failed(let reason) = run.outcome { return reason }
             return run.action == .login ? "The sign-in was stopped. No sign-in was saved." : "The sign-out was stopped."
@@ -595,13 +626,17 @@ public enum WarpGateAccount: Equatable, Sendable {
         case .running(let run): run.browserWaiting ? [.openPage, .cancel] : [.cancel]
         case .ended(let run):
             run.outcome == .stopped ? (run.action == .login ? [.signIn] : [.signOut]) : [.tryAgain]
+        case .kept(let run, _):
+            // Try again repeats what was tried; the sign-in that stands
+            // can still be signed out of.
+            run.action == .login ? [.tryAgain, .signOut] : [.tryAgain]
         }
     }
 
     /// The steps the box lists: a run's, none otherwise.
     public var steps: [WarpGateSignInStep] {
         switch self {
-        case .running(let run), .ended(let run): run.steps
+        case .running(let run), .ended(let run), .kept(let run, _): run.steps
         default: []
         }
     }

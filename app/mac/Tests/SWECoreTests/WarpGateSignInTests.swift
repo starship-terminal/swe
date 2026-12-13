@@ -97,21 +97,70 @@ import Testing
         early.end(status: 130, stderr: "")
         #expect(early.outcome == .stopped)
         #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: early)?.headline == "Stopped")
-        // Killed with no state line, even after Cancel: no result, and Try again.
+        // After Cancel with no state line: stopped, and none of stderr shown.
+        var cancelled = WarpGateSignInRun(action: .login, service: "s")
+        cancelled.cancelling = true
+        cancelled.end(status: 2, stderr: "Traceback (most recent call last):\nKeyboardInterrupt\n")
+        #expect(cancelled.outcome == .stopped)
+        var beatHandler = WarpGateSignInRun(action: .login, service: "s")
+        beatHandler.end(status: 130, stderr: "Traceback (most recent call last):\nKeyboardInterrupt\n")
+        #expect(beatHandler.outcome == .stopped)
+        // Killed with no state line and no Cancel: no result, and Try again.
         var killed = WarpGateSignInRun(action: .login, service: "s")
-        killed.cancelling = true
         killed.end(status: 143, stderr: "")
         #expect(killed.outcome == .failed("The sign-in ended without a result."))
         #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: killed)?.buttons == [.tryAgain])
+        // warp-gate's own text on stderr (it can hold the sign-in address)
+        // is never shown: only the sentence.
+        var leaky = WarpGateSignInRun(action: .login, service: "s")
+        leaky.end(status: 1, stderr: "     https://auth.example.test/authorize?client_id=fake-client\nboom\n")
+        #expect(leaky.outcome == .failed("The sign-in ended without a result."))
         // A failure already reported when Cancel came wins: the state line says so.
         var failedFirst = WarpGateSignInRun(action: .login, service: "s")
         failedFirst.cancelling = true
         failedFirst.apply(.state(WarpGateSignInResult(state: WarpGateSignInResult.notSignedIn, service: "s")))
         failedFirst.end(status: 1, stderr: "")
         #expect(failedFirst.outcome == .failed(nil))
-        var failed = WarpGateSignInRun(action: .login, service: "s")
-        failed.end(status: 2, stderr: "boom")
-        #expect(failed.outcome == .failed("boom"))
+        // swe's own refusals keep their words.
+        var usage = WarpGateSignInRun(action: .login, service: "s")
+        usage.end(status: 1, stderr: "Usage: swe mcp gateway login <id> [--no-browser] [--json|--events]\n")
+        #expect(usage.outcome == .failed("Usage: swe mcp gateway login <id> [--no-browser] [--json|--events]"))
+    }
+
+    /// The review's proofs (G37 final review): a failed or stopped "Sign
+    /// in again" on a signed-in service, and odd splitter input.
+    @Test func aFailedSignInAgainSaysStillSignedInAndKeepsSignOut() throws {
+        let failed = try Self.replay("swe-mcp-gateway-login-events-failed")
+        let account = try #require(WarpGateAccount.of(signedIn: true, signedInAt: 1765000000, run: failed))
+        #expect(account.headline == "Still signed in" && account.tone == .success)
+        #expect(account.detail() == "the sign-in server answered 400: invalid_client")
+        #expect(account.buttons == [.tryAgain, .signOut])
+        #expect(account.steps == failed.steps)
+        var stopped = WarpGateSignInRun(action: .login, service: "pd__wispr")
+        stopped.apply(.state(WarpGateSignInResult(state: WarpGateSignInResult.stopped, service: "pd__wispr")))
+        let kept = try #require(WarpGateAccount.of(signedIn: true, signedInAt: nil, run: stopped))
+        #expect(kept.headline == "Still signed in")
+        #expect(kept.detail() == "The new sign-in was stopped.")
+        #expect(kept.buttons.contains(.signOut))
+    }
+
+    @Test func theSplitterAndParserTakeOddInput() {
+        let text = #"{"event": "step", "id": "save", "n": 4, "status": "done", "detail": ""}"# + "\r\n"
+            + #"{"event": "url", "url": "https://a.test/x", "timeout_s": 300}"#
+        let splitter = LineSplitter()
+        var lines: [String] = []
+        for byte in Data(text.utf8) { splitter.feed(Data([byte])) { lines.append($0) } }
+        splitter.finish { lines.append($0) }
+        #expect(lines.count == 2)
+        #expect(lines.compactMap(WarpGateSignInEvent.parse).count == 2)
+        var bad = Data(#"{"event": "step", "id": "save", "n": 4, "status": "failed", "detail": "x"#.utf8)
+        bad.append(contentsOf: [0xFF, 0xFE])
+        bad.append(contentsOf: Array(#""}"#.utf8))
+        if case .step(_, _, _, let detail)? = WarpGateSignInEvent.parse(String(decoding: bad, as: UTF8.self)) {
+            #expect(detail?.hasPrefix("x") == true)
+        } else {
+            Issue.record("invalid UTF-8 cost the event")
+        }
     }
 
     @Test func aStepLinesEmptyDetailIsNoDetailAndStoppedIsAStatus() {
@@ -267,6 +316,15 @@ import Testing
                         #expect(shown == .notSignedIn, "\(label)")
                     case .noSignInNeeded:
                         #expect(shown == .notNeeded && shown.buttons.isEmpty, "\(label)")
+                    case .stopped where signedIn == true, .failed where signedIn == true:
+                        // The row decides: the earlier sign-in stands, and
+                        // the run gives the reason and its steps.
+                        #expect(shown == .kept(run, since: at.map { Date(timeIntervalSince1970: TimeInterval($0)) }),
+                                "\(label)")
+                        #expect(shown.headline == "Still signed in" && shown.tone == .success, "\(label)")
+                        #expect(shown.buttons == (run.action == .login ? [.tryAgain, .signOut] : [.tryAgain]),
+                                "\(label)")
+                        #expect(shown.detail() != nil && shown.steps == run.steps, "\(label)")
                     case .stopped:
                         #expect(shown == .ended(run), "\(label)")
                         #expect(shown.headline == "Stopped" && shown.tone == .neutral, "\(label)")

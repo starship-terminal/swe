@@ -390,10 +390,11 @@ enum OffscreenRender {
         ])
         func service(_ s: WarpGateService, tools: WarpGateTools?, open: Set<String> = [], setting: String? = nil,
                      note: String = "Shows which harness files change before it does anything.",
-                     run: WarpGateSignInRun? = nil, kinds: Set<WarpGateToolKind> = []) -> AnyView {
+                     run: WarpGateSignInRun? = nil, kinds: Set<WarpGateToolKind> = [],
+                     query: String = "") -> AnyView {
             AnyView(WarpGateServiceBody(service: s, switchNote: note,
                                         account: .of(signedIn: s.signedIn, signedInAt: s.signedInAt, run: run),
-                                        tools: tools, toolsLoading: false,
+                                        tools: tools, toolsLoading: false, toolQuery: .constant(query),
                                         openTools: .constant(open), openKinds: .constant(kinds),
                                         settingKey: .constant(setting), keyDraft: .constant(""),
                                         busy: nil, message: nil, failure: nil, actions: .init()))
@@ -413,6 +414,8 @@ enum OffscreenRender {
             ("service-sign-in-failed", service(WarpGateSample.asana, tools: nil, run: WarpGateRunSample.failed)),
             ("service-sign-in-stopped", service(WarpGateSample.asana, tools: nil, run: WarpGateRunSample.stopped)),
             ("service-tools-open", service(WarpGateSample.wispr, tools: tools, kinds: [.reads, .writes])),
+            ("service-tools-search", service(WarpGateSample.wispr, tools: tools, query: "page")),
+            ("service-sign-in-again-failed", service(WarpGateSample.wispr, tools: tools, run: WarpGateRunSample.failed)),
             ("add-sheet-empty", AnyView(WarpGateAddCustomBody(
                 form: .constant(WarpGateCustomService()), problems: WarpGateCustomService().problems(existing: []),
                 tried: false, working: false, failure: nil, cancel: {}, add: {}))),

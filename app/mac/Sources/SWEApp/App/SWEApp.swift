@@ -192,6 +192,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// final flush makes quit cheap enough to be synchronous.
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.shared.github.saveNow()
+        // A sign-in still running would wait out its browser timeout with
+        // no one to see it: SIGINT to each swe, which stops its warp-gate.
+        AppModel.shared.warpGate.interruptAll()
     }
 
     /// Both quit paths (the app menu and the panel's Quit) come through
