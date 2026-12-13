@@ -426,7 +426,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(row["unwritable"], str(self.codex))
         self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
 
-    def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
+    def test_a_harness_save_that_fails_writes_no_new_rule(self):
         def failing_saver(target):
             def save(servers, path):
                 raise OSError("disk full")
@@ -434,9 +434,26 @@ class SyncTest(unittest.TestCase):
         with patch.object(self.cli, "get_tool_saver", failing_saver):
             with self.assertRaises(OSError):
                 self.run_sync(targets=("claude",))
-        # settings.json was written, ~/.claude.json was not: the rule is
-        # still recorded as sync's, so a later ask takes it out.
+        # A rule that comes is written once ~/.claude.json holds its entry,
+        # so a save that fails leaves no grant and nothing recorded.
+        self.assertFalse(self.settings.exists())
+        ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        if ledger.exists():
+            self.assertNotIn("claude", self.ledger().get("harnesses", {}))
+        self.run_sync(targets=("claude",))
         self.assertEqual(self.rules(), ["mcp__api__*"])
+
+    def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
+        fmt = permissions.format_for("claude")
+
+        def crash(*args, **kwargs):
+            raise OSError("disk full")
+        with patch.object(type(fmt), "apply", crash):
+            with self.assertRaises(OSError):
+                self.run_sync(targets=("claude",))
+        # The crash came while settings.json was being written: the rule
+        # is recorded as sync's all the same, so a later ask takes it out.
+        self.assertFalse(self.settings.exists())
         self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
         self.hub.write_text(json.dumps(hub()))
         self.run_sync(targets=("claude",))
