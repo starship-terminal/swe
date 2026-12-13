@@ -608,7 +608,7 @@
 # G39 and G40 both own cli.py, and G40 depends on G39, so they never overlap.
 # G41 and G42 share no file and run together.
 # G37 (the Warp-Gate sign-in) owns gateway_commands.py and the McpWarpGate*.swift
-# files, so G39 and G42 depend on it and start only once it is done.
+# files, so G39 and G42 depend on it. It merged on 2026-12-13.
 
 - id: G38
   title: Two-pane MCP page spec and milestones

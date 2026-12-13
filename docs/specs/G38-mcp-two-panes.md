@@ -339,9 +339,9 @@ G41 and G42 share no file and run together. Neither waits for G39: both
 work on today's payloads, and G41 enables the shared rows' switches in
 `single` mode once `given_to` is in the list.
 
-G37, the Warp-Gate sign-in (its spec is `docs/specs/G37-warp-gate-sign-in.md`,
-which arrives with that milestone), is in flight on the same Warp-Gate view files and on
-`gateway_commands.py`. G42 and G39 start once it is done. G42 keeps what
+G37, the Warp-Gate sign-in ([G37-warp-gate-sign-in.md](G37-warp-gate-sign-in.md)),
+changed the same Warp-Gate view files and `gateway_commands.py`, and
+merged on 2026-12-13, so G42 and G39 build on it. G42 keeps what
 G37 adds (the sign-in filter, the signed-in state on a card, and the
 sheet's Account, Tools and Information sections) and moves it into the
 new layout: a Remote row shows the sign-in state where a card did, and
