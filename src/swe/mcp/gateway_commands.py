@@ -880,10 +880,17 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     captured: list[bytes] = []
     closed = threading.Event()
     done = threading.Event()
+    # Held while a line is being written on: a write that has begun is
+    # finished (or fails) before the relay returns its status.
+    writing = threading.Lock()
     out_stream, err_stream = sys.stdout, sys.stderr
 
     def write(stream, data: bytes) -> bool:
         """Writes ``data`` on; False once nobody reads it any more."""
+        with writing:
+            return _write_line(stream, data)
+
+    def _write_line(stream, data: bytes) -> bool:
         if done.is_set():
             return True
         try:
@@ -931,6 +938,10 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         deadline = time.monotonic() + _DRAIN_S
         for reader in readers:
             reader.join(max(0.0, deadline - time.monotonic()))
+        # A reader still running is blocked reading a pipe something else
+        # holds; one in the middle of a write is let finish it.
+        with writing:
+            done.set()
         if closed.is_set():
             # The last lines could not be written on.
             raise BrokenPipeError("swe's output was closed")
@@ -975,6 +986,9 @@ def _sign_in(sub: str, args: list[str]) -> int:
     passed = [a for a in args if a in flags]
     if (len(ids) != 1 or len(forms) > 1 or len(set(passed)) != len(passed)
             or len(ids) + len(forms) + len(passed) != len(args)):
+        if machine:
+            print(f"Usage: {usage}", file=sys.stderr)
+            return 1
         return _usage(usage, machine)
     mode = {"--json": "capture", "--events": "lines"}.get(forms[0] if forms else "", "inherit")
     try:
@@ -996,21 +1010,36 @@ def _sign_in(sub: str, args: list[str]) -> int:
         return _refuse(str(exc), machine)
     except BrokenPipeError:
         # The reader went away; warp-gate was stopped with swe. Nothing
-        # more can reach it, so stdout goes nowhere rather than fail again
-        # when Python flushes it on the way out.
-        _silence_stdout()
+        # more can reach it, so both streams go nowhere rather than fail
+        # again when Python flushes them on the way out.
+        _silence(sys.stdout)
+        _silence(sys.stderr)
+        return 1
+    except OSError as exc:
+        # The document could not be written (a full disk): say so once.
+        _silence(sys.stdout)
+        try:
+            print(f"could not write the result: {exc.strerror or exc}", file=sys.stderr)
+        except OSError:
+            pass
         return 1
     return code
 
 
-def _silence_stdout() -> None:
-    """Points stdout at the null device, after its reader went away."""
+def _silence(stream) -> None:
+    """Points ``stream``'s descriptor at the null device, after its
+    reader went away. A stream with no descriptor is left as it is."""
     try:
-        null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, sys.stdout.fileno())
-        os.close(null)
+        fd = stream.fileno()
     except (OSError, ValueError, AttributeError):
+        return
+    null = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(null, fd)
+    except OSError:
         pass
+    finally:
+        os.close(null)
 
 
 # -- connect / disconnect -------------------------------------------------
