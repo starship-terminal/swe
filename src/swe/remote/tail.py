@@ -306,6 +306,12 @@ def _decode_claude(rec: dict) -> list[dict]:
     if rtype == "user":
         if rec.get("isMeta"):
             return []
+        # A slash command becomes its typed line before the text cleanup,
+        # which strips the command's name and would leave its arguments
+        # in raw tags.
+        typed = injected.typed_command(msg.get("content"))
+        if typed is not None:
+            return _decode_blocks("user", typed, ts) if typed else []
         return _decode_blocks("user", msg.get("content"), ts)
     if rtype == "assistant":
         if rec.get("isApiErrorMessage"):
