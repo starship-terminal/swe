@@ -338,6 +338,20 @@ class _Folders:
         self.chain = []
 
 
+def _surely_gone(path: str) -> bool:
+    """Whether nothing is at ``path``. Only a look that says so counts:
+    one that is refused (a folder that may be listed and not searched)
+    leaves the path there for all a checkpoint can tell, where
+    ``os.path.lexists`` would call it absent."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _fsync_dir(path: Path | str) -> None:
     """Sync a folder, so the renames and new names in it survive a power
     loss."""
@@ -393,6 +407,32 @@ def probe(root: str, rel: str) -> Entry | None | str:
 
 
 # -- when a file was made --------------------------------------------
+
+# Linux stamps a file (its birth time too) from the clock that moves once
+# a timer tick, CLOCK_REALTIME_COARSE, which reads up to a tick (1 to
+# 10 ms) behind time.time_ns(). Python has no name for it; it is 5 on
+# every Linux.
+_CLOCK_REALTIME_COARSE = 5
+# How long a snapshot waits for that clock to pass its own time, and how
+# often it looks. A tick is the most it ever needs; a clock that still
+# has not passed (the wall clock was set back) is waited for no longer,
+# and files made in that time are kept as possibly older.
+SETTLE_S = 0.25
+SETTLE_STEP_S = 0.0005
+
+
+def stamp_ns() -> int:
+    """Now (ns) on the clock files are stamped with: no file made from
+    here on is born before it. On Linux that clock runs up to a tick
+    behind ``time.time_ns()``, so a file made a moment after a
+    checkpoint read its time is born before that time."""
+    if sys.platform.startswith("linux"):
+        try:
+            return time.clock_gettime_ns(_CLOCK_REALTIME_COARSE)
+        except (AttributeError, OSError, ValueError):
+            pass
+    return time.time_ns()
+
 
 _STATX = None
 
@@ -853,6 +893,10 @@ class Snapshot:
     """A scan's result, not yet saved as a state."""
 
     entries: dict[str, Entry]
+    # When it was taken (``time.time_ns()``): what a file's birth time
+    # is held against. No file made before then is born after it, and
+    # the scan waits (``Checkpoints._settle``), before it reads any
+    # file, until no file made from then on is born at or before it.
     t: int
     # What the listing saw and left out (``Listing.hidden``).
     hidden: list[str] | None = None
@@ -1486,8 +1530,10 @@ class Checkpoints:
         own = os.path.relpath(os.path.realpath(data_dir_for(home)), self.root)
         self._own = None if own == ".." or own.startswith("../") \
             or os.path.isabs(own) else own
-        # How a file's birth time is read (a test seam).
+        # How a file's birth time is read, and the clock files are
+        # stamped with (test seams).
         self.birth: Callable[[str, str], int | None] = birth_ns
+        self.stamp: Callable[[], int] = stamp_ns
         self._cache: dict[str, Entry] | None = None
         self._last: tuple[int, dict[str, Entry]] | None = None
         self._pending: tuple[str, Snapshot] | None = None
@@ -1523,10 +1569,13 @@ class Checkpoints:
         self._last = (n, entries)
         return entries
 
-    def scan(self, *, budget: bool = True) -> Snapshot | Skipped:
+    def scan(self, *, budget: bool = True, settle: bool = True
+             ) -> Snapshot | Skipped:
         """A snapshot of the folder as it is now, its new contents
         stored. With ``budget`` it gives up (``Skipped``) past the time
-        or byte budget; never past ``max_files`` either way."""
+        or byte budget; never past ``max_files`` either way. With
+        ``settle`` it is one a restore may go back to (a ``before`` or
+        ``pre`` state): it waits for the file clock (:meth:`_settle`)."""
         if not os.path.isdir(self.root):
             return Skipped("missing", "No checkpoint: the working folder "
                            "is gone.")
@@ -1564,6 +1613,10 @@ class Checkpoints:
         hidden = None if listing.hidden is None else list(listing.hidden)
         cache = self._cache_map()
         t = time.time_ns()
+        # Before any file is read, not after: an edit someone makes
+        # while this waits is then in the snapshot, not the turn's.
+        if settle:
+            self._settle(t)
         entries: dict[str, Entry] = {}
         new_bytes = 0
         folders = _Folders(self.root)
@@ -1577,7 +1630,7 @@ class Checkpoints:
                     # Listed, still there, yet no entry: a folder (a
                     # submodule), a file it could not read, anything
                     # else. Not seen, so never recorded as absent.
-                    if hidden is not None and os.path.lexists(
+                    if hidden is not None and not _surely_gone(
                             os.path.join(self.root, rel)):
                         hidden.append(rel)
                     continue
@@ -1597,6 +1650,19 @@ class Checkpoints:
         if hidden is not None and len(hidden) > HIDDEN_MAX:
             hidden = None
         return Snapshot(entries, t, hidden)
+
+    def _settle(self, t: int) -> None:
+        """Wait until the clock files are stamped with has passed ``t``,
+        a snapshot's time: from then on every new file is born after
+        the snapshot. Without it, on Linux, a file made within a timer
+        tick of the snapshot is born before ``t`` and a restore keeps
+        it as possibly older (an Undo right after a restore kept files
+        the restore had just brought back). The wait is what is left
+        of the tick ``t`` was read in, normally 10 ms at most; a file
+        made after a wait that was given up is kept as before."""
+        end = time.monotonic() + SETTLE_S
+        while self.stamp() <= t and time.monotonic() < end:
+            time.sleep(SETTLE_STEP_S)
 
     def _mine(self, rel: str) -> bool:
         """Whether ``rel`` is in SWE's own data folder."""
@@ -1780,7 +1846,10 @@ class Checkpoints:
         _turn, cid, start = before
         old = start.entries
         try:
-            got = self.scan(budget=False)
+            # No restore goes back to an ``after`` state, so nothing is
+            # held against its time: it reads the files at once, and an
+            # edit made after the turn ended is not taken for the turn's.
+            got = self.scan(budget=False, settle=False)
         except OSError:
             logger.exception("checkpoint scan at turn end failed")
             return None
