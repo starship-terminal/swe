@@ -85,6 +85,15 @@ class ServerUrlTest(unittest.TestCase):
             {"command": "node", "args": ["/srv/docs.js"]})
         self.assertEqual(merged, {"command": "node", "args": ["/srv/docs.js"]})
 
+    def test_mixed_format_normalize_keeps_a_server_url(self):
+        from swe.mcp.formats import normalize_server
+
+        for raw in ({"serverUrl": "https://x/mcp", "environment": {}},
+                    {"serverUrl": "https://x/mcp", "type": "http"}):
+            self.assertEqual(normalize_server(raw).get("url"), "https://x/mcp")
+        self.assertEqual(normalize_server({"url": "https://a/mcp", "serverUrl": "https://b/mcp",
+                                           "type": "http"})["url"], "https://a/mcp")
+
     def test_scan_counts_a_server_url_entry_as_remote(self):
         from swe.find.mcps import _kind, _looks_like_servers
 
@@ -169,7 +178,22 @@ class AntigravitySyncTest(unittest.TestCase):
 
 
 class LegacyFileDiscoveryTest(unittest.TestCase):
-    """The old file is no longer registered, so the disk scan reads it."""
+    """`swe find` still lists the old file, but discover never adopts from
+    it: a stale copy there must not overwrite the hub or undo a removal."""
+
+    def test_discover_skips_the_old_file(self):
+        from swe.mcp import discover
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            new = home / ".gemini" / "config" / "mcp_config.json"
+            old = home / ".gemini" / "antigravity" / "mcp_config.json"
+            old.parent.mkdir(parents=True)
+            old.write_text(json.dumps({"mcpServers": {"mine": {"serverUrl": "https://x/mcp"}}}))
+            cfg = {"path": new, "key": "mcpServers", "label": "Gemini",
+                   "legacy_paths": (old,), "empty_ok": True}
+            with patch.object(discover, "get_tool_config", return_value=cfg):
+                self.assertIn(old.resolve(), discover._registered_paths({"gemini": cfg}))
 
     def test_scan_reads_the_old_antigravity_file(self):
         from swe.find.mcps import scan_configs

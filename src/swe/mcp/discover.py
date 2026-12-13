@@ -102,20 +102,28 @@ def _unreadable_tools(mcp_tools) -> set[str]:
 
 
 def _registered_paths(mcp_tools) -> set:
-    """Resolved config paths swe already reads, to skip on the disk pass."""
+    """Resolved config paths to skip on the disk pass: the ones swe already
+    reads, and the ones a harness has stopped reading (``legacy_paths``).
+
+    A retired file (Antigravity's ~/.gemini/antigravity/mcp_config.json)
+    holds swe's own earlier writes. Scanned, a stale copy there would read
+    as a harness edit and overwrite a newer hub definition, and a server
+    removed from the hub would come back as new. Sync names what is left
+    in it instead.
+    """
     from pathlib import Path
 
     out = set()
     for tool in mcp_tools:
         cfg = get_tool_config(tool) or {}
-        path = cfg.get("path")
-        if not path:
-            continue
-        try:
-            out.add(Path(str(path)).expanduser().resolve())
-        except (OSError, RuntimeError):
-            # RuntimeError: ``~missing-user`` has no home to expand into.
-            continue
+        for path in (cfg.get("path"), *cfg.get("legacy_paths", ())):
+            if not path:
+                continue
+            try:
+                out.add(Path(str(path)).expanduser().resolve())
+            except (OSError, RuntimeError):
+                # RuntimeError: ``~missing-user`` has no home to expand into.
+                continue
     return out
 
 

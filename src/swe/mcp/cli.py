@@ -126,7 +126,8 @@ MCP_CONFIG_MAP = {
         "label": "Gemini",
         # Where swe wrote before the move. Antigravity no longer reads it:
         # sync names any servers still there and leaves the file alone,
-        # and `swe mcp discover` scans it like any unregistered config.
+        # and `swe mcp discover` skips it, so a stale copy never overwrites
+        # the hub or brings back a server removed from it.
         "legacy_paths": (Path.home() / ".gemini" / "antigravity" / "mcp_config.json",),
         # Antigravity creates this file empty; read that as no servers.
         "empty_ok": True,
@@ -1968,7 +1969,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
             print(c("dim", f"\n  {row['label']} no longer reads {_home_rel(row['path'])}; "
                            f"it reads {_home_rel(row['moved_to'])}. The old file still holds "
                            f"{len(row['servers'])} server(s), left as they are: "
-                           f"{', '.join(row['servers'])}"))
+                           f"{', '.join(row['servers'])}. Add any you still want with "
+                           "swe mcp add."))
         if report is not None:
             report["legacy_configs"] = legacy
         return code
