@@ -25,15 +25,22 @@ public struct WarpGateModePlan: Equatable, Sendable {
         /// disconnected with nothing to change.
         public let skipped: Bool
 
-        public var id: String { harness }
-        /// Drawn in the muted colour: skipped, or nothing changes.
-        public var muted: Bool { skipped || !changes }
+        /// It names an allow rule the sync cannot take out, which would
+        /// still let tools run without a prompt.
+        public let stuck: Bool
 
-        public init(harness: String, text: String, changes: Bool, skipped: Bool = false) {
+        public var id: String { harness }
+        /// Drawn in the muted colour: skipped, or nothing changes. A row
+        /// that names a rule left in place is never muted.
+        public var muted: Bool { !stuck && (skipped || !changes) }
+
+        public init(harness: String, text: String, changes: Bool, skipped: Bool = false,
+                    stuck: Bool = false) {
             self.harness = harness
             self.text = text
             self.changes = changes
             self.skipped = skipped
+            self.stuck = stuck
         }
     }
 
@@ -147,7 +154,7 @@ public struct WarpGateModePlan: Equatable, Sendable {
             ? said.prefix(1).uppercased() + said.dropFirst()
             : base.text + (base.skipped ? "; " : ", ") + said
         return Row(harness: base.harness, text: text, changes: changes,
-                   skipped: base.skipped && !changes && !stuck)
+                   skipped: base.skipped && !changes && !stuck, stuck: stuck)
     }
 
     /// The row for the harness's entries alone. Skipped rows come first

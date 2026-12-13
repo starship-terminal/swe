@@ -180,7 +180,16 @@ import Testing
                                permissions: Rules(removed: ["mcp__api__*"], unwritable: "~/.claude/settings.json")))
         #expect(stuck.text == "Skipped: disconnected; cannot write its allow rules in ~/.claude/settings.json "
                 + "(mcp__api__* would still be allowed without a prompt)")
-        #expect(!stuck.changes && !stuck.skipped)
+        #expect(!stuck.changes && !stuck.skipped && stuck.stuck && !stuck.muted)
+        let kept = row(Target(name: "c", gatewayEntry: "kept",
+                              permissions: Rules(removed: ["mcp__api__*"], unwritable: "~/.claude/settings.json")))
+        #expect(kept.text == "Already has `warp-gate`, cannot write its allow rules in ~/.claude/settings.json "
+                + "(mcp__api__* would still be allowed without a prompt)")
+        #expect(!kept.changes && kept.stuck && !kept.muted)
+        // a rule that could only not be added is no warning
+        let unadded = row(Target(name: "c", gatewayEntry: "kept",
+                                 permissions: Rules(added: ["x"], unwritable: "~/.claude/settings.json")))
+        #expect(!unadded.stuck && unadded.muted)
         for rules in [Rules(), nil] {
             #expect(row(Target(name: "c", gatewayEntry: "kept", permissions: rules)).text == "Already has `warp-gate`")
         }

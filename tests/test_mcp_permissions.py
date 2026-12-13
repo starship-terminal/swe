@@ -584,26 +584,66 @@ class SyncTest(unittest.TestCase):
     def test_a_harness_file_that_stops_reading_mid_run_keeps_the_ledger(self):
         # The file read at the run's start; by the time the run settles
         # the rules a half-made edit no longer parses. That is not a file
-        # with no entries: the approval in it is still sync's, so a later
-        # ask takes it out once the file reads again.
+        # with no entries, and the entries read at the start may be older
+        # than what it holds: here another run added api and its approval
+        # in between. The rules and the ledger are left alone and the run
+        # says so, so a later ask takes the approval out once the file
+        # reads again.
+        only_local = hub(servers={"local": {"command": "node", "args": ["/srv/local.js"]}})
+        self.hub.write_text(json.dumps(only_local))
         self.run_sync(targets=("codex",))
-        good = self.codex.read_text()
+        real = self.cli._gate_plan
+        landed = []
+
+        def newer_then_half_edit(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.hub.write_text(json.dumps(hub(services={"api": {"writes": "allow"}}, servers={
+                    **only_local["mcpServers"],
+                    "api": {"command": "node", "args": ["/srv/api.js"], "shared": True}})))
+                self.run_sync(targets=("codex",))
+                self.good = self.codex.read_text()
+                self.codex.write_text(self.good + "\n[mcp_servers.broken\nx = \n")
+            return real(*args, **kwargs)
+        report = {"source": None, "dry_run": False, "selected": [], "targets": []}
+        with patch.object(self.cli, "_gate_plan", newer_then_half_edit):
+            said = self.run_sync(targets=("codex",), report=report)
+        self.assertEqual(landed, [True])
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+        self.assertEqual(report["targets"][0]["permissions"]["unwritable"], str(self.codex))
+        self.assertIn("cannot be read", said)
+        self.assertEqual(self.codex.read_text(), self.good + "\n[mcp_servers.broken\nx = \n")
+        self.codex.write_text(self.good)
+        self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
+                         "approve")
+        both = json.loads(self.hub.read_text())
+        both["gateway"]["services"]["api"] = {"reads": "ask", "writes": "ask"}
+        self.hub.write_text(json.dumps(both))
+        self.run_sync(targets=("codex",))
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+
+    def test_a_harness_file_that_does_not_read_fails_a_run_that_owes_a_removal(self):
+        # Claude Code's servers file is half edited while a rule sync
+        # wrote has to come out: nothing is settled, and the run says the
+        # rule is still there.
+        self.run_sync(targets=("claude",))
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
         real = self.cli._gate_plan
         landed = []
 
         def half_edit(*args, **kwargs):
             if not landed:
                 landed.append(True)
-                self.codex.write_text(good + "\n[mcp_servers.broken\nx = \n")
+                self.claude.write_text("{ half edited")
             return real(*args, **kwargs)
         with patch.object(self.cli, "_gate_plan", half_edit):
-            self.run_sync(targets=("codex",))
+            code, said, _ = self.command(targets=("claude",))
         self.assertEqual(landed, [True])
-        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
-        self.codex.write_text(good)
-        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
-        self.run_sync(targets=("codex",))
-        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+        self.assertEqual(code, 1, said)
+        self.assertEqual(self.rules(), ["mcp__api__*"])
+        self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        self.assertIn("still allowed without a prompt: mcp__api__*", said)
 
     def test_entries_now_tells_a_file_it_cannot_read_from_an_empty_one(self):
         self.assertEqual(self.cli._entries_now("claude"), {})  # no file yet

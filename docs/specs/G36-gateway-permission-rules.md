@@ -211,8 +211,11 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    service added and shared meanwhile), and a rule fitted to the entries
    read at the start could cover a tool of an entry it never saw
    (`mcp__pd__*` beside a new `pd__wispr`). A file that cannot be read
-   then (a half-made edit) is not taken for an empty one: the entries
-   read at the start stand, so a rule in it keeps its ledger record.
+   then (a half-made edit) is not taken for an empty one, and the
+   entries read at the start may be older than what it holds: this
+   harness's rules and their ledger records are left as they are, and
+   the run reports the file as `unwritable`, as for a rule file that
+   cannot be read.
 4. Codex only (it changes nothing after step 3's read, so it matters
    when the run does change an entry): drop from each entry
    the approval keys `config.toml` no longer holds for it. The run saves

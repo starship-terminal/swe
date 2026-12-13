@@ -2602,6 +2602,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         with ExitStack() as perm_guard:
             if perm_format is not None:
                 perm_path = perm_format.path(target_cfg["path"])
+                # Why this harness's rules cannot be settled now, if so.
+                perm_blocked = None
                 perm_hub, perm_enabled, perm_shared = hub_data, gateway["enabled"], perm_on
                 if not dry_run:
                     # This run read the hub, the ledger and the harness
@@ -2626,11 +2628,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                         # are worked out for those, not for the entries read
                         # at the start. An entry format saves them back
                         # with its rules. A file that does not read now (a
-                        # half-made edit) is not an empty one: the entries
-                        # read at the start stand, so no rule in it loses
-                        # its ledger record.
+                        # half-made edit) is not an empty one, and the
+                        # entries read at the start may be older than what
+                        # it holds: its rules and their ledger records are
+                        # left as they are, and the run says so.
                         entries_now = _entries_now(target)
-                        if entries_now is not None:
+                        if entries_now is None:
+                            perm_blocked = f"{target_cfg['path']} cannot be read"
+                        else:
                             target_servers = entries_now
                     perm_format.refresh(perm_path, target_servers)
                 held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
@@ -2645,8 +2650,16 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
 
                 perm_change = mcp_permissions.reconcile(
                     perm_format, perm_path, target_servers,
-                    perm_format.rules(perm_plan), perm_ledger.get(target, []), dry_run,
-                    record=_record)
+                    perm_format.rules(perm_plan), perm_ledger.get(target, []),
+                    dry_run or perm_blocked is not None, record=_record)
+                if perm_blocked is not None:
+                    # As for a rule file that cannot be read: nothing was
+                    # written, what sync owned is still sync's, and
+                    # ``added`` and ``removed`` say what was not done, as
+                    # far as the entries read at the start can tell.
+                    perm_change.unwritable = str(target_cfg["path"])
+                    perm_change.note = perm_blocked
+                    perm_change.ours = sorted(set(perm_ledger.get(target, [])))
             perm_servers_changed = bool(perm_change and perm_change.changed
                                         and perm_format.writes_servers())
             row = None
