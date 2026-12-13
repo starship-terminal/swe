@@ -252,6 +252,10 @@ class SignInSubprocessTest(unittest.TestCase):
         last = json.loads(out.splitlines()[-1])
         self.assertEqual(last["event"], "state")
         self.assertEqual(last["data"]["state"], "stopped")
+        stopped = [json.loads(line) for line in out.splitlines()
+                   if json.loads(line).get("status") == "stopped"]
+        self.assertEqual([(e["id"], e["detail"]) for e in stopped],
+                         [("browser", "stopped by SIGTERM")])
 
     def test_sigint_to_swe_stops_a_json_run_with_its_document(self):
         out = self.check_signal_stops_the_run(signal.SIGINT, "--json")

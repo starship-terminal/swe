@@ -193,7 +193,7 @@ def sign_in(sub: str, sid: str, argv: list[str], manifest, work: pathlib.Path) -
             print(text, file=sys.stderr if as_json else sys.stdout, flush=True)
 
     def raise_stopped(signum, _frame):
-        raise Stopped()
+        raise Stopped(f"stopped by {signal.Signals(signum).name}")
 
     signal.signal(signal.SIGINT, raise_stopped)
     signal.signal(signal.SIGTERM, raise_stopped)
@@ -204,8 +204,10 @@ def sign_in(sub: str, sid: str, argv: list[str], manifest, work: pathlib.Path) -
     state = None
 
     def step(n: int, sid_: str, name: str, status: str, detail) -> None:
+        # A step line's detail is always a string; the state data's may
+        # be null.
         steps.append({"id": sid_, "title": name, "status": status, "detail": detail})
-        emit({"event": "step", "id": sid_, "n": n, "status": status, "detail": detail})
+        emit({"event": "step", "id": sid_, "n": n, "status": status, "detail": detail or ""})
         say(f"  {n}. {name:<30}{status:<9}{detail or ''}")
 
     if not known:
@@ -241,13 +243,13 @@ def sign_in(sub: str, sid: str, argv: list[str], manifest, work: pathlib.Path) -
                 state = "not signed in" if failed else "signed in"
             else:
                 state = "sign-out incomplete" if failed else "signed out"
-        except Stopped:
+        except Stopped as how:
             state = "stopped"
             done = {s["id"] for s in steps}
             for n, (i, t) in enumerate(plan, 1):
                 if i not in done:
-                    step(n, i, t, "stopped" if not any(s["status"] == "stopped" for s in steps)
-                         else "skipped", None)
+                    first = not any(s["status"] == "stopped" for s in steps)
+                    step(n, i, t, "stopped" if first else "skipped", str(how) if first else None)
     data = {"state": state, "service": sid, "steps": steps, "refused": None,
             "lines": [refusal] if refusal else (["No sign-in was saved."] if state != "signed in" else
                                                 ["The access token lasts 1 h and refreshes on its own."]),
