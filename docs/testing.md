@@ -264,6 +264,16 @@ Tests use Swift Testing (`@Suite` / `@Test` / `#expect`). Conventions:
   `UsageTestSupport.swift`). Never busy-wait or `sleep` in a test.
 - Timing tests use tolerances, not exact comparisons; assert a window or
   an ordering, not a wall-clock value.
+- Never put a stopwatch on a call that answers through
+  `DispatchQueue.global()` (a deadline, `asyncAfter`, `group.notify`).
+  The tests run on the cooperative pool at that queue's QoS, one thread
+  per core, and while every pool thread is busy the queue gets no thread
+  of its own: on the 3-core CI runner a 0.5 s deadline fired 9 to 30
+  seconds late while the whole suite was starting. To test a deadline,
+  make the child hang until the code under test stops it, so the call
+  coming back is the proof, and stop the child yourself at `gateTimeout`
+  so a broken deadline fails the test instead of hanging it (`Rescue` in
+  `ProcessRunnerTests.swift`).
 - Fixtures that feed `SweClient` and the parsers live under
   `Tests/SWECoreTests/Fixtures/`.
 - Temporary folders come from `TempDir` (`LedgerTestSupport.swift`), which
