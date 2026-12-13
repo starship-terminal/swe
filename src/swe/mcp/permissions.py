@@ -785,7 +785,8 @@ def read_ledger(path: Path | None = None) -> dict[str, list[str]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # RecursionError: JSON nested deeper than the decoder goes.
         raise CorruptConfigurationError(
             f"Cannot read {path} ({exc}): it records the allow rules swe wrote. "
             "Fix the file, or remove it to treat every rule in place as your own.") from exc

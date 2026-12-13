@@ -2762,14 +2762,18 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     # As for a rule file that cannot be read: nothing was
                     # written, what sync owned is still sync's, and
                     # ``added`` and ``removed`` say what was not done, as
-                    # far as the entries read at the start can tell. Every
-                    # rule the ledger holds that is wanted no longer counts
-                    # as not removed, whether or not those entries show it.
-                    perm_wanted = perm_format.rules(perm_plan)
+                    # far as the entries read at the start can tell.
                     perm_change.unwritable = str(perm_path)
                     perm_change.note = perm_blocked
                     perm_change.ours = sorted(set(perm_ledger.get(target, [])))
-                    perm_change.removed = sorted(set(perm_change.ours) - perm_wanted)
+                    if perm_format.writes_servers():
+                        # The rules are in the file that cannot be read, so
+                        # which of them it still holds is unknown: every one
+                        # the ledger holds that is wanted no longer counts
+                        # as not removed. A rule file of its own was read,
+                        # and a rule it no longer holds is not reported.
+                        perm_change.removed = sorted(
+                            set(perm_change.ours) - perm_format.rules(perm_plan))
             perm_servers_changed = bool(perm_change and perm_change.changed
                                         and perm_format.writes_servers())
             row = None

@@ -760,6 +760,39 @@ class SyncTest(unittest.TestCase):
             save_codex_servers({"api": {"command": "café"}, "b": {"command": "x"}}, self.codex)
         self.assertEqual(asked, ["utf-8", "utf-8"])
 
+    def test_a_rule_the_file_no_longer_holds_is_not_reported_as_left_in_place(self):
+        # Claude Code keeps its rules in a file of their own, which still
+        # reads when the servers file does not. The user took the rule
+        # out by hand: nothing is left in force, so the run does not fail
+        # over it.
+        self.run_sync(targets=("claude",))
+        self.settings.write_text("{}\n")
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        real = self.cli._gate_plan
+        landed = []
+
+        def half_edit(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.claude.write_text("{ half edited")
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", half_edit):
+            code, said, _ = self.command(targets=("claude",))
+        self.assertEqual(landed, [True])
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("without a prompt", said)
+        self.assertIn("cannot be read", said)
+
+    def test_a_ledger_nested_too_deep_to_parse_is_one_that_cannot_be_read(self):
+        from swe.configuration import CorruptConfigurationError
+
+        ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text("[" * 100000 + "]" * 100000)
+        with self.assertRaises(CorruptConfigurationError):
+            permissions.read_ledger()
+        self.assertEqual(permissions.load_ledger(), {})
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote
