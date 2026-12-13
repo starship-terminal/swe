@@ -1122,8 +1122,20 @@ class Catalog:
         apart, a refresh landing between them could pair rows that lack
         a harness with a loading list that no longer names it, and a
         client would drop the rows it held."""
+        rows, loading, _held = self.rows_loading_held()
+        return rows, loading
+
+    def rows_loading_held(self) -> tuple[list[dict], list[str], set[str]]:
+        """``rows_and_loading`` plus the satellite rows kept while their
+        harness loads (``is_held``), all from one refresh."""
         with self._meta_lock:
-            return self.rows(), self.loading_harnesses()
+            return self.rows(), self.loading_harnesses(), set(self._held)
+
+    def is_held(self, key: str) -> bool:
+        """Whether ``key`` is a satellite row the hub kept while the
+        satellite can't read its harness: listed, but nothing on that
+        machine can act on it now."""
+        return key in self._held
 
     def loading_harnesses(self) -> list[str]:
         """The harnesses whose sessions the rows may lack because no read
@@ -1317,8 +1329,10 @@ class Catalog:
         cutoff = now - INBOX_MAX_AGE_S
         midnight = _local_midnight(now)
         items = []
-        held = self._held
-        for _key, _s, row, status in self._rows:
+        # The kept keys and the rows from one refresh.
+        with self._meta_lock:
+            held, table = self._held, self._rows
+        for _key, _s, row, status in table:
             # A kept row says nothing about a prompt: the request stays
             # pending, so the satellite's next full read brings it back.
             rid = None if row["key"] in held else pending.get(row["key"])

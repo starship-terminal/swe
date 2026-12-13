@@ -694,6 +694,57 @@ class TestCatalogFailedReads(unittest.TestCase):
                               loading_harnesses="claude")[0], 200)
         self.assertIsNone(self.cat.row_for("claude:a@sat1"))
 
+    def test_a_kept_satellite_row_takes_only_hub_side_writes(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        push([{"key": "claude:a", "ownership": "attached", "mode": "tmux"},
+              {"key": "codex:b"}])
+        events = []
+        real_emit = self.srv.state.emit
+        self.srv.state.emit = lambda k, e: (events.append((k, e)),
+                                             real_emit(k, e))[1]
+        push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        key = "claude:a@sat1"
+        self.assertTrue(self.cat.is_held(key))
+        # The open chat hears the demotion.
+        self.assertIn((key, "observed"), [
+            (k, e["data"].get("ownership")) for k, e in events
+            if e.get("type") == "session.ownership"])
+        for action, body in (("message", {"text": "hi"}),
+                             ("control", {"op": "attach"}),
+                             ("fork", {"prompt": "go"})):
+            status, data = self.srv.request(
+                "POST", f"/v1/sessions/{key}/{action}", body=body,
+                headers=self.auth)
+            self.assertEqual(status, 425, (action, data))
+            self.assertEqual(json.loads(data)["error"]["code"],
+                             "catalog_loading")
+        # The hub's own records about it still take writes.
+        status, data = self.srv.request(
+            "POST", f"/v1/sessions/{key}/pin", body={"pinned": True},
+            headers=self.auth)
+        self.assertEqual(status, 200, data)
+        # A pending approval on it isn't one in the web list or inbox.
+        self.srv.state.pending_approvals[key] = "r1"
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        row = next(r for r in json.loads(data)["sessions"] if r["key"] == key)
+        self.assertNotEqual(row.get("status"), "approval")
+        self.assertNotIn(key, [i["key"] for i in self.cat.inbox(
+            pending=self.srv.state.pending_approvals)])
+
+    def test_the_inbox_reads_held_keys_and_rows_together(self):
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(target=lambda: got.append(self.cat.inbox()))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [[]])
+
     def test_hub_answers_catalog_loading_for_a_harness_never_read(self):
         state = self.srv.state
         state._catalog_running = True

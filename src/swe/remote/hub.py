@@ -2786,7 +2786,9 @@ class _Handler(BaseHTTPRequestHandler):
                     "the hub is still reading its sessions; try again "
                     "shortly")
                 return
-            rows, loading = self._state.rows_and_loading()
+            rows, loading, held = self._state.catalog.rows_loading_held()
+            if not self._state._catalog_running:
+                loading = []
             try:
                 self._state.expire_pending_approvals()
                 body = self._state.webapp.sessions(
@@ -2794,7 +2796,11 @@ class _Handler(BaseHTTPRequestHandler):
                     hub_machine_id=self._state.machine_id,
                     machines=catalog_mod.load_machines(self._state.home),
                     rescan=str((args.get("rescan") or [""])[0]) in {"1", "true"},
-                    pending=self._state.pending_approvals,
+                    # A kept satellite row is no evidence of a waiting
+                    # approval (as in the inbox).
+                    pending={k: v for k, v in
+                             dict(self._state.pending_approvals).items()
+                             if k not in held},
                 )
             except (OSError, sqlite3.Error) as exc:
                 self._send_error(503, "ledger_unavailable", str(exc))
@@ -3119,22 +3125,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if not self._require_machine(device_id, mid):
                 return
-            # Snapshot ownership before the merge so attach/detach done
-            # on the satellite surfaces as an event the clients react to.
-            before = {
-                protocol.remote_key(mid, str(r.get("key") or "")):
-                    r.get("ownership")
-                for r in rows if isinstance(r, dict)
-            }
+            loading = body.get("loading_harnesses")
+            loading = [str(h) for h in loading if isinstance(h, str)] \
+                if isinstance(loading, list) else None
+            # Ownership as merged (a row kept while its harness loads is
+            # observed) against the catalog's, read before the refresh
+            # below, so attach/detach done on the satellite, and a kept
+            # row's demotion, surface as events the clients react to.
+            merged = catalog_mod.merge_remote_rows(
+                self._state.home, mid, rows, loading=loading)
+            before = {str(r.get("key") or ""): r.get("ownership")
+                      for r in merged}
             old = {
                 k: (self._state.catalog.row_for(k) or {}).get("ownership")
                 for k in before
             }
-            loading = body.get("loading_harnesses")
-            loading = [str(h) for h in loading if isinstance(h, str)] \
-                if isinstance(loading, list) else None
-            catalog_mod.merge_remote_rows(self._state.home, mid, rows,
-                                          loading=loading)
             stored = "slash" in body and slash.save_satellite(
                 self._state.home, mid, body["slash"])
             self._state.catalog.refresh()
@@ -3237,6 +3242,19 @@ class _Handler(BaseHTTPRequestHandler):
             key = unquote(key_part)
             row = self._known_row(key, write=True)
             if row is None:
+                return
+            # A satellite row the hub kept while that machine can't read
+            # its harness: only the hub's own records about it (pin,
+            # name, read cursor, task link) are written now. Anything
+            # for the satellite (a message, attach, fork, detach, ...)
+            # waits for its next full read: 425, nothing stored, ask
+            # again, as before the first read.
+            if self._state.catalog.is_held(key) and action not in {
+                    *sessionmeta.ACTIONS, "read", "task"}:
+                self._send_error(
+                    425, "catalog_loading",
+                    "the machine running this session is still reading "
+                    "it; try again shortly")
                 return
             if action == "fork":  # hub or satellite: fork.py routes it
                 self._send_json(*fork_mod.request(
