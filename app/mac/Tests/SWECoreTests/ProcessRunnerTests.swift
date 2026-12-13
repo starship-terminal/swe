@@ -141,6 +141,25 @@ import Testing
     }
 }
 
+/// How long a child these tests call hung sleeps, in seconds: far longer
+/// than any test waits, and finite only so that a test process killed
+/// mid-run does not leave it behind for good.
+///
+/// The timeout tests below put no stopwatch on the call. A deadline's
+/// block goes to the default-QoS global queue, and the tests run on the
+/// cooperative pool at that same QoS, one thread per core. While every
+/// pool thread is busy, as when the whole suite starts at once, that
+/// queue gets no thread of its own: on the 3-core CI runner a 0.5 s
+/// deadline fired 9 to 30 s late, with its child up within 30 ms. A
+/// stopwatch on the call measured that wait, not the deadline, and its
+/// 20 s bound failed four nightly runs in two weeks.
+///
+/// What a test has to show is an order: the deadline ended the call, and
+/// the child did not end it by ending itself. So the child hangs, and
+/// the call can only come back because the deadline worked. `Rescue`
+/// covers a deadline that does not.
+private let hungSeconds = 600
+
 @Suite struct ProcessRunnerTimeoutTests {
     let env = ["PATH": "/usr/bin:/bin"]
 
@@ -148,33 +167,35 @@ import Testing
     /// race the timeout report, and about one run in a hundred answered
     /// with the SIGTERM status instead of throwing.
     @Test func aRunThatNeverFinishesIsStoppedAtTheDeadline() async throws {
+        let temp = try TempDir()
         let runner = ProcessRunner(executable: "/bin/sh", environment: env)
-        let started = Date()
+        let rescue = Rescue(stopping: "child.pid", in: temp)
         await #expect(throws: SweError.timedOut) {
-            try await runner.run(["-c", "exec sleep 30"], input: nil,
+            try await runner.run(["-c", hang(reportingTo: "child.pid", in: temp)], input: nil,
                                  timeout: .milliseconds(500))
         }
-        // The bound catches a hang, not latency: it sits under the
-        // child's 30s sleep, so a broken timeout still fails while a
-        // starved CI runner cannot trip it.
-        #expect(Date().timeIntervalSince(started) < 20)
+        let rescued = await rescue.wasNeeded()
+        #expect(!rescued, "the deadline never stopped the child")
     }
 
     @Test func aGrandchildHoldingThePipeStillTimesOut() async throws {
         // sh exits at once, but the sleep it spawned keeps the stdout
-        // pipe open, so the readers would wait on EOF forever. The
-        // deadline resumes the call anyway.
+        // pipe open, so the readers would wait on EOF for as long as it
+        // runs. The deadline resumes the call anyway.
         let temp = try TempDir()
         let runner = ProcessRunner(executable: "/bin/sh", environment: env)
-        let started = Date()
+        let rescue = Rescue(stopping: "sleep.pid", in: temp)
         await #expect(throws: SweError.timedOut) {
-            try await runner.run(["-c", "sleep 30 & " + writePid("$!", to: "sleep.pid", in: temp) + "; exit 0"],
+            try await runner.run(["-c", "sleep \(hungSeconds) & " + writePid("$!", to: "sleep.pid", in: temp) + "; exit 0"],
                                  input: nil, timeout: .milliseconds(500))
         }
-        #expect(Date().timeIntervalSince(started) < 20)
+        let rescued = await rescue.wasNeeded()
+        #expect(!rescued, "the call waited for the pipe the sleep holds")
         // sh had exited, so nothing swept the sleep: end it here rather
-        // than leave it running for half a minute after the suite.
-        if let pid = await pid(in: "sleep.pid", of: temp), isLive(pid) { kill(pid, SIGKILL) }
+        // than leave it running after the suite. No waiting for the
+        // file: a deadline that caught sh still running stopped it
+        // before it wrote one, and the sleep with it.
+        if let pid = writtenPid(in: "sleep.pid", of: temp), isLive(pid) { kill(pid, SIGKILL) }
     }
 
     @Test func aTimeoutStopsTheWholeCommandTree() async throws {
@@ -208,13 +229,15 @@ import Testing
     @Test func aTimeoutRidesThroughTheProtocolOverload() async throws {
         // The two-argument requirement forwards to the bounded one, so
         // every existing call site is covered without naming a deadline.
+        let temp = try TempDir()
         let runner = ProcessRunner(executable: "/bin/sh", environment: env,
                                    defaultTimeout: .milliseconds(500))
-        let started = Date()
+        let rescue = Rescue(stopping: "child.pid", in: temp)
         await #expect(throws: SweError.timedOut) {
-            try await runner.run(["-c", "exec sleep 30"], input: nil)
+            try await runner.run(["-c", hang(reportingTo: "child.pid", in: temp)], input: nil)
         }
-        #expect(Date().timeIntervalSince(started) < 20)
+        let rescued = await rescue.wasNeeded()
+        #expect(!rescued, "the default deadline never stopped the child")
     }
 }
 
@@ -225,19 +248,28 @@ import Testing
 @Suite struct LoginShellTimeoutTests {
     private let sh = "/bin/sh"
 
-    @Test func aShellThatHangsFallsBackWithinTheTimeLimit() async throws {
+    @Test func aShellThatHangsFallsBackAtTheTimeLimit() async throws {
+        // The answer cannot tell a deadline from a shell that ended by
+        // itself: both give back the base PATH. The stub hangs (see
+        // `hungSeconds`), so the call can only come back because the
+        // deadline stopped the shell.
         let temp = try TempDir()
         let shell = temp.path("slow-shell")
-        try "#!/bin/sh\nsleep 30\n".write(to: shell, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\n\(hang(reportingTo: "shell.pid", in: temp))\n"
+            .write(to: shell, atomically: true, encoding: .utf8)
+        let rescue = Rescue(stopping: "shell.pid", in: temp)
 
-        let started = Date()
-        let env = await LoginShell.resolve(shell: shell.path, base: ["PATH": "/usr/bin:/bin"], timeout: .milliseconds(500),
-                                           deadline: .wallClock, interpreter: sh)
-        // The bound catches a hang, not latency: it sits under the
-        // shell's 30s sleep, so a broken timeout still fails while a
-        // starved CI runner cannot trip it.
-        #expect(Date().timeIntervalSince(started) < 20)
+        let env = await LoginShell.resolve(shell: shell.path, base: ["PATH": "/usr/bin:/bin"],
+                                           timeout: .milliseconds(500),
+                                           deadline: .wallClockThenOnce(["shell.pid"], appearIn: temp),
+                                           interpreter: sh)
+        let rescued = await rescue.wasNeeded()
+        #expect(!rescued, "the deadline never ended the call")
         #expect(env["PATH"] == "/usr/bin:/bin")
+        let shellPid = try #require(writtenPid(in: "shell.pid", of: temp))
+        let stopped = await processEnds(shellPid)
+        if !stopped { killTree(shellPid) }
+        #expect(stopped, "the shell outlived its deadline")
     }
 
     @Test func aShellThatIgnoresSIGTERMIsKilledAtTheTimeout() async throws {
@@ -403,11 +435,45 @@ private func writePid(_ value: String, to name: String, in temp: TempDir) -> Str
 /// The pid written by `writePid`, once the file appears; nil if it never
 /// does or holds no pid.
 private func pid(in name: String, of temp: TempDir) async -> pid_t? {
-    guard await fileAppears(name, in: temp.url),
-          let text = try? String(contentsOf: temp.path(name), encoding: .utf8),
+    guard await fileAppears(name, in: temp.url) else { return nil }
+    return writtenPid(in: name, of: temp)
+}
+
+/// The pid `writePid` has written by now, without waiting for the file.
+private func writtenPid(in name: String, of temp: TempDir) -> pid_t? {
+    guard let text = try? String(contentsOf: temp.path(name), encoding: .utf8),
           let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
     else { return nil }
     return pid
+}
+
+/// A shell command that reports its own pid to `name` and then hangs: it
+/// becomes a sleep of `hungSeconds`, under that same pid.
+private func hang(reportingTo name: String, in temp: TempDir) -> String {
+    writePid("$$", to: name, in: temp) + "; exec sleep \(hungSeconds)"
+}
+
+/// Stops a hung child at `gateTimeout`, which lets the call waiting on
+/// it end, so a deadline that does not work fails its test instead of
+/// hanging the suite.
+private struct Rescue {
+    private let task: Task<Bool, any Error>
+
+    /// `name` is the file the child reports its pid to.
+    init(stopping name: String, in temp: TempDir) {
+        task = Task {
+            try await Task.sleep(for: gateTimeout)
+            if let stuck = await pid(in: name, of: temp) { killTree(stuck) }
+            return true
+        }
+    }
+
+    /// Ask once the call under test is back: true if the child had to
+    /// be stopped here to get it back.
+    func wasNeeded() async -> Bool {
+        task.cancel()
+        return (try? await task.value) ?? false
+    }
 }
 
 extension DeadlineTimer {
@@ -428,6 +494,19 @@ extension DeadlineTimer {
                 for name in names { _ = await fileAppears(name, in: temp.url) }
                 DispatchQueue.global().async(execute: fire.item)
             }
+        }
+    }
+
+    /// The production countdown on the wall clock, and then `once`: for
+    /// a test of the real timer whose child has to be up before the
+    /// deadline's work runs. A starved machine can take longer than the
+    /// timeout to start the child at all, and a deadline that fires
+    /// first finds nothing to stop.
+    static func wallClockThenOnce(_ names: [String], appearIn temp: TempDir) -> DeadlineTimer {
+        DeadlineTimer { timeout, item in
+            DeadlineTimer.wallClock.arm(timeout, DispatchWorkItem {
+                DeadlineTimer.once(names, appearIn: temp).arm(timeout, item)
+            })
         }
     }
 }
