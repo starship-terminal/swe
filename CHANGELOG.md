@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-13
+
 ### Added
 
 - **The Warp-Gate page and Mac app follow an expose change with the allow-rules sync.** A service sheet's "How agents see it" ran `swe mcp gateway set` and dropped the sync its reply names, so in `single` mode the allow rules `swe mcp sync` writes (G36) stayed on the old setting. Now a reply with a `sync` opens its preview, "Update the allow rules", and until it runs the strip says "A service's setting changed, so the harness allow rules are out of date." and offers Finish the sync, the same owed state a share or mode change whose sync stopped leaves. The web page's `gateway_set` passes on `changed` and `sync`. On the Mac, while a sync for one service is still owed, an expose change waits for it, as Add does.
@@ -87,10 +89,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not answer). A version with no release page no longer shows
   stray brackets, as in "[1.1.0]". Heading anchors are unchanged. A
   version written up but never tagged is headed `X.Y.Z - Unreleased`
-  and shows the same "Not released yet" mark in place of a date; 1.2.4
-  is one, and its entry now says so instead of claiming a release.
+  and shows the same "Not released yet" mark in place of a date.
 
 ### Fixed
+
+- **1.2.4 ships the builds 1.2.3 could not.** The 1.2.3 tag has no
+  wheel, DMG or appcast: its release run stopped at two test jobs
+  (test stubs the Nix sandbox could not start, and Mac unit tests that
+  blocked every test thread on a 3-core runner). Both are test fixes
+  with no change to the product, and both checks now run on pull
+  requests. Everything listed under 1.2.3 first ships in 1.2.4, along
+  with everything merged since: 1.2.4 was written up on 2026-11-15 and
+  not tagged until 2026-12-13, so 1.2.2 stayed the newest release in
+  between.
 
 - **swe shares a hosted service, as warp-gate does.** `swe mcp gateway share` refused any hub entry reached at a URL ("only stdio servers can be shared"), so a hosted service unshared in swe could not be shared again from swe, and the web and Mac Warp-Gate views listed it under "Not through the gate: Reached at a URL". Share now takes a URL entry warp-gate serves, and the views list it with the other services, its On switch working. A URL marked `type: sse`, or one with its own `oauth` key that warp-gate does not sign in to (`gateway.services.<name>.auth`), is still refused, and `share` says why: the old SSE transport, or the sign-in to run with `warp-gate login <name>`. The views show that reason under "Not through the gate", from the same rule `swe mcp gateway services --json` now applies to warp-gate's rows.
 
@@ -125,20 +136,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Opening a stranger's fork PR no longer runs its project config on the hub.** Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (`POST /v1/pulls/<o>/<r>/<n>/open`) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying `.claude/settings.json` hooks or a `.mcp.json` server ran them on the hub, the machine that holds `~/.swe/secrets`, after one tap. The open now starts nothing, and makes no checkout, unless the PR's head branch lives in the repo itself, or its author is the repo's owner, an org member or a collaborator and the branch lives in the author's own fork (the head repo's owner is the author's login, ignoring case). A maintainer who reopens a contributor's branch as their own PR does not count, since the contributor can still push to it; neither does a deleted fork. Any other PR, or one the hub can't read, fails with a note pointing at `swe gh pr worktree` to review it by hand. `POST /v1/sessions` (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering `409 untrusted_checkout`; the hub also recognises a checkout spelled in another case on a case-insensitive disk. A satellite running an older swe would ignore the check, so the hub hands an unacknowledged launch whose folder path reads as a PR checkout only to a command stream the satellite opened with `checkout_gate=1`; otherwise the launch fails with a note to update swe there, even when it was queued before the satellite downgraded. The `checkout_gate` a satellite reports when it registers only lets `POST /v1/sessions` refuse such a launch at once. Both routes take `trust_checkout: true` as the owner's explicit word to go ahead anyway; the clients send it only from the confirm described next. `GET /v1/pulls/<o>/<r>/<n>` gains `checkout_trusted`, so a client can warn before it opens, and `cross_repository` and `head_owner`, which `swe gh pr view --json` now reports too.
 
 - **Opening a fork PR in a session asks first, on every client.** A harness runs a checkout's hooks and MCP servers as it starts, and a fork's branch is whatever the fork's owner pushed. The hub already refuses to start an agent in such a checkout without the owner's word; the clients now ask for that word instead of failing. On a PR whose branch lives in a fork (unless its author is the repo's owner, a member or a collaborator and the fork is the author's own), or one that could not be read, Start shows a confirm that names the author, the fork's owner, the harness and the machine it would run on, with Cancel and "Open anyway": inline in the web app's Open in session panel and its Tasks page, and as a dialog on the iPhone's Pulls tab and Tasks tab and the Mac's Tasks page. Only "Open anyway" sends `trust_checkout: true`, and nothing is checked out before it. A trusted PR opens exactly as before, with no extra step and no new key in its request. The Mac app's Repositories page was not covered by the hub's check, because it makes the checkout and types `cd <checkout> && <harness>` into your terminal itself: it now reads the PR first and shows the same confirm before it makes the checkout. For that, `swe gh pr view --json` reports `checkout_trusted`, the hub's rule computed by swe (the author's association is read only when the head branch is not in the repo). A swe or hub too old to report the flag reads as untrusted, so the confirm appears.
-
-## 1.2.4 - Unreleased
-
-### Fixed
-
-- **1.2.4 is not released yet, and 1.2.2 is the newest release you can
-  install.** 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
-  could not, but no `v1.2.4` tag was pushed, so it has no wheel, DMG or
-  appcast either. The 1.2.3 tag has none because its release run
-  stopped at two test jobs (test stubs the Nix sandbox could not start,
-  and Mac unit tests that blocked every test thread on a 3-core
-  runner). Both are test fixes with no change to the product, and both
-  checks now run on pull requests. Everything listed under 1.2.3 and
-  under Unreleased first ships in the next release.
 
 ## [1.2.3] - 2026-11-15
 
@@ -6186,7 +6183,8 @@ service / model layering, tests with an 84% coverage floor).
 - Stdlib-only core; optional FastMCP server extra for session history MCP tool
 - Test suite (15 unit tests) with isolated `$HOME` fixtures
 
-[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/starship-terminal/swe/releases/tag/v1.2.4
 [1.2.3]: https://github.com/starship-terminal/swe/releases/tag/v1.2.3
 [1.2.2]: https://github.com/starship-terminal/swe/releases/tag/v1.2.2
 [1.2.1]: https://github.com/starship-terminal/swe/releases/tag/v1.2.1
