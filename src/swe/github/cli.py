@@ -1359,6 +1359,12 @@ def _cmd_pr_view(ref: str, opts: dict, json_view: bool) -> int:
         return 1
     detail = _pr_detail(result.data, repo)
     if json_view:
+        # Whether an agent may start in this PR's checkout without the
+        # owner's word: the Mac app's Open in session asks first when
+        # this is false. pulls imports this module, so the import is
+        # function-local.
+        from swe.github import pulls
+        detail["checkout_trusted"] = pulls.view_trusted(repo, detail)
         return emit({**_env_emit(env), "repo": repo, "status": "ok",
                      "pr": detail})
     _render_pr_detail(detail)

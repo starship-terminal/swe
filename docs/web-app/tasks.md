@@ -144,7 +144,12 @@ filters `/v1/sessions` (active first, then last-active) and posts
 `{task_ref}` to `POST /v1/sessions/{key}/task`; a session already
 linked to this task is left out, one linked to another task is still
 offerable. Both writes use the same bearer and Origin checks as every
-`/v1` route.
+`/v1` route. A pull task reads `GET /v1/pulls/<o>/<r>/<n>` while the panel
+fills in, and Start on a PR whose `checkout_trusted` is not true shows
+the Repositories sheet's confirm in the panel before anything is
+posted ([Repositories](repositories.md), Open in session); only its
+Open anyway posts, with `trust_checkout: true`. An issue resolves on a
+branch of the repo itself and never asks.
 
 **Blocked and stale.** A blocked source still serves its stored rows
 under a "Last known state" note: GitHub shows the shared setup card
