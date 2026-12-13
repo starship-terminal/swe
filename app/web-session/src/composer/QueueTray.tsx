@@ -376,11 +376,20 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
   const expanded = open || editing;
 
   return (
-    // It gives way before a waiting request's dock does (shrink-4): its list shrinks and scrolls, down to the strip (min-h-10.5: py-1, h-8, the border).
-    <div className="sv-enter sv-glass pointer-events-auto flex min-h-10.5 shrink-4 flex-col overflow-clip rounded-glass px-1.5 py-1 shadow-sm" data-tray="queued">
-      {orphans.map(([id, edit]) => (
-        <Orphan key={id} edit={edit} id={id} onKeep={onKeep} setEdit={setEdit} store={store} />
-      ))}
+    // It gives way before a waiting request's dock does (shrink-4): its list shrinks and scrolls, down to the strip (min-h-10.5: py-1, h-8,
+    // the border). Unsaved edits of messages that left the queue scroll in an area of their own that keeps at least 4 rem, so their
+    // buttons can always be reached (min-h-25: that area, the strip and the padding).
+    <div
+      className={cx("sv-enter sv-glass pointer-events-auto flex shrink-4 flex-col overflow-clip rounded-glass px-1.5 py-1 shadow-sm", orphans.length > 0 ? "min-h-25" : "min-h-10.5")}
+      data-tray="queued"
+    >
+      {orphans.length > 0 ? (
+        <div className="flex max-h-44 min-h-16 shrink flex-col overflow-y-auto" data-orphans>
+          {orphans.map(([id, edit]) => (
+            <Orphan key={id} edit={edit} id={id} onKeep={onKeep} setEdit={setEdit} store={store} />
+          ))}
+        </div>
+      ) : null}
       {queue.length > 0 ? (
         <>
           <div className="sv-collapse min-h-0" data-open={expanded} id="sv-queue-list" inert={!expanded}>

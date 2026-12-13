@@ -14,7 +14,11 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = readFileSync(join(here, "layout-checks.js"), "utf8");
-const range = (from, to, step) => Array.from({ length: Math.floor((from - to) / step) + 1 }, (_, i) => from - i * step);
+/** Widths from `from` down to `to` by `step`, ending on `to` itself. */
+const range = (from, to, step) => {
+  const widths = Array.from({ length: Math.floor((from - to) / step) + 1 }, (_, i) => from - i * step);
+  return widths.at(-1) === to ? widths : [...widths, to];
+};
 
 export const CHECKS = [
   // A waiting request's answers stay whole above the bar, with the queued tray open, down to a 390x600 view (G13, 2026-12-13).
@@ -99,7 +103,8 @@ try {
       await sleep(16);
     }
     if (check.drag) await sleep(600);
-    const result = await evaluate(`window.__layout.${check.run}.then ? window.__layout.${check.run}.then(JSON.stringify) : JSON.stringify(window.__layout.${check.run})`);
+    // Run once; `await` takes a check that returns a value and one that returns a promise alike.
+    const result = await evaluate(`(async () => JSON.stringify(await window.__layout.${check.run}))()`);
     const ok = typeof result === "string" && result.includes('"ok":true');
     if (!ok) failed = true;
     console.log(`${ok ? "PASS" : "FAIL"} ${check.name} (Chrome) ${result}`);

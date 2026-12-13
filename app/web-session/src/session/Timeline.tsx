@@ -87,6 +87,7 @@ export function Timeline({ store }: { store: SessionStore }) {
   const planAt = useSessionStore(store, (s) => s.session.planAt);
   const tasks = useSessionStore(store, (s) => s.session.tasks);
   const caps = useSessionStore(store, (s) => s.session.caps);
+  const pending = useSessionStore(store, (s) => s.session.pending);
 
   // A send the hub holds in its queue is drawn by the composer's queued tray (G13), not twice.
   const sends = useMemo(() => {
@@ -98,8 +99,8 @@ export function Timeline({ store }: { store: SessionStore }) {
   const changeSets = useSessionStore(store, (s) => s.session.changeSets);
   const checkpoints = useSessionStore(store, (s) => s.session.checkpoints);
   const rows = useMemo(
-    () => buildRows({ items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints }, sends),
-    [items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints, sends],
+    () => buildRows({ items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints, pending }, sends),
+    [items, live, turns, stopped, openTurn, phase, plan, planAt, tasks, caps, changeSets, checkpoints, pending, sends],
   );
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);

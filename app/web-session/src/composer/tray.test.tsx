@@ -136,6 +136,9 @@ describe("the queued tray", () => {
     });
     await feed(m, queue(20)); // it was sent meanwhile
     const orphan = q(m.el, "[data-orphan]") as HTMLElement;
+    // It scrolls in an area of its own that keeps 4 rem, so its buttons stay reachable when the tray is squeezed.
+    expect(Array.from((orphan.closest("[data-orphans]") as HTMLElement).classList)).toEqual(expect.arrayContaining(["min-h-16", "overflow-y-auto"]));
+    expect((q(m.el, "[data-tray]") as HTMLElement).classList.contains("min-h-25")).toBe(true);
     expect(text(orphan)).toContain("left the queue before your edit was saved");
     expect(text(orphan)).toContain("then lint it, strictly");
     await click(btn(m, "Move to the message box"));

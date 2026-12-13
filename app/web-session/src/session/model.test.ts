@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { emptySession, reduceAll, type Frame, type SendView, type SessionState, type TimelineItem, type TurnInfo } from "../core";
+import { emptySession, reduceAll, type Frame, type RequestEvent, type SendView, type SessionState, type TimelineItem, type TurnInfo } from "../core";
 import { loadFixture } from "../core/test-support";
 import { subject } from "./Timeline";
 import { buildRows, rowIdentity, rowLabels, rowsEqual, visibleSends, type Row, type TimelineInput } from "./model";
@@ -350,8 +350,17 @@ describe("the time a work group says it worked", () => {
 
   it("counts a request still open up to now", () => {
     const items = [tool(2, "t1", { ts: 0, completedAt: 100 }), request(3, 40, "t1"), msg(6, "t1", "assistant")];
-    const [group] = groups(buildRows(input(items, { now: 70 }), []));
+    const open = [(items[1] as unknown as { event: RequestEvent }).event];
+    const [group] = groups(buildRows(input(items, { now: 70, pending: open }), []));
     expect(group?.waited).toBe(30);
     expect(group?.span).toBe(70);
+  });
+
+  it("does not count a request whose answer this client never loaded as a wait", () => {
+    // Older history brought the request; its answer came before the snapshot and is not held. It is not open either.
+    const items = [tool(2, "t1", { ts: 0, completedAt: 100 }), request(3, 40, "t1"), msg(6, "t1", "assistant")];
+    const [group] = groups(buildRows(input(items, { now: 5000, pending: [] }), []));
+    expect(group?.waited).toBe(0);
+    expect(group?.span).toBe(100);
   });
 });

@@ -389,6 +389,8 @@ describe("the dock's layout when an agent fills it with text", () => {
     // The request's text has an area of its own (it scrolls past 10 rem) that shrinks when the room is short; the dock gives way at its top
     // (justify-end, clipped), so the answers are never cut and nothing depends on where a scroll position is kept.
     expect(scrolling.classList.contains("max-h-40")).toBe(true);
+    // The agent's own choices are answers too: their area keeps 5 rem however short the room.
+    expect(scrolling.classList.contains("min-h-20")).toBe(true);
     expect(Array.from(dock(m).classList)).toEqual(expect.arrayContaining(["min-h-0", "justify-end", "overflow-clip"]));
     expect(scrolling.contains(q(dock(m), "[data-dock-text] ~ *") as Element)).toBe(false);
     expect(scrolling.contains(q(dock(m), "p[tabindex]") as Element)).toBe(false); // the heading is not in the scroll area

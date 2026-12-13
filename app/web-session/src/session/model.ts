@@ -10,6 +10,7 @@ import type {
   ErrorItem,
   LiveText,
   MessageItem,
+  RequestEvent,
   RequestItem,
   SendView,
   SessionState,
@@ -133,11 +134,16 @@ export interface Wait {
   to: number;
 }
 
-/** The waits of the session's requests, sorted and merged where they overlap. */
-export function waitsOf(items: readonly TimelineItem[], now: number = Date.now() / 1000): Wait[] {
+/**
+ * The waits of the session's requests, sorted and merged where they overlap. A request with no answer held is waited on
+ * up to now only while it is open (`open`, the ids of the session's pending requests): one whose answer this client never
+ * loaded (it came before the snapshot, and older history brought the request without it) is no wait at all.
+ */
+export function waitsOf(items: readonly TimelineItem[], now: number = Date.now() / 1000, open: ReadonlySet<string> = new Set()): Wait[] {
   const spans: Wait[] = [];
   for (const item of items) {
     if (item.kind !== "request") continue;
+    if (item.resolution === undefined && !open.has(item.requestId)) continue;
     const to = item.resolution === undefined ? now : item.resolution.ts;
     if (to === undefined || to <= item.ts) continue;
     spans.push({ from: item.ts, to });
@@ -363,6 +369,8 @@ export type TimelineInput = Pick<SessionState, "items" | "live" | "turns" | "sto
   Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps" | "changeSets" | "checkpoints">> & {
     /** Seconds now, for the wait of a request still open (tests pass their own). */
     now?: number;
+    /** The requests still open: only these are waited on up to now. */
+    pending?: readonly RequestEvent[];
   };
 
 /** The last row that is not an anchored one (the plan card, a task): an anchored row never says whether work goes on. */
@@ -384,7 +392,7 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
   const plan = planAnchor({ plan: session.plan ?? null, planAt: session.planAt ?? null, openTurn: session.openTurn });
   const anchors = [...(plan === null ? [] : [plan]), ...taskAnchors({ tasks, items: session.items, caps: session.caps ?? null, phase: session.phase })];
   const runs = segments(merged(items, anchors));
-  const waits = waitsOf(session.items, session.now);
+  const waits = waitsOf(session.items, session.now, new Set((session.pending ?? []).map((request) => request.data.request_id)));
   // A live reply whose turn has no item yet still needs a place: a run of its own turn, or, for text
   // with no turn on it (the protocol allows that, and a legacy session's live text has none), the last run.
   for (const live of session.live) {

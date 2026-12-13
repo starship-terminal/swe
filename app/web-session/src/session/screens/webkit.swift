@@ -29,7 +29,7 @@ let checks: [Check] = [
     Check(name: "answers-tool-queued-390x750", scene: "composer-approval-queued", width: 390, height: 750, run: "answers()"),
     Check(name: "page-fits-long-timeline-390x750", scene: "tasks-long", width: 390, height: 750, run: "pageFits()"),
     Check(name: "end-after-narrowing-1280-to-390", scene: "tasks-long", width: 1280, height: 800, run: "atEnd()",
-          drag: stride(from: 1250, through: 390, by: -30).map { CGFloat($0) }),
+          drag: stride(from: 1250, through: 390, by: -30).map { CGFloat($0) } + [390]),
 ]
 
 let args = Array(CommandLine.arguments.dropFirst())

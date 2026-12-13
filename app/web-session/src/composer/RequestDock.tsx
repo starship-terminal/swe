@@ -334,7 +334,9 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
         {approval ? "Approval needed" : "The agent has a question"}
         {approval || waiting > 0 ? <span className="font-normal text-muted">{`${approval ? ` · ${kind}` : ""}${waiting > 0 ? ` · ${waiting} more waiting` : ""}`}</span> : null}
       </p>
-      <div className={cx(own?.area ?? "max-h-40", "min-h-0 overflow-y-auto")} data-dock-text>
+      {/* The agent's own choices are answers too, and sit in this area: with any, it keeps 5 rem (a choice and a half, so it
+          reads as a list that scrolls), however short the room. */}
+      <div className={cx(own?.area ?? "max-h-40", choices.length > 0 ? "min-h-20" : "min-h-0", "overflow-y-auto")} data-dock-text>
         {own !== undefined ? <own.Body text={event.data.prompt} /> : <Clipped className="mt-1.5" text={event.data.prompt} />}
         <ToolDetails tool={tool} />
         {textQuestion ? (
