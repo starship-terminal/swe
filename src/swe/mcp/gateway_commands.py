@@ -3,7 +3,8 @@ the commands that drive the ``warp-gate`` binary.
 
 The daemon itself is the standalone ``warp-gate`` package
 (``starship-terminal/warp-gate``): it runs each ``"shared": true`` stdio
-server once and serves it as streamable HTTP on 127.0.0.1, at
+server once, or holds the one session to a shared hosted service reached
+at a URL, and serves it as streamable HTTP on 127.0.0.1, at
 ``/mcp/<name>`` and through one endpoint at ``/mcp``, installed as a
 LaunchAgent by ``warp-gate install``. swe keeps the manifest side:
 ``share``/``unshare`` edit ``"shared"`` in mcp.json, ``swe mcp sync``
@@ -13,7 +14,9 @@ endpoint.
 ``services``, ``tools``, ``set``, ``add``, ``update``, ``mode``,
 ``install`` and ``uninstall`` run the ``warp-gate`` found on PATH against
 swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
-it: with no binary on PATH each of them says so and exits 1.
+it: with no binary on PATH each of them says so and exits 1. ``services
+--json`` adds one verdict of swe's own (``judge_service``): an entry
+``share`` refuses is not gateable.
 """
 
 from __future__ import annotations
@@ -130,10 +133,14 @@ def _share(args: list[str], shared: bool) -> int:
         print(c("red", f"not in the hub: {', '.join(unknown)}"), file=sys.stderr)
         return 1
     if shared:
-        remote = [n for n in names if not servers[n].get("command") or servers[n].get("url")]
-        if remote:
-            print(c("red", f"only stdio servers can be shared; reached at a URL: "
-                           f"{', '.join(remote)}"), file=sys.stderr)
+        # A stdio server or a hosted service reached at a URL, whichever
+        # warp-gate would serve once shared (``gw.unservable``).
+        settings = current_settings()
+        refused = [f"{n} {gw.unservable_words(why, n, servers[n])}"
+                   for n, why in ((n, gw.unservable(servers[n], settings, n)) for n in names)
+                   if why]
+        if refused:
+            print(c("red", "cannot share: " + "; ".join(refused)), file=sys.stderr)
             return 1
         risky = [n for n in names if gw.looks_stateful(n, servers[n])]
         if risky and not force:
@@ -411,6 +418,20 @@ def connection_rows(registry: dict | None = None) -> list[dict]:
     return rows
 
 
+def judge_service(row: dict, hub: dict, settings: dict) -> dict:
+    """warp-gate's ``services --json`` row with swe's own verdict on top:
+    a hub entry warp-gate would not serve once shared
+    (``gw.unservable``) is ``gateable: false`` with that word, so a view
+    never offers a switch ``swe mcp gateway share`` refuses. swe only
+    takes gating away: what warp-gate refuses stays refused, with its
+    own reason."""
+    entry = hub.get(row.get("id")) if isinstance(row.get("id"), str) else None
+    if entry is None or row.get("gateable") is False:
+        return row
+    why = gw.unservable(entry, settings, row["id"])
+    return {**row, "gateable": False, "why_not": why} if why else row
+
+
 def _services(args: list[str]) -> int:
     args, json_view = take_json_flag(list(args))
     if args:
@@ -424,6 +445,12 @@ def _services(args: list[str]) -> int:
         return _refuse(str(exc), json_view)
     rows = connection_rows()
     if json_view:
+        from swe.mcp.cli import get_hub_servers
+
+        hub, settings = get_hub_servers(), current_settings()
+        if isinstance(data.get("services"), list):
+            data["services"] = [judge_service(r, hub, settings) if isinstance(r, dict) else r
+                                for r in data["services"]]
         emit({**data, "connected": rows})
         return 1 if status else 0
     code = _pass_on("services", proc)
