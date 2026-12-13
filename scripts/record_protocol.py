@@ -817,6 +817,80 @@ def sc_resume(spawn, work, ctx):
     return [d1, d2, d3]
 
 
+def _ask(answers_for):
+    """An answer to ``can_use_tool``: an AskUserQuestion call allowed
+    with ``answers`` (question text to the answer's text) added to its
+    input, the shape ``claude_wire.question_allow`` sends; anything else
+    denied."""
+    def answer(rid, req):
+        tool_input = req.get("input")
+        if req.get("tool_name") != "AskUserQuestion" \
+                or not isinstance(tool_input, dict):
+            return _deny(rid, req)
+        questions = [q.get("question") for q in tool_input.get("questions")
+                     or () if isinstance(q, dict)]
+        return wire.permission_allow(
+            rid, {**tool_input, "answers": answers_for(questions)})
+    return answer
+
+
+def sc_ask_question(spawn, work, ctx):
+    """AskUserQuestion in ask mode: one single-select question answered
+    with one of its options, then one answered with free text (the
+    terminal's "Other"). Does the model read each answer?"""
+    d = spawn(permission_mode="default")
+    _handshake(d)
+    start = d.mark()
+    result = d.turn(
+        "Use the AskUserQuestion tool to ask me exactly one question, "
+        "'Should I proceed?', with exactly two options labelled Yes and No "
+        "(single select). Once I answer, reply with only the label I chose.",
+        answer=_ask(lambda qs: {q: "No" for q in qs}))
+    ctx["reply_choice"] = result.get("result")
+    d.settle(start)
+    start = d.mark()
+    result = d.turn(
+        "Use the AskUserQuestion tool again to ask me exactly one question, "
+        "'Which color?', with exactly two options labelled Red and Blue. "
+        "Once I answer, reply with only my answer, word for word.",
+        answer=_ask(lambda qs: {q: "Purple" for q in qs}))
+    ctx["reply_other"] = result.get("result")
+    d.settle(start)
+    return [d]
+
+
+def sc_ask_question_multi(spawn, work, ctx):
+    """AskUserQuestion with two questions, one of them multiSelect: the
+    adapter cannot offer that to a device, which can only skip it, so it
+    is denied with the adapter's skip message."""
+    d = spawn(permission_mode="default")
+    _handshake(d)
+    start = d.mark()
+    result = d.turn(
+        "Use the AskUserQuestion tool once, with two questions in that one "
+        "call: 'Which colors do you like?' (multiSelect true, options Red, "
+        "Green and Blue) and 'Which size?' (single select, options Small "
+        "and Large). Once I answer, reply with my answers in one short "
+        "line, or with only 'skipped' if I did not answer.",
+        answer=lambda rid, req: wire.permission_deny(
+            rid, wire.QUESTION_SKIPPED))
+    ctx["reply"] = result.get("result")
+    d.settle(start)
+    return [d]
+
+def sc_set_mode_refused(spawn, work, ctx):
+    """``set_permission_mode`` with a value the CLI does not take: an
+    unknown name, and bypassPermissions in a CLI started without the
+    flag that allows it; then a known one and back. No turn."""
+    d = spawn(permission_mode="default")
+    _handshake(d)
+    for mode in ("nonsense", "bypassPermissions", "acceptEdits", "default"):
+        answer = d.control("set_permission_mode", mode=mode)
+        resp = answer.get("response") or {}
+        ctx[mode] = resp.get("subtype")
+    return [d]
+
+
 def sc_rewind(spawn, work, ctx):
     d = spawn(permission_mode="acceptEdits", persist=True,
               env={"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "true"})
@@ -849,6 +923,9 @@ SCENARIOS = {
     "steer_approval": sc_steer_approval,
     "resume": sc_resume,
     "rewind": sc_rewind,
+    "ask_question": sc_ask_question,
+    "ask_question_multi": sc_ask_question_multi,
+    "set_mode_refused": sc_set_mode_refused,
 }
 
 
