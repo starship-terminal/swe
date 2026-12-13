@@ -12,10 +12,12 @@ import io
 import json
 import os
 import pathlib
+import queue
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -188,9 +190,9 @@ class SignInInProcessTest(unittest.TestCase):
         self.assertIsNone(gc.reached_at({"url": "http://[::1"}))
         self.assertIsNone(gc.reached_at(None))
         data = gc._with_hosts({"services": [{"id": "pd__wispr"}, {"id": "so__hn"}, "odd",
-                                            {"id": "ghost"}]})
+                                            {"id": "ghost"}, {"id": []}, {}]})
         self.assertEqual(data["services"], [{"id": "pd__wispr", "host": "api.example.test"},
-                                            {"id": "so__hn"}, "odd", {"id": "ghost"}])
+                                            {"id": "so__hn"}, "odd", {"id": "ghost"}, {"id": []}, {}])
 
     def test_the_relay_restores_the_signal_handlers(self):
         before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
@@ -235,11 +237,22 @@ class SignInSubprocessTest(unittest.TestCase):
         proc = self.start("login", "pd__wispr", form)
         if form == "--events":
             # The events reach swe's stdout while warp-gate still waits.
+            # A reader thread, so a swe that stops printing fails the test
+            # in 30 s rather than hanging it.
+            lines: queue.Queue = queue.Queue()
+            threading.Thread(target=lambda: lines.put(proc.stdout.readline()) or None,
+                             daemon=True).start()
             seen = []
             while not seen or seen[-1]["event"] != "url":
-                line = proc.stdout.readline()
+                try:
+                    line = lines.get(timeout=30)
+                except queue.Empty:
+                    self.fail("no url event within 30 s")
                 self.assertTrue(line, "swe's stdout closed before the url event")
                 seen.append(json.loads(line))
+                if seen[-1]["event"] != "url":
+                    threading.Thread(target=lambda: lines.put(proc.stdout.readline()),
+                                     daemon=True).start()
             self.assertEqual(seen[-1]["timeout_s"], 300)
         self.wait_for(self.work / "waiting")
         proc.send_signal(signum)
@@ -338,6 +351,47 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 12)
         self.assertIn("signed in", result.stdout)
         self.assertLess(gc._DRAIN_S, 5)
+
+    def test_warp_gate_is_stopped_when_swes_stderr_closes(self):
+        from swe.mcp import gateway_commands as gc
+
+        (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+
+        class Closed(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError()
+
+        started = []
+        real_popen = subprocess.Popen
+
+        def tracked(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        with patch.dict(os.environ, self.env()), patch.object(gc.subprocess, "Popen", tracked), \
+                patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(io.StringIO()), \
+                redirect_stderr(Closed()):
+            # --json: the steps go to stderr as they happen.
+            code = gc.cmd_gateway(["login", "pd__wispr", "--json"])
+        self.assertEqual(code, 1)
+        self.assertIsNotNone(started[0].poll())
+
+    def test_machine_output_keeps_its_bytes(self):
+        # A document with CRLF line endings arrives with them.
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\nprintf '{\"schema\": 1,\\r\\n \"data\": {\"state\": \"signed in\"}}\\r\\n'\n")
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr", "--json"],
+                                capture_output=True, env=self.env(), timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b'{"schema": 1,\r\n "data": {"state": "signed in"}}\r\n')
+
+    def test_an_old_warp_gate_refusing_a_new_add_flag_is_named_in_text_too(self):
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\necho 'warp-gate add: error: unrecognized arguments: --no-sign-in' >&2\nexit 2\n")
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "add", "so__new", "--no-sign-in"],
+                                capture_output=True, text=True, env=self.env(), timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("update warp-gate", result.stderr)
 
     def test_proceeding_ends_signed_in(self):
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))

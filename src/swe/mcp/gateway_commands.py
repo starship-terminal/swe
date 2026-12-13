@@ -443,9 +443,11 @@ def _with_hosts(data: dict) -> dict:
     if not isinstance(rows, list):
         return data
     data = dict(data)
-    data["services"] = [{**row, "host": reached_at(hub.get(row.get("id")))}
-                        if isinstance(row, dict) and reached_at(hub.get(row.get("id"))) else row
-                        for row in rows]
+    def host(row) -> str | None:
+        sid = row.get("id") if isinstance(row, dict) else None
+        return reached_at(hub.get(sid)) if isinstance(sid, str) else None
+
+    data["services"] = [{**row, "host": host(row)} if host(row) else row for row in rows]
     return data
 
 
@@ -703,7 +705,13 @@ def _add(args: list[str]) -> int:
                       "[--no-browser] [--json]", json_view)
     try:
         if not json_view:
-            if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S):
+            status = _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S)
+            if status == 2 and set(flags) & {"--no-sign-in", "--no-browser"}:
+                # argparse's status: a warp-gate from before these flags
+                # said so above, in its own words.
+                print(c("red", "if warp-gate did not know --no-sign-in or --no-browser above: "
+                               "update warp-gate, then run this again"), file=sys.stderr)
+            if status:
                 return 1
             # A new server is in the hub and no harness file knows it yet.
             _sync_hint([ids[0]])
@@ -786,7 +794,7 @@ _FORWARDED = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGH
                    if hasattr(signal, name))
 
 
-def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int, str]:
+def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int, bytes]:
     """Run ``warp-gate <argv>`` and relay it while it runs, for a command
     that waits on the user (a browser sign-in): no time limit, and SIGINT,
     SIGTERM or SIGHUP sent to swe goes on to warp-gate, which ends the run
@@ -840,12 +848,11 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
         command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
         if early:
             # Stopped before warp-gate started: nothing ran, nothing to say.
-            return _STOPPED, ""
+            return _STOPPED, b""
         try:
             proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                                     stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                    errors="replace", env=env, process_group=0)
+                                    stderr=subprocess.PIPE, env=env, process_group=0)
         except OSError as exc:
             raise GateError(f"could not run {binary}: {exc}") from exc
         child.append(proc)
@@ -859,35 +866,55 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
 
 def _relay(sub: str, command: list[str], proc: subprocess.Popen,
            stdout_mode: str) -> tuple[int, str]:
-    """``_run_gate_relayed``'s reading and waiting, once warp-gate runs."""
+    """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
+
+    The pipes are read as bytes, so the machine forms go on exactly as
+    warp-gate wrote them (line endings included). Each reader writes to
+    the streams swe had when the run began, and nothing after the relay
+    returns, even if a process warp-gate left behind still holds a pipe.
+    """
     # argparse's refusal starts with its usage line and comes before
     # anything else: held until the exit status says what it was.
-    held: list[str] = []
-    captured: list[str] = []
+    held: list[bytes] = []
+    captured: list[bytes] = []
     closed = threading.Event()
+    done = threading.Event()
+    out_stream, err_stream = sys.stdout, sys.stderr
+
+    def write(stream, data: bytes) -> bool:
+        """Writes ``data`` on; False once nobody reads it any more."""
+        if done.is_set():
+            return True
+        try:
+            buffer = getattr(stream, "buffer", None)
+            if buffer is not None:
+                stream.flush()
+                buffer.write(data)
+                buffer.flush()
+            else:
+                stream.write(data.decode("utf-8", errors="replace"))
+                stream.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            # Nobody reads any more: swe stops, and warp-gate with it.
+            closed.set()
+            return False
+        return True
 
     def relay_stderr() -> None:
         holding = None
-        for line in iter(proc.stderr.readline, ""):
+        for line in iter(proc.stderr.readline, b""):
             if holding is None:
-                holding = line.startswith("usage:")
+                holding = line.startswith(b"usage:")
             if holding:
                 held.append(line)
-            else:
-                sys.stderr.write(line)
-                sys.stderr.flush()
+            elif not write(err_stream, line):
+                return
 
     def relay_stdout() -> None:
-        for line in iter(proc.stdout.readline, ""):
+        for line in iter(proc.stdout.readline, b""):
             if stdout_mode == "capture":
                 captured.append(line)
-                continue
-            try:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            except (BrokenPipeError, OSError):
-                # Nobody reads any more: swe stops, and warp-gate with it.
-                closed.set()
+            elif not write(out_stream, line):
                 return
 
     readers = [threading.Thread(target=relay_stderr, daemon=True)]
@@ -902,6 +929,9 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         for reader in readers:
             reader.join(_DRAIN_S)
     finally:
+        # A reader still blocked on a pipe something else holds open
+        # writes nothing from here on.
+        done.set()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -910,12 +940,12 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
                 proc.kill()
                 proc.wait()
     returncode = proc.returncode
-    out = "".join(captured)
-    said = "".join(held)
+    out = b"".join(captured)
+    said = b"".join(held).decode("utf-8", errors="replace")
     if said and returncode == 2 and not out:
-        done = subprocess.CompletedProcess(command, 2, "", said)
-        raise GateError(_failure(sub, done))
-    sys.stderr.write(said)
+        failed = subprocess.CompletedProcess(command, 2, "", said)
+        raise GateError(_failure(sub, failed))
+    err_stream.write(said)
     return _exit_status(returncode), out
 
 
@@ -949,8 +979,14 @@ def _sign_in(sub: str, args: list[str]) -> int:
         # The reader went away; warp-gate was stopped with swe.
         return 1
     if captured:
-        sys.stdout.write(captured)
-        sys.stdout.flush()
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            sys.stdout.flush()
+            buffer.write(captured)
+            buffer.flush()
+        else:
+            sys.stdout.write(captured.decode("utf-8", errors="replace"))
+            sys.stdout.flush()
     return code
 
 
