@@ -1722,6 +1722,9 @@ public final class WarpGateModel {
     /// Runs the sheet let go of (`clearSignIn`) while their process was
     /// still ending: not shown again.
     private var dismissed: Set<String> = []
+    /// Counts sign-in runs: what one writes after its list read stands
+    /// only while no newer run has started.
+    private var signInSeq = 0
 
     /// A sign-in or sign-out is running for some service, until its swe
     /// process is over (a run reads as ended at its state line, a moment
@@ -1749,6 +1752,8 @@ public final class WarpGateModel {
             return nil
         }
         dismissed.remove(service)
+        signInSeq += 1
+        let mine = signInSeq
         var run = WarpGateSignInRun(action: action, service: service)
         signIns[service] = run
         let interrupter = SignInInterrupter()
@@ -1784,9 +1789,10 @@ public final class WarpGateModel {
             dismissed.remove(service)
         }
         await load(swe: swe)
-        // The list could not be read again: the run's declared state
-        // stands in for the row's word until a read that works.
-        if servicesError != nil, let confirmed = run.confirmedSignIn {
+        // The list (or the status before it) could not be read again: the
+        // run's declared state stands in for the row's word until a read
+        // that works, unless a newer run has started since.
+        if servicesError != nil || statusError != nil, mine == signInSeq, let confirmed = run.confirmedSignIn {
             services = services?.withSignedIn(confirmed, for: service)
         }
         return run.outcome

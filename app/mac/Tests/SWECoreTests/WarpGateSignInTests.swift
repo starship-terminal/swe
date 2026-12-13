@@ -773,6 +773,17 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         #expect(model.services?.services.first?.signedIn == false)
     }
 
+    @Test func aSignOutStillShowsWhenEvenTheStatusCannotBeRead() async throws {
+        let lines = try WarpGateSignInTests.lines("swe-mcp-gateway-logout-events")
+        let model = WarpGateModel()
+        await model.load(swe: SweClient(runner: SignInRunner(rules: rules(signedIn: true), lines: lines)))
+        let failing = SignInRunner(rules: [(["mcp", "gateway", "status"], CommandResult(status: 1, stdout: Data(), stderr: "down"))],
+                                   lines: lines)
+        #expect(await model.signIn("pd__wispr", action: .logout, swe: SweClient(runner: failing)) == .signedOut)
+        #expect(model.statusError != nil)
+        #expect(model.services?.services.first?.signedIn == false)
+    }
+
     @Test func aSetThatNeverRanOwesNothingNew() async throws {
         let runner = ScriptedRunner(rules(signedIn: true) + [
             (["mcp", "gateway", "set"], CommandResult(status: 127, stdout: Data(), stderr: "env: swe: No such file or directory\n"))])
