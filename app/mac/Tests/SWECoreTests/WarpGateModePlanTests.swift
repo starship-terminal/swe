@@ -160,6 +160,32 @@ import Testing
         #expect(text(Target(name: "c")) == "No change")
     }
 
+    /// The same rows as `test_a_mode_row_says_what_happens_to_the_allow_rules`
+    /// checks on the web page.
+    @Test func aRowSaysWhatHappensToTheAllowRules() {
+        typealias Rules = McpSyncReport.Target.Permissions
+        let both = row(Target(name: "c", gatewayEntry: "added", gatewayRemoved: ["a"],
+                              permissions: Rules(added: ["x", "y"], removed: ["z"])))
+        #expect(both.text == "Adds `warp-gate`, removes 1 per-server entry, adds 2 allow rules, removes 1 allow rule")
+        #expect(both.changes && !both.skipped)
+        // the rules alone change: not a row that stays the same
+        let rulesOnly = row(Target(name: "c", gatewayEntry: "kept", permissions: Rules(removed: ["z"])))
+        #expect(rulesOnly.text == "Already has `warp-gate`, removes 1 allow rule")
+        #expect(rulesOnly.changes && !rulesOnly.muted)
+        #expect(row(Target(name: "c", permissions: Rules(added: ["x"]))).text == "Adds 1 allow rule")
+        let off = row(Target(name: "c", gatewayEntry: "off", permissions: Rules(removed: ["z"])))
+        #expect(off.text == "Skipped: disconnected; removes 1 allow rule")
+        #expect(off.changes && !off.skipped)
+        let stuck = row(Target(name: "c", gatewayEntry: "off",
+                               permissions: Rules(removed: ["mcp__api__*"], unwritable: "~/.claude/settings.json")))
+        #expect(stuck.text == "Skipped: disconnected; cannot write its allow rules in ~/.claude/settings.json "
+                + "(mcp__api__* would still be allowed without a prompt)")
+        #expect(!stuck.changes && !stuck.skipped)
+        for rules in [Rules(), nil] {
+            #expect(row(Target(name: "c", gatewayEntry: "kept", permissions: rules)).text == "Already has `warp-gate`")
+        }
+    }
+
     @Test func skippedAndUnchangedRowsAreMuted() {
         let changing = row(Target(name: "c", gatewayEntry: "added"))
         #expect(changing.changes && !changing.skipped && !changing.muted)

@@ -605,9 +605,12 @@ function gateModeRow(row) {
   }
   if (!words.length) return base;
   const changes = base.changes || !r.unwritable;
+  // A rule the sync could not take out: not a file change, and not a row
+  // to draw as one that stays the same.
+  const stuck = gateRulesStuck(row);
   const text = base.text === "No change" ? gateCap(words.join(", "))
     : `${base.text}${base.skipped ? "; " : ", "}${words.join(", ")}`;
-  return { text, skipped: base.skipped && !changes, changes };
+  return { text, skipped: base.skipped && !changes && !stuck, changes, stuck };
 }
 
 function gateModeEntryRow(row) {
@@ -663,9 +666,9 @@ function gateCatchUp(plan) {
 function gateModeBody(p) {
   const plan = p.plan, on = p.change.value === "single";
   const rows = plan.harnesses.map((r) => {
-    const { text, skipped, changes } = gateModeRow(r);
+    const { text, skipped, changes, stuck } = gateModeRow(r);
     const what = esc(text).replace(/\bwarp-gate\b/, '<code class="mono">warp-gate</code>');
-    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
+    return `<li class="mcp-gate-mode-row${skipped ? " skipped" : changes || stuck ? "" : " same"}">${mcpGateMark(r.harness)}<span class="mcp-gate-mode-name">${esc(Fmt.mark(r.harness).name)}</span>
       <span class="mcp-gate-mode-what">${what}</span></li>`;
   }).join("");
   return `<p class="caption mcp-gate-lead">${gateModeLead(plan, on)}</p>

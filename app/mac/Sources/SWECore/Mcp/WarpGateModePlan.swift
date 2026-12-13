@@ -122,9 +122,38 @@ public struct WarpGateModePlan: Equatable, Sendable {
 
     static func entries(_ n: Int) -> String { count(n, "per-server entry", "per-server entries") }
 
-    /// One harness's row. Skipped rows come first and stand alone; any
-    /// other row is its parts joined by ", ", the first capitalised.
+    /// One harness's row: what happens to its entries, then to the allow
+    /// rules the sync writes with them (G36), as the web page's
+    /// `gateModeRow` words it. A row whose rules alone change is a row
+    /// that changes, and one holding a rule the sync cannot take out is
+    /// never drawn as skipped.
     static func row(_ target: McpSyncReport.Target) -> Row {
+        let base = entryRow(target)
+        guard let rules = target.permissions else { return base }
+        var words: [String] = []
+        if let path = rules.unwritable {
+            let left = rules.removed.isEmpty
+                ? "" : " (\(join(rules.removed)) would still be allowed without a prompt)"
+            words.append("cannot write its allow rules in \(path)\(left)")
+        } else {
+            if !rules.added.isEmpty { words.append("adds \(count(rules.added.count, "allow rule", "allow rules"))") }
+            if !rules.removed.isEmpty { words.append("removes \(count(rules.removed.count, "allow rule", "allow rules"))") }
+        }
+        guard !words.isEmpty else { return base }
+        let changes = base.changes || rules.unwritable == nil
+        let stuck = rules.unwritable != nil && !rules.removed.isEmpty
+        let said = words.joined(separator: ", ")
+        let text = base.text == "No change"
+            ? said.prefix(1).uppercased() + said.dropFirst()
+            : base.text + (base.skipped ? "; " : ", ") + said
+        return Row(harness: base.harness, text: text, changes: changes,
+                   skipped: base.skipped && !changes && !stuck)
+    }
+
+    /// The row for the harness's entries alone. Skipped rows come first
+    /// and stand alone; any other row is its parts joined by ", ", the
+    /// first capitalised.
+    static func entryRow(_ target: McpSyncReport.Target) -> Row {
         let name = target.name
         if target.localOnly {
             return Row(harness: name, text: "Skipped: takes local servers only", changes: false, skipped: true)

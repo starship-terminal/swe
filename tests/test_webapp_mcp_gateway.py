@@ -1727,14 +1727,17 @@ class TestGateScript(unittest.TestCase):
             row({ entry: "kept", rules: rules() }), row({ entry: "kept", rules: null })]));""")
         self.assertEqual(got, [
             {"text": "Adds warp-gate, removes 1 per-server entry, adds 2 allow rules, removes 1 allow rule",
-             "skipped": False, "changes": True},
+             "skipped": False, "changes": True, "stuck": False},
             # the rules alone change: not a row that stays the same
-            {"text": "Already has warp-gate, removes 1 allow rule", "skipped": False, "changes": True},
-            {"text": "Adds 1 allow rule", "skipped": False, "changes": True},
-            {"text": "Skipped: disconnected; removes 1 allow rule", "skipped": False, "changes": True},
+            {"text": "Already has warp-gate, removes 1 allow rule", "skipped": False, "changes": True,
+             "stuck": False},
+            {"text": "Adds 1 allow rule", "skipped": False, "changes": True, "stuck": False},
+            {"text": "Skipped: disconnected; removes 1 allow rule", "skipped": False, "changes": True,
+             "stuck": False},
+            # a rule that cannot come out: no file change, and never drawn as unchanged
             {"text": "Already has warp-gate, cannot write its allow rules in ~/.claude/settings.json "
                      "(mcp__api__* would still be allowed without a prompt)",
-             "skipped": False, "changes": False},
+             "skipped": False, "changes": False, "stuck": True},
             {"text": "Already has warp-gate", "skipped": False, "changes": False},
             {"text": "Already has warp-gate", "skipped": False, "changes": False}])
 

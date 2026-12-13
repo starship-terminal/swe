@@ -1058,6 +1058,26 @@ def get_tool_servers(tool_name: str) -> dict:
     return loader(cfg["path"])
 
 
+def _entries_now(tool_name: str) -> dict | None:
+    """The servers ``tool_name``'s config holds, read strictly: ``{}`` for
+    a missing file, None for one that cannot be read (it does not parse,
+    or its servers are not an object). ``get_tool_servers`` gives ``{}``
+    for both, which a caller about to act on "no entries" cannot use."""
+    cfg = get_tool_config(tool_name)
+    if not cfg:
+        return None
+    path = cfg["path"]
+    try:
+        if not path.exists():
+            return {}
+        if cfg.get("io_type") == "toml_region":
+            return load_codex_servers(path)
+        servers = load_json(path).get(cfg["key"], {})
+    except (CorruptConfigurationError, OSError):
+        return None
+    return servers if isinstance(servers, dict) else None
+
+
 def get_tool_format(tool_name: str) -> str:
     if is_hub(tool_name):
         return "standard"
@@ -2605,8 +2625,13 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                         # (a service added and shared meanwhile): the rules
                         # are worked out for those, not for the entries read
                         # at the start. An entry format saves them back
-                        # with its rules.
-                        target_servers = get_tool_servers(target)
+                        # with its rules. A file that does not read now (a
+                        # half-made edit) is not an empty one: the entries
+                        # read at the start stand, so no rule in it loses
+                        # its ledger record.
+                        entries_now = _entries_now(target)
+                        if entries_now is not None:
+                            target_servers = entries_now
                     perm_format.refresh(perm_path, target_servers)
                 held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
                                   if isinstance(e, dict)}

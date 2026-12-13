@@ -581,6 +581,41 @@ class SyncTest(unittest.TestCase):
         self.run_sync(targets=("codex",))
         self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["docs"])
 
+    def test_a_harness_file_that_stops_reading_mid_run_keeps_the_ledger(self):
+        # The file read at the run's start; by the time the run settles
+        # the rules a half-made edit no longer parses. That is not a file
+        # with no entries: the approval in it is still sync's, so a later
+        # ask takes it out once the file reads again.
+        self.run_sync(targets=("codex",))
+        good = self.codex.read_text()
+        real = self.cli._gate_plan
+        landed = []
+
+        def half_edit(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.codex.write_text(good + "\n[mcp_servers.broken\nx = \n")
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", half_edit):
+            self.run_sync(targets=("codex",))
+        self.assertEqual(landed, [True])
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+        self.codex.write_text(good)
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        self.run_sync(targets=("codex",))
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+
+    def test_entries_now_tells_a_file_it_cannot_read_from_an_empty_one(self):
+        self.assertEqual(self.cli._entries_now("claude"), {})  # no file yet
+        self.claude.write_text('{"mcpServers": {"a": {"command": "x"}}}')
+        self.assertEqual(self.cli._entries_now("claude"), {"a": {"command": "x"}})
+        for broken in ("{ half", '{"mcpServers": []}'):
+            self.claude.write_text(broken)
+            self.assertIsNone(self.cli._entries_now("claude"), broken)
+        self.codex.parent.mkdir(exist_ok=True)
+        self.codex.write_text("[mcp_servers.broken\nx = \n")
+        self.assertIsNone(self.cli._entries_now("codex"))
+
     def test_codex_refresh_keeps_only_what_both_reads_hold(self):
         fmt = permissions.CodexApproval()
         self.codex.parent.mkdir()

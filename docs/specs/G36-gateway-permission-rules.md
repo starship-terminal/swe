@@ -210,8 +210,11 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    save that file, so the entries stay as another run left them (a
    service added and shared meanwhile), and a rule fitted to the entries
    read at the start could cover a tool of an entry it never saw
-   (`mcp__pd__*` beside a new `pd__wispr`).
-4. Codex only, when the run does change an entry: drop from each entry
+   (`mcp__pd__*` beside a new `pd__wispr`). A file that cannot be read
+   then (a half-made edit) is not taken for an empty one: the entries
+   read at the start stand, so a rule in it keeps its ledger record.
+4. Codex only (it changes nothing after step 3's read, so it matters
+   when the run does change an entry): drop from each entry
    the approval keys `config.toml` no longer holds for it. The run saves
    that file whole, so a key another run took out would go back in with
    the save. A key stays only when the entry carried it at the start and
