@@ -37,6 +37,12 @@ REFRESH_INTERVAL_S = 10.0
 # good must not hold deleted sessions, or keep a gone key retrying, for
 # the life of the hub.
 KEEP_FAILED_S = 600.0
+# The field a satellite row the hub kept (``merge_remote_rows``) carries
+# in its stored file: when it stops being listed (epoch s). Never sent.
+KEPT_UNTIL = "_kept_until"
+# Marks a kept satellite row on its way from load_remote_rows to the
+# catalog, which notes its key (``Catalog._held``) and drops the field.
+HELD = "_held"
 
 # Follow-ups, errors and interrupts leave the inbox this long after the
 # session's last activity; pending approvals never do.
@@ -536,13 +542,42 @@ def satellite_files(folder: Path, now: float | None = None) -> list[Path]:
 _PANE_NAME = re.compile(r"(?:swe|qv)-[0-9a-f]{1,32}")
 
 
+# One lock per satellite file: a merge reads the stored file, keeps rows
+# from it and writes it back, so two pushes from one machine must not
+# interleave (the later write would bring back a row the earlier one
+# dropped).
+_merge_locks: dict[str, threading.Lock] = {}
+_merge_locks_guard = threading.Lock()
+
+
+def _merge_lock(home: Path | None, machine_id: str) -> threading.Lock:
+    path = str(_satellite_dir(home) / _safe_mid(machine_id))
+    with _merge_locks_guard:
+        return _merge_locks.setdefault(path, threading.Lock())
+
+
 def merge_remote_rows(
-    home: Path | None, machine_id: str, rows: list[dict]
+    home: Path | None, machine_id: str, rows: list[dict],
+    loading: list[str] | None = None,
+) -> list[dict]:
+    """Persist a satellite's catalog push (``_merge_remote_rows``), one
+    merge per machine at a time."""
+    with _merge_lock(home, machine_id):
+        return _merge_remote_rows(home, machine_id, rows, loading)
+
+
+def _merge_remote_rows(
+    home: Path | None, machine_id: str, rows: list[dict],
+    loading: list[str] | None = None,
 ) -> list[dict]:
     """Persist a satellite's catalog push; rows get ``@mid`` keys.
 
     The file lets the hub keep showing a sleeping satellite's sessions
-    (marked offline) instead of dropping them on restart.
+    (marked offline) instead of dropping them on restart. ``loading``
+    names the harnesses the satellite hasn't read yet (``*``: none
+    read): the rows stored for those stay unless the push carries them,
+    so a satellite that has just started, or whose parser fails, doesn't
+    make its sessions look gone.
     """
     out = []
     for row in rows:
@@ -559,31 +594,141 @@ def merge_remote_rows(
         if "tmux" in row and not _PANE_NAME.fullmatch(str(row["tmux"] or "")):
             del row["tmux"]
         out.append(row)
+    # When each harness began loading, as this hub saw it: a satellite
+    # that restarts often never reaches its own KEEP_FAILED_S, so the
+    # bound is kept here too.
+    now = time.time()
+    stored = _stored_file(home, machine_id, now)
+    since = stored.get("loading_since") if isinstance(
+        stored.get("loading_since"), dict) else {}
+    since = {h: float(at) for h, at in since.items()
+             if isinstance(at, (int, float))}
+    # Each harness has its own 10 minutes, kept through "*" (nothing
+    # read) and back: under "*" every harness the stored rows hold is
+    # loading, each from when it began (now, for one read until now), and
+    # every timer already running carries on, even one whose rows have
+    # gone, so a later push naming it doesn't start it over.
+    loading = list(loading or [])
+    wildcard = "*" in loading
+    if wildcard:
+        loading = sorted({
+            protocol.split_remote_key(str(r.get("key") or ""))[0]
+            .partition(":")[0]
+            for r in _stored_rows_of(stored, machine_id, {"*"}, set())
+        } | {h for h in loading if h != "*"})
+    loading_since = {h: since.get(h, now) for h in loading}
+    if wildcard:
+        loading_since = {**since, **loading_since}
+    keep = {h for h in loading
+            if now - loading_since[h] <= KEEP_FAILED_S}
+    kept: list[dict] = []
+    if keep:
+        # Each kept row carries when its harness's 10 minutes end, so the
+        # reader drops it then even if the satellite goes quiet and no
+        # push comes to judge it again. Its status is unknown (the
+        # satellite can't read that harness), so it has none: an old
+        # follow-up or approval must not read as needing attention now.
+        for row in _stored_rows_of(stored, machine_id, keep,
+                                   {row["key"] for row in out}):
+            harness = protocol.split_remote_key(
+                str(row.get("key") or ""))[0].partition(":")[0]
+            at = loading_since.get(harness, now)
+            # Its ownership stays as it was: nothing ended the attachment,
+            # and a client reads a change to observed as a handback (it
+            # drops staged files). The hub refuses writes to a kept row
+            # instead (425 catalog_loading, hub.py).
+            kept.append({**row, "status": None,
+                         KEPT_UNTIL: at + KEEP_FAILED_S})
     path = _satellite_dir(home)
     try:
         path.mkdir(parents=True, exist_ok=True)
+        # Kept rows go apart from the push's: a hub from before this
+        # reads "rows" only, so a rollback lists what the satellite
+        # reported and nothing it didn't.
         atomic_write_text(
             path / f"{_safe_mid(machine_id)}.json",
-            json.dumps({"rows": out}, indent=1),
+            json.dumps({"rows": out, "kept": kept,
+                        "loading_since": loading_since}, indent=1),
         )
     except OSError:
         pass
+    return out + [{k: v for k, v in r.items() if k != KEPT_UNTIL}
+                  for r in kept]
+
+
+def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
+    """What the hub stored for ``machine_id``'s last push; empty when
+    there is none or it is stale (``SATELLITE_FILE_MAX_AGE_S``, as
+    ``load_remote_rows`` skips it). With no file under the current name,
+    the pre-suffix one the hub still lists (``is_superseded``) stands in;
+    its rows are filtered to this machine's keys, since that name may be
+    another machine's own file."""
+    folder = _satellite_dir(home)
+    path = folder / f"{_safe_mid(machine_id)}.json"
+    legacy = not path.exists()
+    if legacy:
+        path = folder / f"{_legacy_safe_mid(machine_id)}.json"
+    try:
+        if now - path.stat().st_mtime > SATELLITE_FILE_MAX_AGE_S:
+            return {}
+        stored = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    if legacy:
+        # Its rows are filtered to this machine's keys; its timers can't
+        # be, so none come along.
+        stored = {"rows": stored.get("rows"), "kept": stored.get("kept")}
+    return stored
+
+
+def _stored_rows_of(stored: dict, machine_id: str, harnesses: set[str],
+                    skip: set[str]) -> list[dict]:
+    """The rows in ``stored`` (``_stored_file``) for ``machine_id`` whose
+    harness is in ``harnesses`` (``*``: every row), less the keys in
+    ``skip``: the push's rows and those kept before alike."""
+    rows = [r for part in (stored.get("rows"), stored.get("kept"))
+            if isinstance(part, list) for r in part]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "")
+        local, mid = protocol.split_remote_key(key)
+        if mid != machine_id or key in skip:
+            continue
+        if "*" in harnesses or local.partition(":")[0] in harnesses:
+            out.append(row)
     return out
 
 
 def load_remote_rows(home: Path | None) -> list[dict]:
     """All persisted satellite rows (``(key, row)``-ready dicts)."""
+    now = time.time()
     out: list[dict] = []
     for f in satellite_files(_satellite_dir(home)):
         try:
-            rows = json.loads(f.read_text()).get("rows") or []
+            data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        mid = next((str(r.get("machine_id") or "") for r in rows
+        if not isinstance(data, dict):
+            continue
+        rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+        kept = data.get("kept") if isinstance(data.get("kept"), list) else []
+        mid = next((str(r.get("machine_id") or "") for r in rows + kept
                     if isinstance(r, dict)), "")
         if mid and is_superseded(f, mid):
             continue
         out.extend(r for r in rows if isinstance(r, dict))
+        for r in kept:
+            # A row kept while its harness loaded: listed until its 10
+            # minutes are up, push or no push.
+            until = r.get(KEPT_UNTIL) if isinstance(r, dict) else None
+            if not isinstance(until, (int, float)) or until < now:
+                continue
+            out.append({**{k: v for k, v in r.items() if k != KEPT_UNTIL},
+                        HELD: True})
     return out
 
 
@@ -845,6 +990,10 @@ class Catalog:
         # When each harness whose parser is failing began to (``*``:
         # the whole read), for KEEP_FAILED_S.
         self._failing_since: dict[str, float] = {}
+        # Satellite rows the hub kept while their harness loads there
+        # (merge_remote_rows): listed, but never evidence of a waiting
+        # approval.
+        self._held: set[str] = set()
 
     def refresh(self) -> list[dict]:
         """Re-list sessions, reclassify statuses, rebuild rows."""
@@ -908,7 +1057,10 @@ class Catalog:
                 pass  # the list without keeper fields beats no list
         # Satellite sessions travel as row dicts (no Session object — the
         # satellite owns execution); remote entries stay out of tail_rows.
+        held: set[str] = set()
         for row in load_remote_rows(self.home):
+            if row.pop(HELD, False):
+                held.add(str(row.get("key") or ""))
             rows.append((
                 str(row.get("key") or ""), None, row,
                 str(row.get("status") or ""),
@@ -932,6 +1084,7 @@ class Catalog:
                     row["status"] = fresh[0] or None
                     rows[i] = (key, session, row, fresh[0])
             self._table = (rows, _index_of(rows))
+            self._held = held
             # After the rows: a reader that sees a harness read sees
             # its rows too (``unread`` is checked before ``row_for``).
             self._never_read = never_read
@@ -983,6 +1136,44 @@ class Catalog:
             return sessions
         return sorted(sessions + kept, key=lambda s: s.timestamp,
                       reverse=True)
+
+    def rows_and_loading(self) -> tuple[list[dict], list[str]]:
+        """``rows()`` and ``loading_harnesses()`` from one refresh: read
+        apart, a refresh landing between them could pair rows that lack
+        a harness with a loading list that no longer names it, and a
+        client would drop the rows it held."""
+        rows, loading, _held = self.rows_loading_held()
+        return rows, loading
+
+    def rows_loading_held(self) -> tuple[list[dict], list[str], set[str]]:
+        """``rows_and_loading`` plus the satellite rows kept while their
+        harness loads (``is_held``), all from one refresh."""
+        with self._meta_lock:
+            return self.rows(), self.loading_harnesses(), set(self._held)
+
+    def row_held(self, key: str) -> tuple[dict | None, bool]:
+        """``row_for(key)`` and ``is_held(key)`` from one refresh: a write
+        is admitted on the row it acts on, never a row that a refresh
+        replaced between two reads."""
+        with self._meta_lock:
+            return self.row_for(key), key in self._held
+
+    def is_held(self, key: str) -> bool:
+        """Whether ``key`` is a satellite row the hub kept while the
+        satellite can't read its harness: listed, but nothing on that
+        machine can act on it now."""
+        return key in self._held
+
+    def loading_harnesses(self) -> list[str]:
+        """The harnesses whose sessions the rows may lack because no read
+        has listed them yet: ``["*"]`` before any read has finished, else
+        those whose parser has failed on every read (for up to
+        KEEP_FAILED_S). A client keeps what it held of these rather than
+        drop it (``GET /v1/sessions``'s ``loading_harnesses``)."""
+        never_read = self._never_read
+        if never_read is None:
+            return ["*"]
+        return sorted(never_read)
 
     @property
     def read_once(self) -> bool:
@@ -1165,8 +1356,13 @@ class Catalog:
         cutoff = now - INBOX_MAX_AGE_S
         midnight = _local_midnight(now)
         items = []
-        for _key, _s, row, status in self._rows:
-            rid = pending.get(row["key"])
+        # The kept keys and the rows from one refresh.
+        with self._meta_lock:
+            held, table = self._held, self._rows
+        for _key, _s, row, status in table:
+            # A kept row says nothing about a prompt: the request stays
+            # pending, so the satellite's next full read brings it back.
+            rid = None if row["key"] in held else pending.get(row["key"])
             last = _num(row.get("last_active_at"))
             if rid is not None:
                 status = "approval"

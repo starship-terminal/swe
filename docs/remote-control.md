@@ -684,7 +684,7 @@ POST /v1/ssh/key                     {public_key} ("" clears) → stored on the 
 POST /v1/agent/register              {machine} → binds the credential to machine.id (never the hub's own); machine.checkout_gate: true says the satellite gates PR-checkout launches
 GET  /v1/agent/commands?machine=     SSE stream of commands queued for that machine; &checkout_gate=1 says the satellite gates PR-checkout launches (else such a launch is withheld)
 POST /v1/agent/events                {machine_id, events[]} the satellite's transcript events
-POST /v1/agent/catalog               {machine_id, rows[], slash?} the satellite's session rows
+POST /v1/agent/catalog               {machine_id, rows[], slash?, loading_harnesses?} the satellite's session rows; the hub keeps the rows it stored of each harness in loading_harnesses ("*": all) that the push lacks, for at most 10 minutes of that harness loading by the hub's clock
 POST /v1/agent/usage                 {machine_id, harnesses, window_days, ...} its rows for /v1/usage
 GET  /v1/agent/attachments/{key}/{ref}  pull a file the hub staged for one of the machine's sessions
 ```
