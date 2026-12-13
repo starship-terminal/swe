@@ -1461,7 +1461,8 @@ const PrFilter = (() => {
   function sessionPanel(s, pr) {
     const x = s.session;
     if (!x || !pr) return "";
-    const busy = !!x.phase;
+    // The trust confirm holds the picks still, as a launch in flight does.
+    const busy = !!x.phase || x.asking;
     let picker;
     if (x.harnesses === null) picker = Sk.block("100%", 32);
     else if (!x.harnesses.length) picker = `<div class="caption gh-muted">No harness can start on the hub: install one there, or turn it on in Settings › Providers.</div>`;
@@ -1482,10 +1483,13 @@ const PrFilter = (() => {
       <div class="caption gh-muted">It runs under tmux in ~/.swe/worktrees. The chat opens once the session shows up.</div>
       ${x.error ? `<div class="caption gh-danger-text" role="alert">${esc(x.error)}</div>` : ""}
       ${x.note ? `<div class="caption" role="status">${esc(x.note)}</div>` : ""}
-      <div class="gh-confirm-buttons">
+      ${x.asking
+        ? GhUI.trustConfirm("gh-session", s.repo, s.number, x.trust && x.trust.pr,
+          picked && picked.display_name, s.data && s.data.machine)
+        : `<div class="gh-confirm-buttons">
         <button type="button" class="btn lg hairline gh-button" id="gh-session-cancel">${x.started ? "Close" : "Cancel"}</button>
         <button type="button" class="btn lg hairline gh-button gh-primary" id="gh-session-start"${ready ? "" : " disabled"}>${esc(x.phase || "Start")}</button>
-      </div></div>`;
+      </div>`}</div>`;
   }
 
   function bindSession(dlg, s, pr, caret, modelCaret) {
@@ -1516,23 +1520,39 @@ const PrFilter = (() => {
       };
       if (caret) { prompt.focus(); prompt.setSelectionRange(caret[0], caret[1]); }
     }
-    if (start) start.onclick = () => startSession(s);
-    dlg.querySelector("#gh-session-cancel").onclick = () => {
+    if (start) start.onclick = () => startSession(s, false);
+    const cancel = dlg.querySelector("#gh-session-cancel");
+    if (cancel) cancel.onclick = () => {
       s.session = null; // a launch still waiting is dropped from view; the hub keeps it
       paintSheet();
       const back = dlg.querySelector("#gh-session-open");
       if (back) back.focus();
     };
+    // The trust confirm: Cancel goes back to the panel as it was; only
+    // Open anyway starts with the owner's word.
+    const trustCancel = dlg.querySelector("#gh-session-trust-cancel");
+    if (trustCancel) trustCancel.onclick = () => {
+      x.asking = false;
+      paintSheet();
+      const back = dlg.querySelector("#gh-session-start");
+      if (back) back.focus();
+    };
+    const trustGo = dlg.querySelector("#gh-session-trust-go");
+    if (trustGo) trustGo.onclick = () => startSession(s, true);
   }
 
   async function openSession(s, pr) {
     const x = { harnesses: null, harness: null, model: ModelMenu.fresh(),
       phase: null, error: null, note: null, started: false,
+      // Whether the hub trusts this PR's checkout (GhUI.pullTrust),
+      // read while the panel fills in; ``asking`` is the confirm.
+      trust: null, trustRead: null, asking: false,
       // No title: anyone can open a PR, and its text stays out of an
       // agent's prompt (the hub's suggested_prompt quotes it only for
       // the owner's, members' and collaborators' PRs).
       prompt: `Review pull request #${pr.number} in ${pr.repo}. Its head is checked out in this folder.` };
     s.session = x;
+    x.trustRead = GhUI.pullTrust(s.repo, s.number).then((trust) => { x.trust = trust; return trust; });
     paintSheet();
     const prompt = document.getElementById("gh-session-prompt");
     if (prompt) prompt.focus();
@@ -1545,22 +1565,52 @@ const PrFilter = (() => {
     paintSheet();
   }
 
-  async function startSession(s) {
+  /* Start (``confirmed`` false) asks first when the hub doesn't trust
+   * the PR's checkout, before any checkout is made: a harness runs a
+   * checkout's hooks and MCP servers as it starts, and a fork's branch
+   * is whatever the fork's owner pushed. Only the confirm's Open anyway
+   * passes ``confirmed``, and only then does the launch carry
+   * ``trust_checkout: true``. A trusted PR goes straight through. */
+  async function startSession(s, confirmed) {
     const x = s.session;
     if (!x || x.phase || x.started || !x.harness || !x.prompt.trim()) return;
+    // Start is off while the confirm is up, and the owner's word counts
+    // only from a confirm that is on screen.
+    if ((confirmed === true) !== !!x.asking) return;
     const alive = () => page.sheet === s && s.session === x;
     const say = (fields) => { Object.assign(x, fields); if (alive()) paintSheet(); };
-    say({ phase: "Checking out…", error: null, note: null });
+    if (confirmed !== true) {
+      let trust = x.trust;
+      if (!trust) {
+        say({ phase: "Checking the pull request…", error: null, note: null });
+        trust = await x.trustRead;
+        if (!alive()) return;
+      }
+      if (trust.asks) {
+        say({ phase: null, error: null, note: null, asking: true });
+        const cancel = document.getElementById("gh-session-trust-cancel");
+        if (cancel) cancel.focus();
+        return;
+      }
+    }
+    say({ phase: "Checking out…", error: null, note: null, asking: false });
     const made = await GhUI.post("/v1/app/repositories/worktree", { repo: s.repo, number: Number(s.number) });
     if (!alive()) return;
     if (made.status !== 200 || !made.data) return say({ phase: null, error: GhUI.failMessage(made.status, made.data) });
     say({ phase: "Starting…" });
     const body = { harness: x.harness, cwd: made.data.path, prompt: x.prompt.trim() };
+    if (confirmed === true) body.trust_checkout = true;
     const h = pickedHarness(x);
     const model = ModelMenu.value(x.model);
     if (h && h.launch_model && model) body.model = model;
     const launched = await GhUI.post("/v1/sessions", body);
     if (!alive()) return;
+    // The hub read the PR again and doesn't trust it after all (it
+    // changed since the panel's read): its note shows, and the next
+    // Start asks.
+    const refused = launched.status === 409 && launched.data && launched.data.error
+      && launched.data.error.code === "untrusted_checkout";
+    if (refused) x.trust = { asks: true, pr: x.trust ? x.trust.pr : null };
     await followLaunch(launched, "gh-pr-sheet", alive, say);
   }
 

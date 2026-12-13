@@ -5,7 +5,8 @@ import SwiftUI
 /// `origin` links the adopted session to the task itself; any other
 /// task gets a plain session in a picked folder and the sheet links it
 /// by hand once the hub names it. Either way a blank prompt lets the
-/// hub build its brief.
+/// hub build its brief. A pull task whose checkout the hub doesn't
+/// trust (`PullTrust.asks`) asks before it opens, as the Pulls tab does.
 struct TaskSessionSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -31,6 +32,15 @@ struct TaskSessionSheet: View {
     /// The session list as it was when the sheet opened, for the
     /// harness last used in the picked folder.
     @State private var rows: [SessionRow] = []
+    /// A pull task's PR as the hub reads it (`GET /v1/pulls/<o>/<r>/<n>`),
+    /// fetched when the sheet opens; nil with `pullRead` set is a PR
+    /// the hub couldn't read, which asks too.
+    @State private var pull: PullDetail?
+    @State private var pullRead = false
+    /// Start is waiting on that read.
+    @State private var checking = false
+    /// The trust confirm is up.
+    @State private var askingTrust = false
 
     /// `(repo, number)` when the task maps onto a worktree route.
     private var issueRoute: (repo: String, number: Int)? {
@@ -128,12 +138,43 @@ struct TaskSessionSheet: View {
             if let machine { refillModel(on: machine) }
         }
         .onDisappear { launch?.cancel() }
+        .task { if pullRoute != nil, !pullRead { await readPull() } }
     }
 
     /// The Model menu after a harness change; `ModelSelection.follow`
     /// says which picks survive it.
     private func refillModel(on machine: Machine) {
         model.follow(harness, on: machine)
+    }
+
+    /// Reads the pull task's PR for its `checkout_trusted`. A failed
+    /// read leaves `pull` nil, and Start asks.
+    private func readPull() async {
+        guard let client = app.client, let r = pullRoute else { return }
+        let read = try? await client.pull(repo: r.repo, number: r.number).pr
+        guard !Task.isCancelled else { return }
+        pull = read
+        pullRead = true
+    }
+
+    /// Start: a pull task waits for the PR read, then asks first when
+    /// the hub doesn't trust its checkout. Everything else starts.
+    private func tapStart(_ machine: Machine) {
+        launch = Task {
+            if pullRoute != nil {
+                if !pullRead {
+                    checking = true
+                    await readPull()
+                    checking = false
+                }
+                guard !Task.isCancelled else { return }
+                if PullTrust.asks(pull) {
+                    askingTrust = true
+                    return
+                }
+            }
+            await start(machine, trustCheckout: false)
+        }
     }
 
     private func startsIn(_ machine: Machine) -> some View {
@@ -177,10 +218,25 @@ struct TaskSessionSheet: View {
     }
 
     private func startSection(_ machine: Machine) -> some View {
-        let ready = harness != nil && (worktreeLaunch || folder != nil)
+        let ready = harness != nil && (worktreeLaunch || folder != nil) && !checking
         return VStack(alignment: .leading, spacing: 8) {
             LaunchStartButton(flow: flow, ready: ready, footnote: footnote(machine)) {
-                launch = Task { await start(machine) }
+                tapStart(machine)
+            }
+        }
+        // An alert, not a confirmation dialog: on current iOS that one
+        // draws as a popover on the button with no Cancel row, and
+        // this choice needs both answers on screen.
+        .alert(PullTrust.title(pull), isPresented: $askingTrust) {
+            Button(PullTrust.confirmButton, role: .destructive) {
+                launch = Task { await start(machine, trustCheckout: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let r = pullRoute {
+                Text(PullTrust.message(repo: r.repo, number: r.number, pr: pull,
+                                       harness: harness.map { NewSessionOptions.name($0, on: machine, sessions: rows) } ?? "The harness",
+                                       machine: machine.displayName))
             }
         }
     }
@@ -195,7 +251,9 @@ struct TaskSessionSheet: View {
         return "Runs under tmux on \(machine.displayName) and links to this task once the session shows up. The chat opens then."
     }
 
-    private func start(_ machine: Machine) async {
+    /// `trustCheckout` is true only from the confirm's "Open anyway",
+    /// and only a pull task's open carries it.
+    private func start(_ machine: Machine, trustCheckout: Bool) async {
         guard let client = app.client, let harness else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let pick = model.model(for: harness, on: machine)
@@ -203,7 +261,8 @@ struct TaskSessionSheet: View {
         if let r = issueRoute {
             post = { try await client.resolveIssue(repo: r.repo, number: r.number, harness: harness, prompt: text, model: pick) }
         } else if let r = pullRoute {
-            post = { try await client.openPull(repo: r.repo, number: r.number, harness: harness, prompt: text, model: pick) }
+            post = { try await client.openPull(repo: r.repo, number: r.number, harness: harness, prompt: text, model: pick,
+                                               trustCheckout: trustCheckout) }
         } else {
             guard let folder else { return }
             post = { try await client.startSession(machine: machine.id, harness: harness, cwd: folder, prompt: text, model: pick) }

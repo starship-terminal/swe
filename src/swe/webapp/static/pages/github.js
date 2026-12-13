@@ -452,6 +452,69 @@ const GhUI = (() => {
     return renderSegments(segments(String(body || "").replace(/\r\n?/g, "\n")));
   }
 
-  return { ico, ago, envSetup, setupCard, bindSetup, poll, gate, hashParams, post, failMessage, keepFocus, markdown };
+  /* ---------------------------------------------------------- PR trust */
+
+  /* The hub starts no agent in a pull request checkout it doesn't trust
+   * (a fork's branch, unless a trusted author's own fork holds it)
+   * without ``trust_checkout: true``, the owner's word. ``GET
+   * /v1/pulls/<o>/<r>/<n>`` says which in ``checkout_trusted``.
+   * ``{asks, pr}``: ``asks`` unless the hub answered true, so a read
+   * that fails, a PR gh couldn't read (``pr`` null) and a hub too old
+   * to say all ask. */
+  async function pullTrust(repo, number) {
+    const [owner, name] = String(repo || "/").split("/", 2);
+    let pr = null;
+    try {
+      const { status, data } = await api(
+        `/v1/pulls/${encodeURIComponent(owner)}/${encodeURIComponent(name || "")}/${encodeURIComponent(number)}`);
+      if (status === 200 && data && data.pr) pr = data.pr;
+    } catch (_) { /* a read that throws asks, like one that fails */ }
+    return { asks: !(pr && pr.checkout_trusted === true), pr };
+  }
+
+  /* A GitHub login worth naming: not blank, not the "-" swe writes for
+   * none. */
+  const login = (v) => (typeof v === "string" && v && v !== "-" ? v : null);
+
+  /* Who wrote the PR and whose fork holds its branch, in the words the
+   * phone and the Mac use (``PullTrust.source``, ``PrTrust.source``).
+   * ``pr`` null is a PR the hub couldn't read. */
+  function trustSource(repo, number, pr) {
+    if (!pr) {
+      return `SWE couldn't read ${repo}#${number} to check where its code comes from, so its branch may live in a fork ${repo} doesn't control.`;
+    }
+    const author = login(pr.author), owner = login(pr.head_owner);
+    const lead = author ? `#${number} is by ${author}, and its branch` : `#${number}'s branch`;
+    const lives = pr.cross_repository === true ? "lives" : "may live";
+    const fork = owner ? `${owner}'s fork` : "a fork whose owner SWE can't tell";
+    return `${lead} ${lives} in ${fork}, which ${repo} doesn't control.`;
+  }
+
+  /* The confirm's whole text: the source line, what ``harness`` runs as
+   * it starts and on which machine, then the advice. */
+  function trustText(repo, number, pr, harness, machine) {
+    return `${trustSource(repo, number, pr)} ${harness || "The harness"} runs a checkout's hooks and MCP servers as it starts, on ${machine || "the hub"}. Open it only if you trust what's in the branch.`;
+  }
+
+  const trustTitle = (pr) => (pr && pr.cross_repository === true
+    ? "This pull request comes from a fork"
+    : "SWE couldn't check where this pull request comes from");
+
+  /* The inline confirm a launch panel shows in place of its buttons
+   * when ``pullTrust`` asks: Cancel (``<prefix>-trust-cancel``) and Open
+   * anyway (``<prefix>-trust-go``), the only control that may send
+   * ``trust_checkout: true``. */
+  function trustConfirm(prefix, repo, number, pr, harness, machine) {
+    return `<div class="gh-confirm gh-trust" role="group" aria-label="Confirm">
+      <div class="gh-trust-title">${ico("alert")}<span>${esc(trustTitle(pr))}</span></div>
+      <div class="gh-confirm-text">${esc(trustText(repo, number, pr, harness, machine))}</div>
+      <div class="gh-confirm-buttons">
+        <button type="button" class="btn lg hairline gh-button" id="${prefix}-trust-cancel">Cancel</button>
+        <button type="button" class="btn lg danger gh-button" id="${prefix}-trust-go">Open anyway</button>
+      </div></div>`;
+  }
+
+  return { ico, ago, envSetup, setupCard, bindSetup, poll, gate, hashParams, post, failMessage, keepFocus, markdown,
+    pullTrust, trustSource, trustText, trustConfirm };
 })();
 globalThis.GhUI = GhUI;

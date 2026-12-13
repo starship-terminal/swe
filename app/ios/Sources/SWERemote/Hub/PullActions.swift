@@ -101,8 +101,14 @@ enum PullActions {
 /// anyway" sends. Pure, so tests can feed it hub rows; the words are
 /// the web app's and the Mac's (`GhUI.trustText`, `PrTrust`).
 enum PullTrust {
-    static let title = "Open a pull request from a fork?"
     static let confirmButton = "Open anyway"
+
+    /// The confirm's title: a fork's PR, or one whose source the hub
+    /// couldn't tell (unread, or `gh` didn't say where the head lives).
+    static func title(_ pr: PullDetail?) -> String {
+        pr?.crossRepository == true ? "Open a pull request from a fork?"
+            : "Open a pull request SWE couldn't check?"
+    }
 
     /// A PR the hub couldn't read (nil), and a hub too old to say, ask too.
     static func asks(_ pr: PullDetail?) -> Bool { pr?.checkoutTrusted != true }

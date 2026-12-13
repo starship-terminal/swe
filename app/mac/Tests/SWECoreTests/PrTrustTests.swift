@@ -4,21 +4,21 @@ import Testing
 
 /// `swe gh pr view --json`'s `pr` for o/a#7, with `extra` fields laid
 /// over a fork PR by octocat from octocat's own fork.
-private func detail(_ extra: String = "") -> String {
+private func detail(_ extra: String = "", cross: String = "true") -> String {
     "{\"repo\":\"o/a\",\"number\":7,\"title\":\"Fix\",\"state\":\"open\",\"draft\":false,"
         + "\"author\":\"octocat\",\"head_owner\":\"octocat\",\"branch\":\"fix\",\"base\":\"main\","
         + "\"labels\":[],\"mergeable\":\"mergeable\",\"review_decision\":\"none\",\"checks\":\"passing\","
         + "\"updated_at\":\"2026-10-20T00:00:00Z\",\"url\":\"https://github.com/o/a/pull/7\","
-        + "\"cross_repository\":true,\"body\":\"\",\"merge_state\":\"clean\","
+        + "\"cross_repository\":\(cross),\"body\":\"\",\"merge_state\":\"clean\","
         + "\"additions\":1,\"deletions\":0,\"changed_files\":1,\"check_runs\":[],\"reviews\":[],"
         + "\"review_requests\":[],\"auto_merge\":null,\"created_at\":null,\"merged_at\":null"
         + (extra.isEmpty ? "" : ",\(extra)") + "}"
 }
 
-private func decodeDetail(_ extra: String = "") throws -> GhPrDetail {
+private func decodeDetail(_ extra: String = "", cross: String = "true") throws -> GhPrDetail {
     let d = JSONDecoder()
     d.keyDecodingStrategy = .convertFromSnakeCase
-    return try d.decode(GhPrDetail.self, from: Data(detail(extra).utf8))
+    return try d.decode(GhPrDetail.self, from: Data(detail(extra, cross: cross).utf8))
 }
 
 private func harness(_ name: String = "claude", display: String = "Claude Code") throws -> Harness {
@@ -36,13 +36,27 @@ private func harness(_ name: String = "claude", display: String = "Claude Code")
         #expect(PrTrust.asks(try decodeDetail("\"checkout_trusted\":false")))
         // A swe too old to say, and a PR that could not be read.
         #expect(PrTrust.asks(try decodeDetail()))
-        #expect(PrTrust.asks(nil))
+        #expect(PrTrust.asks(nil as GhPrDetail?))
+        #expect(PrTrust.asks(nil as PrTrust.Source?))
+    }
+
+    @Test func theTasksPageNamesTheHubMachine() {
+        let fork = PrTrust.Source(author: "octocat", headOwner: "octocat", crossRepository: true, checkoutTrusted: false)
+        #expect(PrTrust.message(repo: "o/a", number: 7, source: fork, harness: "Codex", place: .hub("kai-macbook")) ==
+            "#7 is by octocat, and its branch lives in octocat's fork, which o/a doesn't control."
+            + " Codex runs a checkout's hooks and MCP servers as it starts, on kai-macbook."
+            + " Open it only if you trust what's in the branch.")
+        #expect(PrTrust.message(repo: "o/a", number: 7, source: nil, harness: "Codex", place: .hub(nil))
+            .hasSuffix("Codex runs a checkout's hooks and MCP servers as it starts, on the hub. Open it only if you trust what's in the branch."))
     }
 
     @Test func theConfirmNamesTheAuthorTheForkAndWhatRuns() throws {
         let ask = PrSessionAsk(repo: "o/a", number: 7, harness: try harness(),
                                pr: try decodeDetail("\"checkout_trusted\":false"))
-        #expect(PrTrust.title == "Open a pull request from a fork?")
+        #expect(PrTrust.title(ask.pr) == "Open a pull request from a fork?")
+        // Unread, or gh didn't say where the head lives.
+        #expect(PrTrust.title(nil as GhPrDetail?) == "Open a pull request SWE couldn't check?")
+        #expect(PrTrust.title(try decodeDetail(cross: "null")) == "Open a pull request SWE couldn't check?")
         #expect(PrTrust.confirmButton == "Open anyway")
         #expect(PrTrust.message(ask) ==
             "#7 is by octocat, and its branch lives in octocat's fork, which o/a doesn't control."
@@ -53,8 +67,9 @@ private func harness(_ name: String = "claude", display: String = "Claude Code")
     @Test func theSourceLineCoversEveryShapeOfUntrustedPr() {
         func source(author: String? = "alice", owner: String? = "mallory", cross: Bool? = true,
                     read: Bool = true) -> String {
-            PrTrust.source(repo: "o/a", number: 7, author: author, headOwner: owner,
-                           crossRepository: cross, read: read)
+            PrTrust.source(repo: "o/a", number: 7, read
+                ? PrTrust.Source(author: author, headOwner: owner, crossRepository: cross, checkoutTrusted: false)
+                : nil)
         }
         // A maintainer's PR whose branch sits in someone else's fork.
         #expect(source() == "#7 is by alice, and its branch lives in mallory's fork, which o/a doesn't control.")

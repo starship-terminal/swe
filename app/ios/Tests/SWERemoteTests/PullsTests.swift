@@ -262,7 +262,10 @@ final class PullActionsTests: XCTestCase {
 
     func testTheTrustConfirmNamesTheAuthorTheForkAndWhatRuns() throws {
         let fork = try pr(#""author": "octocat", "head_owner": "octocat", "cross_repository": true, "checkout_trusted": false"#)
-        XCTAssertEqual(PullTrust.title, "Open a pull request from a fork?")
+        XCTAssertEqual(PullTrust.title(fork), "Open a pull request from a fork?")
+        // Unread, or gh didn't say where the head lives.
+        XCTAssertEqual(PullTrust.title(nil), "Open a pull request SWE couldn't check?")
+        XCTAssertEqual(PullTrust.title(try pr(#""author": "octocat""#)), "Open a pull request SWE couldn't check?")
         XCTAssertEqual(PullTrust.confirmButton, "Open anyway")
         XCTAssertEqual(
             PullTrust.message(repo: "o/r", number: 5, pr: fork, harness: "Claude Code", machine: "kai-macbook"),
