@@ -131,7 +131,6 @@ perplexity	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/perple
 pi	mono	TokenTracker dashboard/public/brand-logos/pi.svg	MIT (TokenTracker)	Pi mark from pi.dev
 pinecone	mono	https://www.pinecone.io/images/pinecone-logo.svg	trademark, no licence stated	pinecone mark, from the site's logo SVG; the wordmark paths were removed
 planetscale	mono	https://unpkg.com/simple-icons@16.36.0/icons/planetscale.svg	CC0-1.0 (Simple Icons); PlanetScale trademark	PlanetScale mark, for its status page
-playwright	color	https://raw.githubusercontent.com/microsoft/playwright/main/packages/trace-viewer/public/playwright-logo.svg	Apache-2.0 repo; Playwright trademark	Playwright masks, from the trace viewer's logo; viewBox cropped to a square around the artwork
 poe	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/poe.svg	MIT (LobeHub icons); Quora/Poe trademark	Poe speech-bubble mark
 postman	mono	https://unpkg.com/simple-icons@16.34.0/icons/postman.svg	CC0-1.0 (Simple Icons); Postman trademark	Postman mark, for its status page
 prefect	mono	https://unpkg.com/simple-icons@16.36.0/icons/prefect.svg	CC0-1.0 (Simple Icons); Prefect trademark	Prefect mark, for its status page
@@ -177,7 +176,6 @@ tencentcloud	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/tenc
 tinyfish	color	https://docs.tinyfish.ai/logo/dark.svg	trademark, no licence stated	TinyFish fish mark; the logo file ships the mark and wordmark together, so the fish's paths were pulled out into a mark-only SVG
 together	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/together-color.svg	MIT (LobeHub icons); Together AI trademark	Together AI colour mark
 travisci	mono	https://unpkg.com/simple-icons@16.34.0/icons/travisci.svg	CC0-1.0 (Simple Icons); Travis CI trademark	Travis CI mark, for its status page
-trigger-dev	mono	https://raw.githubusercontent.com/triggerdotdev/trigger.dev/main/apps/webapp/app/assets/images/logo.svg	Apache-2.0 repo; Trigger.dev trademark	Trigger.dev triangle, the last path of the webapp's wordmark logo, drawn alone in black (the source paints it with a gradient)
 turso	mono	https://cdn.simpleicons.org/turso	CC0-1.0 (Simple Icons); Turso trademark	Turso mark
 twilio	mono	https://unpkg.com/simple-icons@13.21.0/icons/twilio.svg	CC0-1.0 (Simple Icons); Twilio trademark	Twilio dots-in-circle mark; dropped from Simple Icons releases after 13.x, so pinned to 13.21.0
 ucloud	color	https://static.ucloud.cn/c20741a9a7e4bc6b19b20390a5346de9.zip (VI kit PDF, page 1 vector paths)	trademark, brand kit with no licence stated	U and pixel-grid symbol, for Compshare Coding Plan

@@ -341,13 +341,13 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             "pd__gslides": "googleslides", "node_repl": "nodejs", "codex-computer-use": "codex",
             "openaiDeveloperDocs": "openai", "dv__github": "github", "dv__linear": "linear", "pd__notion": "notion",
             "sr__brave": "brave", "dv__supabase": "supabase", "dv__sentry": "sentry", "dv__vercel": "vercel",
-            "sr__exa": "exa", "tinyfish": "tinyfish", "dv__playwright": "playwright",
+            "sr__exa": "exa", "tinyfish": "tinyfish",
         ]
         for (server, logo) in expected {
             #expect(WarpGate.logoID(for: server) == logo, "\(server)")
         }
         for server in ["sources", "constellations", "lazyweb", "rf__lazyweb", "openpencil", "paper-design",
-                       "pd__fathom", "sr__context7", "trigger"] {
+                       "pd__fathom", "dv__playwright", "sr__context7", "trigger"] {
             #expect(WarpGate.logoID(for: server) == nil, "\(server)")
         }
     }
@@ -1077,12 +1077,5 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         // turned on from the sheet, or the key saved: the note no longer shows
         #expect(!WarpGateShareStep.offNoteApplies(on: true, missingKeys: ["MCP_X_KEY"]))
         #expect(!WarpGateShareStep.offNoteApplies(on: false, missingKeys: []))
-    }
-
-    @Test func theCatalogueMarksPlaywrightAndTriggerHaveLogos() {
-        #expect(WarpGate.logoID(for: "dv__playwright", icon: "playwright") == "playwright")
-        #expect(WarpGate.logoID(for: "dv__trigger", icon: "trigger-dev") == "trigger-dev")
-        #expect(HarnessIcons.icon(for: "playwright")?.isColor == true)
-        #expect(HarnessIcons.icon(for: "trigger-dev")?.isColor == false)
     }
 }
