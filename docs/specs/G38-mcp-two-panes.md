@@ -242,6 +242,14 @@ given, and the folded group is a shortcut to the ones turned off.
 Installing a catalogue entry is the gateway pane's job, so the sheet
 never installs.
 
+A server this harness cannot take is listed with Add disabled and the
+reason beside it, in both sections. Today that is a server reached at a
+URL for a harness that takes commands only ("Takes local servers
+only"), the case the server sheet already marks "commands only". The
+sheet never runs an `enable` that sync would skip. From G40, in
+`single` mode, such a harness reaches a shared URL service through the
+bridge, so Add is enabled for those.
+
 What the grid did that moves or goes:
 
 | Grid feature | Now |

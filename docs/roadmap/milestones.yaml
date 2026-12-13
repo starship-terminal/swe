@@ -681,6 +681,7 @@
     - "swift test"
     - "screens: servers on and off, no servers, local servers only, differs from the hub, add sheet with results, no match and nothing to add, loading, not installed, narrow window"
     - "a switch runs enable or disable --for for that one harness and server"
+    - "Add is disabled, with the reason, for a server the harness cannot take"
   tier: implement-standard
   est_runtime: 180m
 
