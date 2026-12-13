@@ -638,7 +638,7 @@
   questions: []
   verify:
     - "full suite against a throwaway HOME"
-    - "the single-mode invariant matrix holds two more rules: a connected harness reaches a shared server if and only if it is not turned off for it, and a mode change leaves every harness reaching what it reached before"
+    - "the single-mode invariant matrix holds two more rules: a connected harness reaches a shared server if and only if it is not turned off for it, and a mode change leaves every harness reaching what it reached before, but for a URL service a command-only harness reached through the bridge"
     - "enable and disable --for of a shared server change the off list and that harness's allow rules and leave its warp-gate entry alone"
     - "enabling a service whose reads are ask for a harness that holds the read grant removes the grant before the service is reachable, and a failed rules write leaves the off list as it was"
     - "swe mcp list --json reports given_to, and a server added to the hub alone is in neither given_to nor disabled_in for any harness"
@@ -660,7 +660,7 @@
     - "full suite against a throwaway HOME"
     - "single mode writes a command entry for a harness that takes local servers only, and per_server mode leaves it alone"
     - "gateway services reports that harness supported"
-    - "the bridge entry is removed when the mode goes back or the gateway is turned off"
+    - "the bridge entry is removed when the mode goes back or the gateway is turned off, command-started services come back as own copies, and the preview names each URL service the harness loses"
   tier: implement-hard
   est_runtime: 120m
 

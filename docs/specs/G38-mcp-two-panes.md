@@ -160,6 +160,14 @@ Waits for warp-gate G22, which serves a per-harness endpoint.
   mode dialog's row says it ("reaches 3 of 19 services"). Going back to
   `per_server` writes a `/mcp/<name>` entry for each shared server the
   harness is given, as G27 does.
+- One loss is accepted on the way back. From G40 a harness that takes
+  commands only reaches a shared service at a URL through the bridge,
+  and `per_server` mode has no entry that harness can hold for it. Going
+  back to `per_server` therefore takes those services away from that
+  harness: it holds nothing for them and they read "Takes local servers
+  only" again. The mode dialog's row names the loss before anything is
+  written ("loses 2 services it reached through the bridge"). A shared
+  service started with a command is kept, as that harness's own copy.
 - `swe mcp list --json` reports, for each server, `given_to`: the
   harnesses that hold an entry for it or reach it through their
   `warp-gate` entry. `harnesses` keeps meaning "holds an entry for it",
@@ -169,7 +177,8 @@ Waits for warp-gate G22, which serves a per-harness endpoint.
 - G27's invariant test gains two rules: after any sync a connected
   harness reaches a shared server if and only if it is not turned off
   for it, and a mode change leaves every harness reaching exactly the
-  servers it reached before.
+  servers it reached before, but for the one loss above, which the
+  preview has to name.
 - The allow rules of G36 are worked out from the services a harness
   reaches, not from every service that is on.
 
@@ -186,7 +195,11 @@ Claude Desktop's config takes commands only. warp-gate has
 a `warp-gate` entry whose command is the `warp-gate` binary on PATH with
 `bridge` and the harness's name. `swe mcp gateway services` then
 reports it `supported: true`. In `per_server` mode nothing changes for
-such a harness.
+such a harness: it keeps its own command copies, and it cannot hold a
+service reached at a URL. Going from `single` back to `per_server`
+removes the bridge entry, gives it back its own copy of each shared
+service started with a command, and takes away the URL services it
+reached through the bridge, as "Sync in `single` mode" says.
 
 ## The page
 
