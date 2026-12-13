@@ -44,7 +44,8 @@ _PR_DETAIL_FIELDS = (
     "number,title,state,isDraft,author,headRefName,baseRefName,body,url,"
     "mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,"
     "latestReviews,reviewRequests,additions,deletions,changedFiles,"
-    "labels,createdAt,updatedAt,mergedAt,autoMergeRequest"
+    "labels,createdAt,updatedAt,mergedAt,autoMergeRequest,isCrossRepository,"
+    "headRepositoryOwner"
 )
 
 
@@ -208,9 +209,15 @@ def _pr_detail(pr: dict, repo: str) -> dict:
             if name:
                 requested.append(str(name))
     automerge = pr.get("autoMergeRequest")
+    cross = pr.get("isCrossRepository")
     return {
         **_pr_row(pr),
         "repo": repo,
+        # True when the head branch lives in another repo (a fork), False
+        # when it lives in this one, None when gh didn't say. The hub's
+        # open reads it, and the row's head_owner (now in the detail
+        # fields too), to decide whether a checkout may start an agent.
+        "cross_repository": cross if isinstance(cross, bool) else None,
         "body": pr.get("body") or "",
         "merge_state": str(pr.get("mergeStateStatus")
                            or "").lower() or "unknown",
@@ -1352,6 +1359,12 @@ def _cmd_pr_view(ref: str, opts: dict, json_view: bool) -> int:
         return 1
     detail = _pr_detail(result.data, repo)
     if json_view:
+        # Whether an agent may start in this PR's checkout without the
+        # owner's word: the Mac app's Open in session asks first when
+        # this is false. pulls imports this module, so the import is
+        # function-local.
+        from swe.github import pulls
+        detail["checkout_trusted"] = pulls.view_trusted(repo, detail)
         return emit({**_env_emit(env), "repo": repo, "status": "ok",
                      "pr": detail})
     _render_pr_detail(detail)

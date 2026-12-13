@@ -343,6 +343,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     registry = _readonly_registry()
     try:
         status = gc.gateway_status()
+        marks = gc.current_settings()  # the sign-in marks ``gc.judge_service`` reads
     except CorruptConfigurationError as exc:
         return {"view": "gateway", "state": "unreadable", "error": str(exc), "services": [],
                 "catalogue": [], "not_through": [], "connected": [], "categories": _categories(),
@@ -371,7 +372,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     for row in (document or {}).get("services") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue
-        service = _service_row(row, hub, holders)
+        service = _service_row(row, hub, holders, marks)
         (not_through if not service["gateable"] else services).append(service)
     services.sort(key=lambda s: (s["title"] or s["id"]).casefold())
     not_through.sort(key=lambda s: s["id"].casefold())
@@ -416,13 +417,18 @@ def _count(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _service_row(row: dict, hub: dict, holders: dict) -> dict:
+def _service_row(row: dict, hub: dict, holders: dict, settings: dict) -> dict:
     """One warp-gate service row as the page gets it: every field warp-gate
     printed (a key is a name and ``saved``, never a value), the shipped
     mark, and where the hub's entry lives. A service swe cannot share is
     ``gateable: false`` with its reason, so it lands under "Not through the
-    gate": warp-gate's own reason, or ``url`` for an entry reached at a
-    URL, which ``swe mcp gateway share`` still refuses."""
+    gate": warp-gate's own reason, or swe's (``gc.judge_service``) for an
+    entry ``swe mcp gateway share`` refuses. A hosted service reached at a
+    URL that warp-gate serves is gateable like a stdio server.
+    ``settings`` is the gateway's, with the sign-in marks."""
+    from swe.mcp import gateway_commands as gc
+
+    row = gc.judge_service(row, hub, settings)
     out = {k: row.get(k) for k in (
         "id", "title", "description", "source", "on", "gateable", "why_not", "state", "error",
         "indexed_at", "expose", "last_call")}
@@ -433,15 +439,6 @@ def _service_row(row: dict, hub: dict, holders: dict) -> dict:
                    for k in row.get("keys") or [] if isinstance(k, dict) and k.get("name")]
     out["category"] = _category(row.get("category"))
     out["title"] = out["title"] or out["id"]
-    entry = hub.get(out["id"])
-    if isinstance(entry, dict):
-        # swe's own restriction wins over warp-gate's reason: its share
-        # takes only a stdio server, so an entry with a URL is never gated
-        # from here whatever else warp-gate finds wrong with it.
-        if entry.get("url"):
-            out["gateable"], out["why_not"] = False, "url"
-        elif not entry.get("command") and out["gateable"] is not False:
-            out["gateable"], out["why_not"] = False, "invalid"
     out["icon"] = icon_file(out["id"], row.get("icon"))
     out["in_hub"] = out["id"] in hub
     out["places"] = ["swe", *holders.get(out["id"], [])] if out["in_hub"] else []
@@ -880,6 +877,9 @@ def _connect(ctx, body: dict) -> dict:
 
 
 def _set(ctx, body: dict) -> dict:
+    """``swe mcp gateway set``. Its ``changed`` and ``sync`` are passed on:
+    a non-null ``sync`` is the gateway-only run that rewrites the harness
+    allow rules (G36), which the page then owes, as after a failed change."""
     from swe.mcp import gateway_commands as gc
 
     name = _service_id(body)
@@ -890,7 +890,11 @@ def _set(ctx, body: dict) -> dict:
         code, data, err = _gateway_cli(["set", name, f"--expose={expose}"])
     if code or data is None:
         raise _refuse("set_refused", err)
-    return {"service": name, "expose": expose}
+    changed = data.get("changed")
+    sync = data.get("sync")
+    return {"service": name, "expose": data.get("expose") or expose,
+            "changed": [c for c in changed if isinstance(c, str)] if isinstance(changed, list) else [],
+            "sync": sync if isinstance(sync, str) and sync else None}
 
 
 def _tools(ctx, body: dict) -> dict:

@@ -1636,9 +1636,61 @@ class TestContinueInSwe(KeeperHubCase):
                          (409, "session_in_use"))
         self.assertIn(str(self.work), out["error"]["message"])
         self.assertIn("4343", out["error"]["message"])
-        self.assertIn("Close it, then continue.", out["error"]["message"])
+        self.assertIn("close it, then continue (pid 4343).",
+                      out["error"]["message"])
         self.assertEqual(self.keepers, [])
         self.assertFalse(self.srv.state.runtime.owns(self.key))
+
+    def _claude_records(self, **sessions):
+        """Claude Code's per-process records in the hub's ``~/.claude``:
+        ``pid=(session id, entrypoint, name)``, each started at a time
+        ``ps`` is made to agree with."""
+        folder = self.home / ".claude" / "sessions"
+        folder.mkdir(parents=True, exist_ok=True)
+        live = {}
+        for key, (sid, entry, name) in sessions.items():
+            pid = int(key[1:])
+            live[pid] = 1797140208 + pid
+            (folder / f"{pid}.json").write_text(json.dumps({
+                "pid": pid, "sessionId": sid, "cwd": str(self.work),
+                "procStart": time.strftime("%a %b %d %H:%M:%S %Y",
+                                           time.gmtime(live[pid])),
+                "kind": "interactive", "entrypoint": entry, "name": name,
+                "status": "idle"}))
+        return mock.patch.object(
+            hub_mod.supervise, "_start_times",
+            side_effect=lambda pids: {p: live[p] for p in pids if p in live})
+
+    def test_other_desktop_sessions_in_the_folder_do_not_block(self):
+        # Several desktop-app sessions open in one repo: each process's
+        # record names its own session, none of them this one.
+        other = "0f4d7a52-3a44-4c3e-9d6b-2f8a5f6f0002"
+        self.plans.append({"turns": []})
+        with self._claude_records(
+                p4501=(other, "claude-desktop", "Another chat"),
+                p4502=(other, "claude-desktop", "A third chat")), \
+                mock.patch.object(hub_mod.supervise, "local_folder_writer_pids",
+                                  return_value=[4501, 4502]):
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["note"]), (200, "continued in SWE"))
+
+    def test_the_desktop_app_holding_the_session_is_named(self):
+        other = "0f4d7a52-3a44-4c3e-9d6b-2f8a5f6f0002"
+        with self._claude_records(
+                p4501=(other, "claude-desktop", "Another chat"),
+                p4502=(self.SID, "claude-desktop", "Software license status")), \
+                mock.patch.object(hub_mod.supervise, "local_folder_writer_pids",
+                                  return_value=[4501, 4502, 4503]):
+            status, out = self.post(self.key, "control", {"op": "attach"})
+        self.assertEqual((status, out["error"]["code"]),
+                         (409, "session_in_use"))
+        self.assertEqual(
+            out["error"]["message"],
+            'This session is open in the Claude desktop app as "Software '
+            'license status". Close or archive it there, then try again. '
+            f"A claude process running in {self.work} may have it open "
+            "too; close it as well (pid 4503).")
+        self.assertEqual(self.keepers, [])
 
     def test_refused_when_the_folder_cannot_be_checked(self):
         with mock.patch.object(

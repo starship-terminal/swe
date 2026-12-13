@@ -146,6 +146,229 @@ class TestRemoteCatalog(unittest.TestCase):
         loaded = catalog_mod.load_remote_rows(self.home)
         self.assertEqual([r["key"] for r in loaded], ["claude:a@m1"])
 
+    def test_merge_keeps_stored_rows_of_harnesses_still_loading(self):
+        # A satellite that has just started, or whose parser fails,
+        # pushes a list without those sessions: they are not gone.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "claude:b"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m2", [{"key": "claude:z"}])
+
+        def keys(mid="m1"):
+            return sorted(r["key"] for r in catalog_mod.load_remote_rows(
+                self.home) if r["machine_id"] == mid)
+        out = catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "codex:y", "title": "new"}],
+            loading=["claude"])
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # A row the push carries wins over the stored one.
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:a", "title": "fresh"}],
+            loading=["*"])
+        rows = {r["key"]: r for r in catalog_mod.load_remote_rows(self.home)}
+        self.assertEqual(rows["claude:a@m1"]["title"], "fresh")
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # Read everything: the push is the whole truth again.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}],
+                                      loading=[])
+        self.assertEqual(keys(), ["claude:a@m1"])
+        # Another machine's rows are never touched.
+        self.assertEqual(keys("m2"), ["claude:z@m2"])
+
+    def _stored(self, mid="m1"):
+        path = catalog_mod._satellite_dir(self.home) / f"{mid}.json"
+        return path, json.loads(path.read_text())
+
+    def _stored_keys(self, mid="m1"):
+        """Every row the file holds, the push's and those kept."""
+        _path, stored = self._stored(mid)
+        return [r["key"] for r in stored["rows"] + stored.get("kept", [])]
+
+    def test_stored_rows_go_after_ten_minutes_of_loading(self):
+        # A satellite whose agent restarts more often than its own
+        # KEEP_FAILED_S never gives up; the hub's own clock does.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude", stored["loading_since"])
+        self.assertIn("claude:a@m1", self._stored_keys())
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        _path, stored = self._stored()
+        self.assertEqual(self._stored_keys(), ["codex:x@m1"])
+        # Read again, a later loading run counts afresh.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}])
+        self.assertEqual(self._stored()[1]["loading_since"], {})
+
+    def test_the_ten_minutes_carry_through_nothing_read(self):
+        # "*" for nine minutes, then "claude": not ten more minutes.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        self.assertEqual(sorted(stored["loading_since"]), ["claude", "codex"])
+        stored["loading_since"] = {
+            h: at - 540 for h, at in stored["loading_since"].items()}
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude:a@m1", self._stored_keys())
+        self.assertLess(stored["loading_since"]["claude"], time.time() - 500)
+        # And back through "*" again, the claude time holds.
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        stored["loading_since"] = {
+            h: at - 120 for h, at in stored["loading_since"].items()}
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+
+    def test_under_nothing_read_each_harness_has_its_own_ten_minutes(self):
+        # claude has failed for longer than ten minutes; codex was read
+        # just now. A restart ("*") drops claude's rows, not codex's.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+        # claude's rows are gone, its timer isn't: another "*", then a
+        # push naming claude with a claude row, keeps the old time, so
+        # that row isn't kept once the push lacks it.
+        expired = self._stored()[1]["loading_since"]["claude"]
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:b"}, {"key": "codex:x"}],
+            loading=["claude"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+
+    def test_a_pre_suffix_file_stands_in_for_the_first_push(self):
+        # "m.1" was stored as m_1.json before ids got a hash suffix; the
+        # hub still lists it until a push writes the suffixed name.
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({"rows": [
+            {"key": "claude:a@m.1", "machine_id": "m.1"},
+            {"key": "claude:z@m_1", "machine_id": "m_1"}]}))
+        out = catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                            loading=["claude"])
+        # Its own row stays; the other machine's never comes along.
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m.1", "codex:x@m.1"])
+
+    def test_a_kept_row_goes_after_ten_minutes_with_no_push(self):
+        # A satellite that pushes once while loading and then goes quiet:
+        # the reader drops the kept row when its 10 minutes are up.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        listed = catalog_mod.load_remote_rows(self.home)
+        self.assertEqual(sorted(r["key"] for r in listed),
+                         ["claude:a@m1", "codex:x@m1"])
+        # The deadline is the hub's own field, never listed.
+        self.assertTrue(all(catalog_mod.KEPT_UNTIL not in r for r in listed))
+        path, stored = self._stored()
+        # Kept rows live apart from the push's, which an older hub reads
+        # alone; their status is unknown, so they carry none.
+        self.assertEqual([r["key"] for r in stored["rows"]], ["codex:x@m1"])
+        self.assertEqual([(r["key"], r["status"]) for r in stored["kept"]],
+                         [("claude:a@m1", None)])
+        for r in stored["kept"]:
+            r[catalog_mod.KEPT_UNTIL] = time.time() - 1
+        path.write_text(json.dumps(stored))
+        self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
+            self.home)], ["codex:x@m1"])
+
+    def test_a_kept_row_keeps_its_ownership_and_is_never_an_approval(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a", "ownership": "attached", "mode": "tmux",
+             "tmux": "swe-0a", "status": "approval"},
+            {"key": "codex:x", "status": "approval"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "codex:x", "status": "approval"}], loading=["claude"])
+        kept = self._stored()[1]["kept"][0]
+        # Nothing ended the attachment: a change to observed would read as
+        # a handback on a client. Only the status is unknown.
+        self.assertEqual((kept["ownership"], kept["mode"], kept["status"]),
+                         ("attached", "tmux", None))
+        cat = catalog_mod.Catalog(self.home, "localmid",
+                                  fetch_sessions=lambda: [],
+                                  status_of=lambda ss: [])
+        cat.refresh()
+        row = cat.row_for("claude:a@m1")
+        self.assertIsNotNone(row)
+        self.assertNotIn(catalog_mod.HELD, row)
+        # A pending request on a kept row isn't an inbox approval; the
+        # pushed row's is.
+        items = cat.inbox(pending={"claude:a@m1": "r1", "codex:x@m1": "r2"})
+        self.assertEqual([i["key"] for i in items], ["codex:x@m1"])
+
+    def test_a_pre_suffix_file_lends_rows_not_timers(self):
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({
+            "rows": [{"key": "claude:a@m.1", "machine_id": "m.1"}],
+            "loading_since": {"claude": time.time() - 3600}}))
+        catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        stored = json.loads(
+            (folder / f"{catalog_mod._safe_mid('m.1')}.json").read_text())
+        self.assertGreater(stored["loading_since"]["claude"], time.time() - 60)
+        self.assertIn("claude:a@m.1",
+                      [r["key"] for r in stored["rows"] + stored["kept"]])
+
+    def test_merges_for_one_machine_never_interleave(self):
+        inside, most = [0], [0]
+        real = catalog_mod._stored_file
+        gate = threading.Lock()
+
+        def slow(*a, **kw):
+            with gate:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+            time.sleep(0.05)
+            try:
+                return real(*a, **kw)
+            finally:
+                with gate:
+                    inside[0] -= 1
+        with patch.object(catalog_mod, "_stored_file", slow):
+            ts = [threading.Thread(target=catalog_mod.merge_remote_rows,
+                                   args=(self.home, "m1", [{"key": f"c:{i}"}]),
+                                   kwargs={"loading": ["claude"]})
+                  for i in range(3)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+        self.assertEqual(most[0], 1)
+
+    def test_a_stale_file_brings_nothing_back(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
+        path, _stored = self._stored()
+        old = time.time() - catalog_mod.SATELLITE_FILE_MAX_AGE_S - 60
+        os.utime(path, (old, old))
+        out = catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(out, [])
+
     def test_merge_keeps_only_pane_names_supervise_makes(self):
         """A satellite's tmux name lands in web markup and a pasted shell
         line, so anything but ``swe-<hex>`` (or a pre-rename satellite's
@@ -687,6 +910,23 @@ class TestAgentRoutes(unittest.TestCase):
         self.assertEqual(status, 200)
         row = catalog_mod.load_machines(self.srv.home)[self.mid]
         self.assertEqual(row["name"], "mbp")
+
+    def test_register_stores_checkout_gate_only_while_reported(self):
+        """``checkout_gate`` lands on the machine row from the register
+        body, and a later register without it (a downgraded satellite)
+        writes false rather than keeping the old true."""
+        for body, want in (({"checkout_gate": True}, True), ({}, False),
+                           ({"checkout_gate": "yes"}, False),
+                           ({"checkout_gate": True}, True)):
+            with self.subTest(body=body):
+                status, _ = self.srv.request(
+                    "POST", "/v1/agent/register",
+                    {"machine": {"id": self.mid, "name": "mbp", **body}},
+                    headers=self.srv.sat_auth)
+                self.assertEqual(status, 200)
+                row = catalog_mod.load_machines(self.srv.home)[self.mid]
+                self.assertIs(row["checkout_gate"], want)
+                self.assertIs(catalog_mod.reads_checkout_gate(row), want)
 
     def test_register_requires_id(self):
         status, _ = self.srv.request(
@@ -1231,6 +1471,261 @@ class TestAgentCommandStream(unittest.TestCase):
         row = catalog_mod.load_machines(self.srv.home)[self.mid]
         self.assertFalse(row["online"])
 
+    def _replay(self, last=0, gated=False):
+        """Open the command stream (with ``checkout_gate=1`` when
+        ``gated``), read through ``journal.caught-up`` and close it;
+        returns the command frames' ``data`` dicts in order."""
+        cred = self.srv.sat_auth["Authorization"]
+        flag = "&checkout_gate=1" if gated else ""
+        sock = socket.create_connection(
+            ("127.0.0.1", self.srv.port), timeout=10)
+        try:
+            sock.sendall(
+                f"GET /v1/agent/commands?machine={self.mid}&last={last}"
+                f"{flag} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"Authorization: {cred}\r\n\r\n".encode())
+            reader = sock.makefile("rb")
+            try:
+                self.assertIn(b"200", reader.readline())
+                while reader.readline() not in (b"\r\n", b"\n", b""):
+                    pass
+                out = []
+                while True:
+                    frame = self._read_event(reader)
+                    self.assertIsNotNone(frame, "stream ended early")
+                    data = [line[5:].strip() for line in frame.split(b"\n")
+                            if line.startswith(b"data:")]
+                    ev = json.loads(b"".join(data))
+                    if ev.get("type") == "journal.caught-up":
+                        return out
+                    if ev.get("type") == "command":
+                        out.append(ev["data"])
+            finally:
+                reader.close()
+        finally:
+            sock.close()
+
+    # The delivery check's state table, one test per row:
+    #
+    #   request  | command                              | sent as
+    #   gated    | launch, trust_checkout true          | launch
+    #   gated    | launch, no ack, PR-checkout cwd      | launch (its own gate decides)
+    #   gated    | launch, no ack, ordinary cwd         | launch
+    #   gated    | any other op                         | itself
+    #   ungated  | launch, trust_checkout true          | launch
+    #   ungated  | launch, no ack, PR-checkout cwd      | launch_withheld; launch failed
+    #   ungated  | launch, no ack, ordinary cwd         | launch
+    #   ungated  | any other op                         | itself
+
+    PR_CWD = "/Users/u/.swe/worktrees/o__r-pr5"
+
+    def _row(self, gated, op="launch", cwd=PR_CWD, ack=None):
+        data = {"cwd": cwd, "harness": "claude", "prompt": "hi"}
+        if ack is not None:
+            data["trust_checkout"] = ack
+        lid = ""
+        if op == "launch":
+            lid = self.srv.state.new_launch(self.mid, "claude", cwd)
+            data["launch_id"] = lid
+        self.srv.state.queue_command(self.mid, op, "", data)
+        (got,) = self._replay(gated=gated)
+        return got, lid
+
+    def _assert_sent(self, got, op, lid):
+        self.assertEqual(got["op"], op)
+        if lid:
+            self.assertEqual(got["launch_id"], lid)
+            self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                             "pending")
+
+    def test_row_gated_launch_with_ack(self):
+        got, lid = self._row(True, ack=True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_launch_no_ack_pr_cwd(self):
+        got, lid = self._row(True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_launch_no_ack_ordinary_cwd(self):
+        got, lid = self._row(True, cwd="/Users/u/src/app")
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_gated_other_op(self):
+        got, lid = self._row(True, op="fork")
+        self._assert_sent(got, "fork", lid)
+
+    def test_row_ungated_launch_with_ack(self):
+        got, lid = self._row(False, ack=True)
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_ungated_launch_no_ack_pr_cwd_is_withheld(self):
+        got, lid = self._row(False, ack=False)
+        # Only the id: no cwd, harness, prompt or launch id travels.
+        self.assertEqual(set(got), {"op", "command_id"})
+        self.assertEqual(got["op"], hub.WITHHELD_OP)
+        view = self.srv.state.launch_view(lid)
+        self.assertEqual(view["state"], "failed")
+        self.assertEqual(view["note"], hub.old_satellite_note(
+            self.PR_CWD, self.mid))
+
+    def test_row_ungated_launch_no_ack_ordinary_cwd(self):
+        got, lid = self._row(False, cwd="/Users/u/src/app")
+        self._assert_sent(got, "launch", lid)
+
+    def test_row_ungated_other_op(self):
+        got, lid = self._row(False, op="fork")
+        self._assert_sent(got, "fork", lid)
+
+    def _post_launch(self, cwd=PR_CWD):
+        status, data = self.srv.request(
+            "POST", "/v1/sessions",
+            {"harness": "claude", "cwd": cwd, "prompt": "hi",
+             "machine": self.mid}, headers=self.srv.auth)
+        body = json.loads(data)
+        self.assertEqual(status, 202, body)
+        return body["launch_id"]
+
+    def test_a_downgrade_whose_registry_write_failed(self):
+        """CodeRabbit (a): the row still says ``checkout_gate: true``
+        because the downgrade's register could not be saved, so
+        admission queues the launch; the ungated stream never gets it."""
+        status, _ = self.srv.request(
+            "POST", "/v1/agent/register",
+            {"machine": {"id": self.mid, "name": "mbp",
+                         "launchable": ["claude"], "checkout_gate": True}},
+            headers=self.srv.sat_auth)
+        self.assertEqual(status, 200)
+        with patch("swe.remote.catalog.atomic_write_text",
+                   side_effect=OSError("disk full")):
+            status, _ = self.srv.request(
+                "POST", "/v1/agent/register",
+                {"machine": {"id": self.mid, "name": "mbp",
+                             "launchable": ["claude"]}},
+                headers=self.srv.sat_auth)
+        self.assertEqual(status, 200)
+        row = catalog_mod.load_machines(self.srv.home)[self.mid]
+        self.assertIs(row["checkout_gate"], True)  # stale
+        lid = self._post_launch()
+        sent = self._replay(gated=False)
+        self.assertEqual([d["op"] for d in sent], [hub.WITHHELD_OP])
+        self.assertNotIn("cwd", sent[0])
+        view = self.srv.state.launch_view(lid)
+        self.assertEqual(view["state"], "failed")
+        self.assertIn("is too old to check", view["note"])
+        self.assertIn("swe on mbp", view["note"])
+
+    def test_a_launch_queued_while_gated_then_fetched_ungated(self):
+        """CodeRabbit (b): queued for a gated satellite that was
+        offline, then fetched by a downgraded (ungated) one: withheld
+        and failed; a later gated fetch from the start gets the
+        withheld frame again, never the launch."""
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": self.mid, "name": "mbp", "launchable": ["claude"],
+            "checkout_gate": True})
+        lid = self._post_launch()
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "pending")
+        sent = self._replay(gated=False)
+        self.assertEqual([d["op"] for d in sent], [hub.WITHHELD_OP])
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "failed")
+        again = self._replay(last=0, gated=True)
+        self.assertEqual([d["op"] for d in again], [hub.WITHHELD_OP])
+        self.assertEqual(self.srv.state.launch_view(lid)["state"],
+                         "failed")
+
+    def _queue_pr_launch(self, mid=None):
+        """A queued no-ack PR-checkout launch: (journal event, launch id)."""
+        mid = mid or self.mid
+        lid = self.srv.state.new_launch(mid, "claude", self.PR_CWD)
+        ev = self.srv.state.queue_command(mid, "launch", "", {
+            "cwd": self.PR_CWD, "harness": "claude", "prompt": "hi",
+            "launch_id": lid})
+        return ev, lid
+
+    def _state_of(self, lid):
+        return self.srv.state.launches[lid]["state"]
+
+    def test_gated_decides_first_then_an_ungated_stream_overlaps(self):
+        """An agent upgrade can leave the old ungated stream subscribed
+        beside the new gated one: the launch the gated stream took
+        goes to the ungated one only as ``launch_withheld``, the record
+        is left pending, and adoption still settles it started."""
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        late = state.command_frame(self.mid, ev, False)
+        self.assertEqual(late["data"], {"op": hub.WITHHELD_OP,
+                                        "command_id": ev["data"]
+                                        ["command_id"]})
+        self.assertEqual(self._state_of(lid), "pending")
+        # A replay to the upgraded (gated) satellite gets it again.
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        state.emit("_global", protocol.event(
+            "session.launched", "claude:s1", self.mid, {"launch_id": lid}))
+        self.assertEqual(self._state_of(lid), "started")
+
+    def test_ungated_decides_first_then_a_gated_stream(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        settles = []
+        real = state.settle_launch
+
+        def counting(launch_id, **fields):
+            if fields.get("state") == "failed":
+                settles.append(launch_id)
+            return real(launch_id, **fields)
+
+        with patch.object(state, "settle_launch", side_effect=counting):
+            for gated in (False, True, False, True):
+                self.assertEqual(state.command_frame(self.mid, ev, gated)
+                                 ["data"]["op"], hub.WITHHELD_OP, gated)
+        self.assertEqual(settles, [lid])
+        self.assertEqual(self._state_of(lid), "failed")
+
+    def test_other_machines_never_evict_a_decision(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        for n in range(5000):
+            other = protocol.command("launch", "", "sat-b", f"cb{n}", {
+                "cwd": self.PR_CWD, "harness": "claude"})
+            other["seq"] = n + 1
+            state.command_frame("sat-b", other, False)
+        self.assertEqual(len(state._sat_decisions["sat-b"]), 5000)
+        # sat-m1's record still says delivered: ungated gets the stub
+        # and the launch stays pending; gated still gets the launch.
+        self.assertEqual(state.command_frame(self.mid, ev, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid), "pending")
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+
+    def test_decisions_go_once_the_satellite_acks_past_them(self):
+        """Pruned by the ack floor, never by a count: a decision at or
+        under the floor is dropped, one above it stays; a frame at or
+        under the floor with no record decides nothing and settles
+        nothing, and an ungated stream still gets only the stub."""
+        state = self.srv.state
+        ev1, lid1 = self._queue_pr_launch()
+        ev2, _lid2 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev1, True)
+        state.command_frame(self.mid, ev2, True)
+        with state._cmd_lock:
+            state._sat_acked[self.mid] = ev1["seq"]
+        ev3, _lid3 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev3, True)
+        kept = state._sat_decisions[self.mid]
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+        self.assertIn(ev2["data"]["command_id"], kept)
+        self.assertEqual(state.command_frame(self.mid, ev1, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid1), "pending")
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+
     def test_commands_requires_machine_param(self):
         status, _ = self.srv.request(
             "GET", "/v1/agent/commands", headers=self.srv.sat_auth)
@@ -1515,6 +2010,40 @@ class TestAgentEdges(unittest.TestCase):
             self.assertTrue(ag._push_catalog())
         self.assertEqual(calls[0][1], "/v1/agent/catalog")
         self.assertEqual(calls[0][3]["machine_id"], ag.machine_id)
+        self.assertEqual(calls[0][3]["loading_harnesses"], [])
+
+    def test_push_catalog_sends_rows_and_loading_from_one_read(self):
+        # A keeper launch's refresh can land between two reads; the push
+        # takes the pair from one (under the catalog lock).
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        pair = ([{"key": "codex:x"}], ["claude"])
+        ag.catalog.rows_and_loading = lambda: pair
+        ag.catalog.loading_harnesses = lambda: ["read apart"]
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["rows"], [{"key": "codex:x"}])
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["claude"])
+
+    def test_push_catalog_names_harnesses_this_machine_hasnt_read(self):
+        from swe.sessions import failures
+        ag = self._agent()
+
+        def fetch():
+            failures.record("codex", RuntimeError("bad transcript"))
+            return []
+        ag.catalog._fetch = fetch
+        ag.catalog._status_of = lambda ss: []
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["codex"])
 
     def test_push_catalog_trims_oldest_rows_to_fit(self):
         # Rows over the hub's 4 MiB body cap were refused whole, every
@@ -1523,6 +2052,7 @@ class TestAgentEdges(unittest.TestCase):
         rows = [{"key": f"k{i}", "title": "t" * 100_000}
                 for i in range(60)]
         ag.catalog.refresh = lambda: rows
+        ag.catalog.rows_and_loading = lambda: (rows, [])
         ag._refresh_launchable = lambda: False
         sent = []
 
@@ -1543,8 +2073,10 @@ class TestAgentEdges(unittest.TestCase):
     def test_fit_rows_is_exact_at_the_cap(self):
         ag = self._agent()
         rows = [{"key": f"k{i}"} for i in range(3)]
-        exact = len(json.dumps({"machine_id": ag.machine_id, "rows": rows},
-                               ensure_ascii=False).encode())
+        exact = len(json.dumps({
+            "machine_id": ag.machine_id, "rows": rows,
+            "loading_harnesses": ag.catalog.loading_harnesses(),
+        }, ensure_ascii=False).encode())
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact):
             self.assertEqual(ag._fit_rows(rows), rows)
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact - 1), \
@@ -1597,6 +2129,64 @@ class TestAgentEdges(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Provider visibility", note)
         ln.assert_not_called()
+
+    def test_register_body_reports_the_checkout_gate(self):
+        """The hub forwards an unacknowledged launch into a PR checkout
+        only to a satellite that says it gates one itself."""
+        ag = self._agent()
+        sent = []
+        with patch.object(agent_mod, "_post",
+                          side_effect=lambda hub, path, cred, body:
+                          sent.append((path, body)) or (200, {})):
+            self.assertTrue(ag._register())
+        path, body = sent[0]
+        self.assertEqual(path, "/v1/agent/register")
+        self.assertIs(body["machine"]["checkout_gate"], True)
+
+    def test_execute_launch_gates_a_pr_checkout(self):
+        """A satellite's own ``~/.swe/worktrees`` PR checkout starts no
+        harness unless the PR is trusted or the hub passed the owner's
+        ``trust_checkout``; any other folder is never read."""
+        from swe.github import gh, manage
+        from swe.github import pulls as gh_pulls
+
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        tree = manage.pr_worktree_path("o/r", 5, self.home)
+        Path(tree).mkdir(parents=True)
+        fork = gh_pulls.shape({"number": 5, "author": {"login": "x"},
+                               "isCrossRepository": True,
+                               "authorAssociation": "NONE"}, "o/r")
+        cases = [
+            ({"cwd": tree}, gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": False},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree}, gh.GhResult("upstream-error", error="down"),
+             False),
+            ({"cwd": tree, "trust_checkout": "yes"},
+             gh.GhResult("ok", data=fork), False),
+            ({"cwd": tree, "trust_checkout": True}, None, True),
+            ({"cwd": "/tmp"}, None, True),
+        ]
+        for extra, fetched, started in cases:
+            with self.subTest(extra=extra), \
+                 patch.object(supervise, "launch_new",
+                              return_value=(True, "launched", {})) as ln, \
+                 patch.object(catalog_mod, "launch_command",
+                              return_value="claude"), \
+                 patch("swe.github.pulls.fetch",
+                       return_value=fetched) as fetch:
+                ok, note, _deg = ag._execute(
+                    "k", "launch", {"harness": "claude", "prompt": "hi",
+                                    "launch_id": "l1", **extra})
+                self.assertIs(ok, started, note)
+                if started:
+                    ln.assert_called_once()
+                    fetch.assert_not_called()
+                else:
+                    ln.assert_not_called()
+                    self.assertTrue(note.startswith("Not started:"), note)
 
     def test_adopted_launch_reports_session_launched(self):
         ag = self._agent()
@@ -2303,7 +2893,8 @@ class TestR3FinalEdges(unittest.TestCase):
         self.assertEqual(sleeps, [1])
         self.assertEqual(
             urlopen.call_args[0][0].full_url,
-            f"http://h:1/v1/agent/commands?machine={ag.machine_id}&last=0")
+            f"http://h:1/v1/agent/commands?machine={ag.machine_id}&last=0"
+            "&checkout_gate=1")
 
     def test_loop_bodies_run_once(self):
         ag = agent_mod.RemoteAgent("http://h:1", "c", self.home)

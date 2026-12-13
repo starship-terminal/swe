@@ -49,7 +49,7 @@ from swe.remote.adapters.base import Answer, Caps
 from swe.remote.adapters.claude_wire import parse_version, version_ok
 from swe.remote.adapters.core import (
     ALL_CAPS, FIXTURE_SESSION, FIXTURE_T0, Fed, SessionCore, clip, count,
-    jsonable, redact, text_of, tool_summary,
+    jsonable, redact, text_of,
 )
 
 __all__ = [
@@ -816,7 +816,7 @@ class ServeState(SessionCore):
         tool_input = data.get("input")
         self._tools[call_id] = (name, self.tid() or "")
         self.out(fed.events, ev.tool_started(
-            self.key, call_id, name, summary=tool_summary(name, tool_input),
+            self.key, call_id, name, summary=self.summary(name, tool_input),
             input=jsonable(redact(tool_input)), turn_id=self.tid(),
             ts=self.now()))
 

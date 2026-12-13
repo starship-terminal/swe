@@ -251,6 +251,38 @@ struct SessionsResponse: Codable {
     let sessions: [SessionRow]
     let machines: [Machine]?
     let serverTime: Double?
+    /// With `partial=1`: the hub's own harnesses it hasn't read yet (`*`:
+    /// none read, as just after it starts). Their sessions may be missing
+    /// from `sessions` though they exist. Nil from an older hub.
+    var loadingHarnesses: [String]? = nil
+
+    /// Whether `key`'s absence proves nothing: its harness is still
+    /// loading on the hub. Satellite keys (`…@machine`) never are: the hub
+    /// keeps those rows itself.
+    func isLoading(_ key: String) -> Bool {
+        let harnesses = loadingHarnesses ?? []
+        guard !harnesses.isEmpty, !key.contains("@") else { return false }
+        if harnesses.contains("*") { return true }
+        let harness = key.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        return harnesses.contains(harness)
+    }
+
+    /// `sessions`, plus each of `previous` it lacks only because its
+    /// harness is still loading: kept rather than dropped.
+    func keeping(_ previous: [SessionRow]) -> [SessionRow] {
+        guard !(loadingHarnesses ?? []).isEmpty else { return sessions }
+        let listed = Set(sessions.map(\.key))
+        return sessions + previous.filter { !listed.contains($0.key) && isLoading($0.key) }
+    }
+
+    /// The inbox `items` the same poll brought, plus each `held` item of
+    /// a session still loading that they lack: the hub builds the inbox
+    /// from the same rows, so those items are missing too, not done.
+    func keeping(_ items: [InboxItem], held: [InboxItem]) -> [InboxItem] {
+        guard !(loadingHarnesses ?? []).isEmpty else { return items }
+        let listed = Set(items.map(\.key))
+        return items + held.filter { !listed.contains($0.key) && isLoading($0.key) }
+    }
 }
 
 /// One `GET /v1/inbox` row. The hub applies its cutoff and this
@@ -739,6 +771,19 @@ struct PullDetail: Decodable {
     let worktree: String?
     /// The review/fix brief the Open-in-session sheet prefills.
     let suggestedPrompt: String?
+    /// The login whose repo holds the head branch; "" when `gh` gave
+    /// none (a deleted fork).
+    let headOwner: String?
+    /// True for a fork's head branch, false for one in the repo itself,
+    /// nil when `gh` gave none.
+    let crossRepository: Bool?
+    /// The author's `author_association` (OWNER, MEMBER, COLLABORATOR,
+    /// CONTRIBUTOR, NONE, ...); "" when the hub couldn't read it.
+    let association: String?
+    /// Whether the hub starts an agent in this PR's checkout without
+    /// the owner's word. Anything but true (false, or a hub too old to
+    /// say) makes Open in session ask first; see `PullTrust`.
+    let checkoutTrusted: Bool?
 }
 
 /// One `statusCheckRollup` entry, folded to `checks`' state words.

@@ -24,10 +24,28 @@ struct RepositoriesPage: View {
 
     var body: some View {
         @Bindable var model = model
-        if let repo = model.focused {
-            RepoDetailPage(repo: repo) { model.focused = nil }
-        } else {
-            dashboard
+        Group {
+            if let repo = model.focused {
+                RepoDetailPage(repo: repo) { model.focused = nil }
+            } else {
+                dashboard
+            }
+        }
+        // Open in session on a PR whose checkout swe doesn't trust (a
+        // fork's branch): nothing is checked out and no terminal opens
+        // until "Open anyway". One dialog for the dashboard and the
+        // focus page, which both list PR rows. An alert, as the Compute
+        // page's quit confirms are: both answers are always on screen.
+        .alert(PrTrust.title(model.prSessionAsk?.pr),
+               isPresented: Binding(get: { model.prSessionAsk != nil },
+                                    set: { if !$0 { model.prSessionAsk = nil } }),
+               presenting: model.prSessionAsk) { ask in
+            Button(PrTrust.confirmButton, role: .destructive) {
+                Task { await app.confirmPrSession(ask) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { ask in
+            Text(PrTrust.message(ask))
         }
     }
 

@@ -1,0 +1,5 @@
+{"event": "start", "action": "logout", "service": "pd__wispr", "title": "Sign out of pd__wispr", "steps": [{"id": "revoke", "n": 1, "title": "Revoke the sign-in"}, {"id": "delete", "n": 2, "title": "Delete the sign-in file"}, {"id": "reload", "n": 3, "title": "Reload it in the gateway"}]}
+{"event": "step", "id": "revoke", "n": 1, "status": "done", "detail": "auth.example.test"}
+{"event": "step", "id": "delete", "n": 2, "status": "done", "detail": "~/.warp-gate/oauth/pd__wispr.json"}
+{"event": "step", "id": "reload", "n": 3, "status": "done", "detail": "restarted pd__wispr on port 8478"}
+{"event": "state", "data": {"state": "signed out", "service": "pd__wispr", "steps": [{"id": "revoke", "title": "Revoke the sign-in", "status": "done", "detail": "auth.example.test"}, {"id": "delete", "title": "Delete the sign-in file", "status": "done", "detail": "~/.warp-gate/oauth/pd__wispr.json"}, {"id": "reload", "title": "Reload it in the gateway", "status": "done", "detail": "restarted pd__wispr on port 8478"}], "refused": null, "lines": ["No sign-in was saved."], "title": "pd__wispr", "host": "api.example.test", "retry": null}}

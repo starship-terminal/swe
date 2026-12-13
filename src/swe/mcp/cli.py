@@ -64,7 +64,8 @@ from swe.mcp.secrets import resolve as resolve_secrets
 from swe.mcp.secrets import scrub_args, scrub_url
 from swe.mcp.secrets import remove_secret, set_secret
 from swe.mcp.secrets import unresolved_names
-from swe.paths import atomic_write_text, CONFIG_DIR, MCP_SOURCE_FILE
+from swe.paths import (atomic_write_text, CONFIG_DIR, MCP_SOURCE_FILE, make_private,
+                       private_mode_change)
 from swe.mcp.formats import (
     McpFormatHandler,
     convert_server_between_formats,
@@ -384,7 +385,8 @@ def load_json(path: Path, *, empty_ok: bool = False) -> dict:
 
 
 def save_json(path: Path, data: dict):
-    """Write a harness MCP config, keeping whatever mode it already had.
+    """Write a harness MCP config, private: 0600 when new, and an existing
+    file's mode minus any group or other bit (``paths.private_mode``).
 
     These files carry resolved API tokens. The previous tmp+rename left a
     0600 config world-readable, because the temp file was created fresh
@@ -2643,20 +2645,29 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     gateway_header = "written"
                 else:
                     gateway_header = "stale"
+        # The file holds resolved tokens, so it must end private whether
+        # or not this run writes it: an older swe carried a 0644 file's
+        # mode through every write. A save below writes it private; one
+        # the run leaves as it is has its mode tightened after it.
+        cfg_path = target_cfg["path"]
+        loose = private_mode_change(cfg_path)
+        row = None
         if report is not None:
-            report["targets"].append({"name": target, "added": added,
-                                      "updated": updated, "skipped": skipped,
-                                      "pruned": pruned, "unsupported": unsupported,
-                                      "via_gateway": via_gateway,
-                                      "gateway_entry": gate["action"],
-                                      "gateway_services": list(gate_services) if connected else [],
-                                      "gateway_removed": gateway_removed,
-                                      "gateway_header": gateway_header,
-                                      "disabled": held_off,
-                                      "local_only": not remote_ok,
-                                      "permissions": (perm_change.shown(perm_format)
-                                                      .to_json(perm_unindexed)
-                                                      if perm_change else None)})
+            row = {"name": target, "added": added,
+                   "updated": updated, "skipped": skipped,
+                   "pruned": pruned, "unsupported": unsupported,
+                   "via_gateway": via_gateway,
+                   "gateway_entry": gate["action"],
+                   "gateway_services": list(gate_services) if connected else [],
+                   "gateway_removed": gateway_removed,
+                   "gateway_header": gateway_header,
+                   "disabled": held_off,
+                   "local_only": not remote_ok,
+                   "permissions": (perm_change.shown(perm_format)
+                                   .to_json(perm_unindexed)
+                                   if perm_change else None),
+                   "mode_tightened": None}
+            report["targets"].append(row)
 
         gate_changed = gate["action"] in ("added", "updated", "removed")
         if dry_run:
@@ -2677,6 +2688,24 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 else:
                     perm_ledger.pop(target, None)
                 mcp_permissions.save_ledger(perm_ledger)
+
+        mode_note = None
+        if loose is not None:
+            before, after = loose
+            if dry_run:
+                mode_note = f"file mode {before:04o} would be tightened to {after:04o}"
+            else:
+                try:
+                    make_private(cfg_path)
+                except OSError as exc:
+                    mode_note = (f"file mode {before:04o} left as it is "
+                                 f"({exc.strerror or exc}): it holds resolved tokens, "
+                                 f"so set it to {after:04o} by hand")
+                    loose = None
+                else:
+                    mode_note = f"file mode {before:04o} tightened to {after:04o}"
+            if row is not None and loose is not None:
+                row["mode_tightened"] = {"from": f"{before:04o}", "to": f"{after:04o}"}
 
         parts = []
         if added:
@@ -2734,6 +2763,8 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         if unsupported:
             parts.append(f"{len(unsupported)} remote left out ({', '.join(unsupported)}): "
                          f"{get_tool_config(target).get('label', target)} {LOCAL_ONLY_NOTE}")
+        if mode_note:
+            parts.append(mode_note)
 
         if parts:
             status = c('cyan', '•') if dry_run else c('green', '✓')
@@ -4002,6 +4033,9 @@ MCP_HELP = {
                                       How a service's tools are reached, and whether its reads and writes run unasked
   {c('cyan', 'swe mcp gateway add <catalogue id>')}   Add a built-in service: pull its code, build it, turn it on
   {c('cyan', 'swe mcp gateway update <id>')}          Pull a built-in service's code again, rebuild, restart it
+  {c('cyan', 'swe mcp gateway login <id> [--no-browser]')}
+                                      Sign in to a hosted service in the browser
+  {c('cyan', 'swe mcp gateway logout <id>')}          Sign out of it
   {c('cyan', 'swe mcp gateway mode [per_server|single]')}
                                       Print or set what sync writes into a harness
   {c('cyan', 'swe mcp gateway install')}              Run warp-gate under launchd and turn the gateway on
@@ -4018,13 +4052,18 @@ MCP_HELP = {
   instead of the command. Claude Desktop takes local servers only, so it
   keeps the command.
 
+  share takes a stdio server or a hosted service reached at a URL, which
+  warp-gate then reaches for every session. It refuses a URL entry marked
+  type: sse (warp-gate serves only streamable HTTP), and one with its own
+  oauth key until warp-gate runs its sign-in (warp-gate login <server>).
+
   The daemon is the standalone warp-gate package
   (github.com/starship-terminal/warp-gate), found on PATH; swe does not
   bundle it. swe keeps the manifest side: share/unshare edit "shared",
   and status reads the daemon's /status endpoint. services, tools, set,
-  add, update, mode, install and uninstall run that warp-gate against
-  the hub file and pass on what it prints. With no warp-gate on PATH
-  each of them says so and exits 1.
+  add, update, login, logout, mode, install and uninstall run that
+  warp-gate against the hub file and pass on what it prints. With no
+  warp-gate on PATH each of them says so and exits 1.
 
   add takes an id from the catalogue (services lists the ones not added
   yet). warp-gate clones the service's repository into
@@ -4034,6 +4073,18 @@ MCP_HELP = {
   rebuilds and restarts the service. Neither changes a harness file: run
   the sync add prints. A server of your own goes in with swe mcp add,
   then swe mcp gateway share.
+
+  login and logout run warp-gate's sign-in and sign-out for a hosted
+  service that needs one (auth oauth in services). warp-gate prints each
+  step with how it ended, then one state: signed in, not signed in,
+  stopped, no sign-in needed, signed out or sign-out incomplete. The
+  exit status follows the state: 0, 1, or 130 for stopped. Ctrl-C (or
+  SIGTERM to swe) is passed to warp-gate, which stops the run and still
+  says how it ended. warp-gate keeps the sign-in in ~/.warp-gate/oauth
+  and never prints a token; swe reads none of it. --json prints
+  warp-gate's one document at the end (the steps on stderr as they
+  happen); --events prints one JSON line per change as it happens
+  (start, step, url, state). add signs in too, unless --no-sign-in.
 
   services adds one row per harness: connected (its config holds the one
   warp-gate entry), supported (false for a config that takes local
@@ -4080,6 +4131,9 @@ MCP_HELP = {
 
 {c('bold', 'Flags')}
   --force             share, add: go on for a server that looks stateful
+  --no-sign-in        add: add a service that needs a sign-in, unsigned
+  --no-browser        add, login: print the sign-in address, open no browser
+  --events            login, logout: one JSON line per step as it happens
   --expose=<how>      set: on_demand (found through search) or listed
   --reads=<how>       set: allow, ask or off for the service's read-only tools
   --writes=<how>      set: allow, ask or off for its other tools
@@ -4098,6 +4152,8 @@ MCP_HELP = {
   swe mcp gateway set dv__github --reads=allow --writes=ask
   swe mcp gateway add so__hn
   swe mcp gateway update so__hn
+  swe mcp gateway login pd__wispr
+  swe mcp gateway logout pd__wispr --json
   swe mcp gateway mode single
   swe mcp sync swe --all --force --dry-run
   swe mcp gateway disconnect cursor""",

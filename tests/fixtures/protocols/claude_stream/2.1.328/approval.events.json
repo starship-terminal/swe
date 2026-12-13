@@ -156,7 +156,7 @@
   "data": {
    "call_id": "toolu_01",
    "name": "Write",
-   "summary": "Write · /work/allowed.txt",
+   "summary": "Write · allowed.txt",
    "input": {
     "file_path": "/work/allowed.txt",
     "content": "yes"
@@ -183,7 +183,7 @@
   "data": {
    "request_id": "00000000-0000-4000-8000-000000000025",
    "kind": "tool",
-   "prompt": "Allow Write?\nWrite · /work/allowed.txt",
+   "prompt": "Allow Write?\nWrite · allowed.txt",
    "options": [
     {
      "id": "allow",
@@ -398,7 +398,7 @@
   "data": {
    "call_id": "toolu_02",
    "name": "Write",
-   "summary": "Write · /work/denied.txt",
+   "summary": "Write · denied.txt",
    "input": {
     "file_path": "/work/denied.txt",
     "content": "no"
@@ -425,7 +425,7 @@
   "data": {
    "request_id": "00000000-0000-4000-8000-000000000063",
    "kind": "tool",
-   "prompt": "Allow Write?\nWrite · /work/denied.txt",
+   "prompt": "Allow Write?\nWrite · denied.txt",
    "options": [
     {
      "id": "allow",

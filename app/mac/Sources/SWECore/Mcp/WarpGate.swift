@@ -134,10 +134,29 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
     /// The logo id warp-gate's catalogue names for a built-in service
     /// ("reddit"); nil for a custom one. `WarpGate.logoID` reads it.
     public let icon: String?
+    /// `allow`, `ask` or `off` for its read-only tools, and for the rest;
+    /// nil from a warp-gate before G19 (`WarpGateToolKind.fallback`).
+    public let reads: String?
+    public let writes: String?
+    /// Whether warp-gate holds a sign-in for it; nil for a service whose
+    /// sign-in warp-gate does not run (G17).
+    public let signedIn: Bool?
+    /// Epoch seconds of the first sign-in, from a warp-gate that says.
+    public let signedInAt: Int?
+    /// `hosted`, `built` or `manual`, and `none`, `key` or `oauth`: the
+    /// catalogue's words, from a warp-gate that puts them on hub rows.
+    public let kind: String?
+    public let auth: String?
+    public let developer: String?
+    public let homepage: String?
+    /// The host of the URL the hub entry is reached at, which swe adds;
+    /// nil for a command.
+    public let host: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, description, category, source, on, gateable, whyNot, state, error, tools
         case toolsUnlisted, indexedAt, expose, keys, calls, callErrors, lastCall, dir, icon
+        case reads, writes, signedIn, signedInAt, kind, auth, developer, homepage, host
     }
 
     public init(id: String, title: String? = nil, description: String = "", category: String = "other",
@@ -145,7 +164,9 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                 state: String = "idle", error: String? = nil, tools: Int? = nil, toolsUnlisted: Int = 0,
                 indexedAt: String? = nil, expose: String = WarpGate.onDemand, keys: [Key] = [],
                 calls: Int = 0, callErrors: Int = 0, lastCall: String? = nil, dir: String? = nil,
-                icon: String? = nil) {
+                icon: String? = nil, reads: String? = nil, writes: String? = nil, signedIn: Bool? = nil,
+                signedInAt: Int? = nil, kind: String? = nil, auth: String? = nil, developer: String? = nil,
+                homepage: String? = nil, host: String? = nil) {
         self.id = id
         self.title = title ?? id
         self.description = description
@@ -166,11 +187,25 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
         self.lastCall = lastCall
         self.dir = dir
         self.icon = icon
+        self.reads = reads
+        self.writes = writes
+        self.signedIn = signedIn
+        self.signedInAt = signedInAt
+        self.kind = kind
+        self.auth = auth
+        self.developer = developer
+        self.homepage = homepage
+        self.host = host
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? false
+        // Fields added after G28 read as absent when a warp-gate sends a
+        // shape this app does not expect: the row still shows.
+        func optional<T: Decodable>(_ type: T.Type, _ key: CodingKeys) -> T? {
+            (try? c.decodeIfPresent(type, forKey: key)) ?? nil
+        }
         self.init(id: try c.decode(String.self, forKey: .id),
                   title: try c.decodeIfPresent(String.self, forKey: .title),
                   description: try c.decodeIfPresent(String.self, forKey: .description) ?? "",
@@ -190,20 +225,26 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                   callErrors: try c.decodeIfPresent(Int.self, forKey: .callErrors) ?? 0,
                   lastCall: try c.decodeIfPresent(String.self, forKey: .lastCall),
                   dir: try c.decodeIfPresent(String.self, forKey: .dir),
-                  icon: try? c.decodeIfPresent(String.self, forKey: .icon))
-    }
-
-    /// The same service, kept out of the gate for `reason`.
-    func stayingPerHarness(because reason: String) -> WarpGateService {
-        WarpGateService(id: id, title: title, description: description, category: category, source: source,
-                        on: on, gateable: false, whyNot: reason, state: state, error: error, tools: tools,
-                        toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
-                        calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir, icon: icon)
+                  icon: try? c.decodeIfPresent(String.self, forKey: .icon),
+                  reads: optional(String.self, .reads), writes: optional(String.self, .writes),
+                  signedIn: optional(Bool.self, .signedIn), signedInAt: optional(Int.self, .signedInAt),
+                  kind: optional(String.self, .kind), auth: optional(String.self, .auth),
+                  developer: optional(String.self, .developer), homepage: optional(String.self, .homepage),
+                  host: optional(String.self, .host))
     }
 
     public var isBuiltIn: Bool { source == "builtin" }
     /// The key names with no value stored.
     public var missingKeys: [String] { keys.filter { !$0.saved }.map(\.name) }
+    /// Marked for warp-gate's sign-in and not signed in: the card offers
+    /// Sign in.
+    public var needsSignIn: Bool { signedIn == false }
+
+    /// Its `reads` or `writes`, with warp-gate's default for a word it
+    /// does not send.
+    public func permission(_ kind: WarpGateToolKind) -> WarpGatePermission {
+        WarpGatePermission.of(kind == .reads ? reads : writes, default: kind.fallback)
+    }
 }
 
 /// A service warp-gate ships knowledge of that is not in the hub yet.
@@ -216,27 +257,42 @@ public struct WarpGateCatalogueEntry: Decodable, Sendable, Equatable, Identifiab
     public let whyNot: String?
     /// The logo id warp-gate names for it ("producthunt"), or nil.
     public let icon: String?
+    /// `hosted` (reached at the vendor's URL), `built` or `manual`.
+    public let kind: String?
+    /// A hosted entry's sign-in: `none`, `key` or `oauth`; nil otherwise.
+    public let auth: String?
+    public let developer: String?
+    public let homepage: String?
 
-    private enum CodingKeys: String, CodingKey { case id, title, category, addable, whyNot, icon }
+    private enum CodingKeys: String, CodingKey {
+        case id, title, category, addable, whyNot, icon, kind, auth, developer, homepage
+    }
 
     public init(id: String, title: String? = nil, category: String = "other",
-                addable: Bool = false, whyNot: String? = "manual", icon: String? = nil) {
+                addable: Bool = false, whyNot: String? = "manual", icon: String? = nil,
+                kind: String? = nil, auth: String? = nil, developer: String? = nil, homepage: String? = nil) {
         self.id = id
         self.title = title ?? id
         self.category = category
         self.addable = addable
         self.whyNot = whyNot
         self.icon = icon
+        self.kind = kind
+        self.auth = auth
+        self.developer = developer
+        self.homepage = homepage
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        func optional(_ key: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil }
         self.init(id: try c.decode(String.self, forKey: .id),
                   title: try c.decodeIfPresent(String.self, forKey: .title),
                   category: try c.decodeIfPresent(String.self, forKey: .category) ?? "other",
                   addable: try c.decodeIfPresent(Bool.self, forKey: .addable) ?? false,
                   whyNot: try c.decodeIfPresent(String.self, forKey: .whyNot),
-                  icon: try? c.decodeIfPresent(String.self, forKey: .icon))
+                  icon: optional(.icon), kind: optional(.kind), auth: optional(.auth),
+                  developer: optional(.developer), homepage: optional(.homepage))
     }
 }
 
@@ -397,6 +453,31 @@ public struct WarpGateTools: Decodable, Sendable, Equatable {
 public struct WarpGateSetResult: Decodable, Sendable, Equatable {
     public let service: String
     public let expose: String
+    /// The settings this call changed (`expose`, `reads`, `writes`).
+    public let changed: [String]
+    /// The gateway-only sync that rewrites the harness allow rules (G36),
+    /// when the gateway is on and a setting they follow changed; nil
+    /// otherwise.
+    public let sync: String?
+
+    private enum CodingKeys: String, CodingKey { case service, expose, changed, sync }
+
+    public init(service: String, expose: String, changed: [String] = [], sync: String? = nil) {
+        self.service = service
+        self.expose = expose
+        self.changed = changed
+        self.sync = sync
+    }
+
+    /// An swe from before `changed` and `sync` reads as one that names
+    /// no sync.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(service: try c.decode(String.self, forKey: .service),
+                  expose: try c.decode(String.self, forKey: .expose),
+                  changed: (try? c.decodeIfPresent([String].self, forKey: .changed)) ?? [],
+                  sync: (try? c.decodeIfPresent(String.self, forKey: .sync)) ?? nil)
+    }
 }
 
 /// `swe mcp gateway share|unshare NAME --json`.
@@ -721,12 +802,23 @@ public struct WarpGateCardLine: Equatable, Sendable {
     public let text: String
     /// Key names that follow `text`, each in the code font.
     public let keyNames: [String]
+    /// The line reads in the warning style ("Not signed in").
+    public var warning: Bool = false
+
+    public init(text: String, keyNames: [String], warning: Bool = false) {
+        self.text = text
+        self.keyNames = keyNames
+        self.warning = warning || !keyNames.isEmpty
+    }
 
     public var plain: String {
         keyNames.isEmpty ? text : text + " " + keyNames.joined(separator: ", ")
     }
 
     public static func of(_ service: WarpGateService) -> WarpGateCardLine {
+        // A service warp-gate signs in to: whether it holds a sign-in
+        // comes first, as nothing runs without one.
+        if service.needsSignIn { return WarpGateCardLine(text: "Not signed in", keyNames: [], warning: true) }
         let missing = service.missingKeys
         if !missing.isEmpty { return WarpGateCardLine(text: "Needs", keyNames: missing) }
         let tools: String = switch service.tools {
@@ -734,6 +826,7 @@ public struct WarpGateCardLine: Equatable, Sendable {
         case 1?: "1 tool"
         case let count?: "\(count) tools"
         }
+        if service.signedIn == true { return WarpGateCardLine(text: "\(tools) · signed in", keyNames: []) }
         let keys: String = switch service.keys.count {
         case 0: "no key needed"
         case 1: "key saved"
@@ -763,12 +856,15 @@ public struct WarpGateBoard: Equatable, Sendable {
     /// The Catalogue section's card count.
     public var catalogueCount: Int { available.count + catalogue.count }
 
-    /// - Parameter reachedAtURL: ids of hub servers reached at a URL.
-    ///   warp-gate can serve one, but `swe mcp gateway share` and the
-    ///   sync cannot write one yet, so while it is off it stays per
-    ///   harness with that reason, whatever warp-gate says about it.
+    /// A service's `gateable` and `whyNot` are swe's verdict as
+    /// `swe mcp gateway services --json` prints it: warp-gate's, with an
+    /// entry `swe mcp gateway share` refuses (a URL marked `sse`, or one
+    /// with its own `oauth` key warp-gate does not sign in to) not
+    /// gateable. A hosted service reached at a URL that warp-gate serves
+    /// is available like a stdio server.
+    /// - Parameter signIn: the "Sign-in" dropdown; every region follows it.
     public static func make(_ services: WarpGateServices, category: WarpGateCategory? = nil,
-                            query: String = "", reachedAtURL: Set<String> = []) -> WarpGateBoard {
+                            query: String = "", signIn: WarpGateSignInFilter = .any) -> WarpGateBoard {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func matches(_ fields: [String], _ raw: String) -> Bool {
             if let category, WarpGateCategory.of(raw) != category { return false }
@@ -781,14 +877,16 @@ public struct WarpGateBoard: Equatable, Sendable {
                 return a == b ? $0[keyPath: id] < $1[keyPath: id] : a < b
             }
         }
-        let shown = services.services.filter { matches([$0.title, $0.id, $0.description], $0.category) }
+        let shown = services.services.filter {
+            matches([$0.title, $0.id, $0.description], $0.category) && signIn.matches(WarpGateSignInKind.of($0))
+        }
         // A service already on is listed as on whatever warp-gate now
         // says about gating it: it is running through the gate.
         let on = shown.filter(\.on)
-        let off = shown.filter { !$0.on }.map {
-            reachedAtURL.contains($0.id) ? $0.stayingPerHarness(because: "url") : $0
+        let off = shown.filter { !$0.on }
+        let catalogue = services.catalogue.filter {
+            matches([$0.title, $0.id, $0.developer ?? ""], $0.category) && signIn.matches(WarpGateSignInKind.of($0))
         }
-        let catalogue = services.catalogue.filter { matches([$0.title, $0.id], $0.category) }
         return WarpGateBoard(on: byTitle(on, \.title, \.id),
                              available: byTitle(off.filter(\.gateable), \.title, \.id),
                              catalogue: byTitle(catalogue, \.title, \.id),
@@ -853,6 +951,10 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// A service just added to the hub: the sync that hands it to the
     /// harnesses. The hub already holds it, so nothing is assumed.
     case syncService(service: String, title: String)
+    /// A service setting the harness allow rules follow changed through
+    /// `swe mcp gateway set` (G36): the gateway-only sync its reply names.
+    /// The hub already holds the setting, so nothing is assumed.
+    case syncRules
 
     public var id: String {
         switch self {
@@ -864,6 +966,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .share(let service, _): "share:\(service)"
         case .unshare(let service, _): "unshare:\(service)"
         case .syncService(let service, _): "sync:\(service)"
+        case .syncRules: "rules"
         }
     }
 
@@ -875,7 +978,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOff: "--assume-gateway=off"
         case .useSingleEntry: "--assume-mode=single"
         case .usePerServer: "--assume-mode=per_server"
-        case .finishSync, .syncService: nil
+        case .finishSync, .syncService, .syncRules: nil
         case .share(let service, _): "--assume-shared=\(service)"
         case .unshare(let service, _): "--assume-unshared=\(service)"
         }
@@ -885,7 +988,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// A narrowed run never takes the `warp-gate` entry out of a harness.
     public var service: String? {
         switch self {
-        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .finishSync: nil
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .finishSync, .syncRules: nil
         case .share(let service, _), .unshare(let service, _), .syncService(let service, _): service
         }
     }
@@ -901,7 +1004,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     /// the sync" runs the owed change's.
     public var syncsGatewayOnly: Bool {
         switch self {
-        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .share, .unshare: true
+        case .turnOn, .turnOff, .useSingleEntry, .usePerServer, .share, .unshare, .syncRules: true
         case .finishSync, .syncService: false
         }
     }
@@ -925,6 +1028,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .share(_, let title): "Turn \(title) on?"
         case .unshare(_, let title): "Turn \(title) off?"
         case .syncService(_, let title): "Sync \(title) to your harnesses?"
+        case .syncRules: "Update the allow rules?"
         }
     }
 
@@ -934,7 +1038,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
         case .turnOff: "Turn off and sync"
         case .useSingleEntry: "Turn on"
         case .usePerServer: "Turn off"
-        case .finishSync, .syncService: "Sync"
+        case .finishSync, .syncService, .syncRules: "Sync"
         case .share: "Turn on and sync"
         case .unshare: "Turn off and sync"
         }
@@ -948,7 +1052,7 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
     public func needsPreview(gatewayEnabled: Bool, syncOwed: Bool = false) -> Bool {
         if syncOwed { return true }
         switch self {
-        case .turnOn, .turnOff, .finishSync, .share, .unshare, .syncService: return true
+        case .turnOn, .turnOff, .finishSync, .share, .unshare, .syncService, .syncRules: return true
         case .useSingleEntry, .usePerServer: return gatewayEnabled
         }
     }
@@ -979,7 +1083,17 @@ public enum WarpGateChange: Equatable, Sendable, Identifiable {
                 + Self.nothingElse
         case .syncService:
             "It is in the hub and on. The sync below gives each harness what it needs to reach it."
+        case .syncRules:
+            Self.rulesOwed + " The sync below rewrites them with the gateway's entries. " + Self.nothingElse
         }
+    }
+
+    public static let rulesOwed = "A service's setting changed, so the harness allow rules are out of date."
+
+    /// The strip's line while this change's sync is owed.
+    public var owedNote: String {
+        self == .syncRules ? Self.rulesOwed
+            : "The last sync did not finish, so some harness files still hold the old entries."
     }
 }
 
@@ -1068,6 +1182,17 @@ public struct WarpGateSyncLine: Equatable, Sendable, Identifiable {
         if !target.skipped.isEmpty {
             notes.append(verb("keeps", "kept") + " its own \(list(target.skipped))")
         }
+        // The allow rules for warp-gate's reads and writes (G36).
+        if let rules = target.permissions {
+            func count(_ n: Int) -> String { "\(n) allow \(n == 1 ? "rule" : "rules")" }
+            if !rules.added.isEmpty { parts.append(verb("adds", "added") + " " + count(rules.added.count)) }
+            if !rules.removed.isEmpty { parts.append(verb("removes", "removed") + " " + count(rules.removed.count)) }
+            if let path = rules.unwritable { notes.append("cannot write its allow rules in \(path)") }
+            if !rules.unindexed.isEmpty {
+                notes.append("still asks about \(list(rules.unindexed))'s tools until they are listed "
+                             + "(List again in the service, then sync again)")
+            }
+        }
         let all = parts + notes
         let sentence = all.isEmpty ? "no change" : all.joined(separator: "; ")
         return WarpGateSyncLine(harness: target.name,
@@ -1128,8 +1253,11 @@ extension SweClient {
 
     /// `swe mcp gateway add ID`: a clone and a build, so it gets the
     /// time warp-gate itself allows them.
-    public func gatewayAdd(_ id: String) async throws -> WarpGateAddResult {
-        try await call(["mcp", "gateway", "add", id, "--json"], timeout: .seconds(1860))
+    /// `noSignIn`: a service warp-gate signs in to is added marked, and
+    /// the sign-in runs apart (`gatewaySignIn`), where its steps show.
+    public func gatewayAdd(_ id: String, noSignIn: Bool = false) async throws -> WarpGateAddResult {
+        try await call(["mcp", "gateway", "add", id] + (noSignIn ? ["--no-sign-in"] : []) + ["--json"],
+                       timeout: .seconds(1860))
     }
 
     public func gatewayUpdate(_ id: String) async throws -> WarpGateUpdateResult {
@@ -1380,7 +1508,7 @@ public final class WarpGateModel {
             case .unshare(let service, _):
                 if owed == nil { owed = change }
                 named = try await swe.gatewayShare(false, server: service).sync
-            case .syncService: named = "sync"
+            case .syncService, .syncRules: named = "sync"
             }
             // A sync swe names now, or one an earlier change still owes:
             // a second "Turn off" finds the gateway already off and is
@@ -1392,6 +1520,15 @@ public final class WarpGateModel {
                 // still leaves the change owed, and "Finish the sync" shows
                 // its gateway-only preview with the box again.
                 report = try await sync(for: change, dryRun: false, swe: swe, catchUp: catchUp)
+                // A rule file that could not be written still holds the
+                // old rules: the sync stays owed until it can be.
+                let stuck = report?.targets.filter { $0.permissions?.unwritable != nil } ?? []
+                if !stuck.isEmpty {
+                    await load(swe: swe)
+                    throw WarpGateFailure(message: stuck.map {
+                        "\(HarnessMark($0.name).name) could not write its allow rules in \($0.permissions?.unwritable ?? "")."
+                    }.joined(separator: " ") + " Make the file writable, then finish the sync.")
+                }
                 owed = nil
             }
             await load(swe: swe)
@@ -1414,13 +1551,66 @@ public final class WarpGateModel {
         await load(swe: swe)
     }
 
-    /// On demand or listed, through `swe mcp gateway set`.
-    public func setExpose(_ service: String, expose: String, swe: SweClient) async throws {
+    /// On demand or listed, through `swe mcp gateway set`. In one-entry
+    /// mode the harness allow rules follow it (G36): the reply names their
+    /// sync, which is owed from then on, as after a change whose sync did
+    /// not finish. Returns the change whose sync is owed now, for the view
+    /// to open its preview, or nil when none is.
+    ///
+    /// Only one debt is kept: while another change's sync is owed that
+    /// does not also rewrite every allow rule (one narrowed to a service),
+    /// the change waits for it, as `add` does. It waits in any mode: the
+    /// status read may be stale, and a reply that names a sync after all
+    /// would leave the narrowed debt standing for both.
+    @discardableResult
+    public func setExpose(_ service: String, expose: String, swe: SweClient) async throws -> WarpGateChange? {
+        try await set(swe: swe) { try await swe.gatewaySet(service: service, expose: expose) }
+    }
+
+    /// A service's reads or writes (allow, ask or off), through `swe mcp
+    /// gateway set`. While the gateway is on, in either mode, the harness
+    /// allow rules follow it (G36), so its sync is owed as for `setExpose`.
+    @discardableResult
+    public func setPermission(_ service: String, kind: WarpGateToolKind, to value: WarpGatePermission,
+                              swe: SweClient) async throws -> WarpGateChange? {
+        try await set(swe: swe) {
+            let result = try await swe.gatewaySet(service: service, kind: kind, to: value)
+            // Written: the row says so at once, so the menu offers the old
+            // value back even if the list cannot be read again; a list
+            // read that works replaces it.
+            services = services?.withPermission(kind, value, for: service)
+            return result
+        }
+    }
+
+    /// One `swe mcp gateway set`, owing the allow-rules sync its reply
+    /// names. The sync is owed from the start, in case the reply is lost
+    /// (a timeout): swe decides from the settings it reads after the
+    /// write, which this app's last read may not match (the gateway
+    /// turned on, or the mode changed, elsewhere), and a retry of the same
+    /// value changes nothing, so names no sync. A reply that names none
+    /// gives the earlier debt back.
+    private func set(swe: SweClient,
+                     _ call: () async throws -> WarpGateSetResult) async throws -> WarpGateChange? {
         try beginWrite()
+        if let owed, owed.service != nil { throw WarpGateFailure(message: Self.finishFirst) }
         applying = true
         defer { applying = false }
-        _ = try await swe.gatewaySet(service: service, expose: expose)
-        await load(swe: swe)
+        let before = owed
+        if owed == nil { owed = .syncRules }
+        do {
+            let result = try await call()
+            if result.sync == nil { owed = before } else if owed == nil { owed = .syncRules }
+            await load(swe: swe)
+            // An earlier debt that covers it is finished as itself.
+            guard result.sync != nil else { return nil }
+            return owed == .syncRules ? .syncRules : .finishSync
+        } catch {
+            // swe never ran: nothing was written, so nothing new is owed.
+            if case SweError.notInstalled? = error as? SweError { owed = before }
+            await load(swe: swe)
+            throw error
+        }
     }
 
     /// Saves a key's value through `swe mcp secret set`, on stdin.
@@ -1455,14 +1645,18 @@ public final class WarpGateModel {
     /// The sync that hands the new service to the harnesses is owed from
     /// then on: cancelling its preview, or a preview that stops on a key
     /// with no value yet, leaves "Finish the sync" on offer.
+    ///
+    /// `noSignIn`: a service warp-gate signs in to is added marked and
+    /// not signed in; the view then runs `signIn`, whose steps it shows.
     @discardableResult
-    public func add(_ id: String, title: String, swe: SweClient) async throws -> WarpGateAddResult {
+    public func add(_ id: String, title: String, noSignIn: Bool = false,
+                    swe: SweClient) async throws -> WarpGateAddResult {
         try beginWrite()
         if owed != nil { throw WarpGateFailure(message: Self.finishFirst) }
         applying = true
         defer { applying = false }
         do {
-            let result = try await swe.gatewayAdd(id)
+            let result = try await swe.gatewayAdd(id, noSignIn: noSignIn)
             if result.sync != nil { owed = .syncService(service: id, title: title) }
             await load(swe: swe)
             return result
@@ -1518,6 +1712,117 @@ public final class WarpGateModel {
         return try await swe.gatewayTools(id, refresh: true)
     }
 
+    // MARK: Sign-in (G37)
+
+    /// The last sign-in or sign-out of each service, running or just
+    /// over, by service id. A run that is over stays until `clearSignIn`,
+    /// so its declared state and reason stay up.
+    public private(set) var signIns: [String: WarpGateSignInRun] = [:]
+    private var interrupters: [String: SignInInterrupter] = [:]
+    /// Runs the sheet let go of (`clearSignIn`) while their process was
+    /// still ending: not shown again.
+    private var dismissed: Set<String> = []
+    /// A service just added and signed in, whose owed sync preview the
+    /// Warp-Gate view opens when it shows next (it may have been swapped
+    /// for the Per harness view while the sign-in ran).
+    public var previewAfterSignIn: String?
+
+    /// A sign-in or sign-out is running for some service, until its swe
+    /// process is over (a run reads as ended at its state line, a moment
+    /// before). One at a time: each may open the browser, and each reloads
+    /// warp-gate's service.
+    public var signingIn: String? {
+        interrupters.keys.first
+    }
+
+    /// Runs `swe mcp gateway login|logout ID --events`, following its
+    /// steps in `signIns[id]`, then reads the services again. A sign-in
+    /// writes only warp-gate's sign-in file, never the hub or a harness
+    /// file, so it does not wait for other changes, nor they for it.
+    /// Returns how this run ended, whatever the sheet did with its record
+    /// meanwhile; nil when it was refused because another one runs.
+    @discardableResult
+    public func signIn(_ service: String, action: WarpGateSignInAction = .login,
+                       swe: SweClient) async -> WarpGateSignInRun.Outcome? {
+        if let running = signingIn {
+            var refused = WarpGateSignInRun(action: action, service: service)
+            refused.fail(running == service
+                         ? "A sign-in for it is already running."
+                         : "A sign-in for \(running) is still running. Try again when it is done.")
+            if running != service { signIns[service] = refused }
+            return nil
+        }
+        dismissed.remove(service)
+        var run = WarpGateSignInRun(action: action, service: service)
+        signIns[service] = run
+        let interrupter = SignInInterrupter()
+        interrupters[service] = interrupter
+        let (events, continuation) = AsyncStream.makeStream(of: WarpGateSignInEvent.self)
+        let process = Task { () -> Result<CommandResult, any Error> in
+            defer { continuation.finish() }
+            do {
+                return .success(try await swe.gatewaySignIn(action, service: service,
+                                                             started: { interrupter.attach($0) },
+                                                             event: { continuation.yield($0) }))
+            } catch {
+                return .failure(error)
+            }
+        }
+        for await event in events {
+            run.apply(event)
+            run.cancelling = signIns[service]?.cancelling ?? false
+            if !dismissed.contains(service) { signIns[service] = run }
+        }
+        let outcome = await process.value
+        run.cancelling = signIns[service]?.cancelling ?? false
+        switch outcome {
+        case .success(let result): run.end(status: result.status, stderr: result.stderr)
+        case .failure(let error): run.fail(error.localizedDescription)
+        }
+        run.cancelling = false
+        // A sign-in or sign-out the run declared is the row's word at once,
+        // before the slot is let go: another service's run cannot hold it
+        // up, and a list read that works replaces it.
+        if let confirmed = run.confirmedSignIn {
+            services = services?.withSignedIn(confirmed, signedInAt: run.result?.signedInAt, for: service)
+        }
+        // Only this run's own entries: nothing else can have replaced them
+        // while its process ran, but a later change must not be undone.
+        if interrupters[service] === interrupter {
+            if !dismissed.contains(service) { signIns[service] = run }
+            interrupters[service] = nil
+            dismissed.remove(service)
+        }
+        await load(swe: swe)
+        return run.outcome
+    }
+
+    /// Cancel: swe passes SIGINT to warp-gate, which ends the run
+    /// `stopped` and says so; the run's events keep coming until then.
+    public func cancelSignIn(_ service: String) {
+        guard var run = signIns[service], !run.ended else { return }
+        run.cancelling = true
+        signIns[service] = run
+        interrupters[service]?.interrupt()
+    }
+
+    /// Cancels every sign-in still running, for the app quitting: each
+    /// swe passes SIGINT to its warp-gate, which stops and does not wait
+    /// out its browser timeout with no one to see it.
+    public func interruptAll() {
+        for service in interrupters.keys { cancelSignIn(service) }
+    }
+
+    /// Forgets a run that is over, so the Account section reads the
+    /// service list's word again. A running one stays.
+    public func clearSignIn(_ service: String) {
+        guard signIns[service]?.ended == true else { return }
+        signIns[service] = nil
+        // Its process may still be ending: what it reports last stays
+        // let go of too.
+        if interrupters[service] != nil { dismissed.insert(service) }
+    }
+
     /// Connects or disconnects one harness, which syncs it, and reads the
     /// state again. Throws what failed, in the page's words; returns what a
     /// disconnect left out for a key with no value, or nil.
@@ -1539,6 +1844,29 @@ public final class WarpGateModel {
             await load(swe: swe)
             throw error
         }
+    }
+}
+
+/// Holds Cancel until the run's process has started, then signals it.
+final class SignInInterrupter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: (any WarpGateInterruptible)?
+    private var asked = false
+
+    func attach(_ handle: any WarpGateInterruptible) {
+        let now = lock.withLock { () -> Bool in
+            self.handle = handle
+            return asked
+        }
+        if now { handle.interrupt() }
+    }
+
+    func interrupt() {
+        let target = lock.withLock { () -> (any WarpGateInterruptible)? in
+            asked = true
+            return handle
+        }
+        target?.interrupt()
     }
 }
 

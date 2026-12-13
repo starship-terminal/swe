@@ -94,6 +94,63 @@ _CODEX_DEVELOPER_PREFIXES = (
 )
 
 
+def command_line(text: str) -> str:
+    """A slash-command record as the line the person typed.
+
+    Claude Code writes ``/model claude-opus-5-5`` as one user record:
+    ``<command-name>/model</command-name>``, ``<command-message>model
+    </command-message>`` and ``<command-args>claude-opus-5-5
+    </command-args>``. This gives ``/model claude-opus-5-5``, or "" when
+    the text names no command: a ``<command-args>`` or
+    ``<command-message>`` alone says nothing a person can read."""
+    name = _inner("command-name", text)
+    if not name:
+        return ""
+    args = _inner("command-args", text) or ""
+    return f"{name} {args}".strip()
+
+
+def typed_command(content) -> str | None:
+    """For a Claude user record's ``message.content``: the slash command
+    it holds as one line (``command_line``), "" for a command record
+    that names no command, or None when it is not a command record.
+
+    Decoders call this before their own text cleanup
+    (``reports.transcripts._clean_text``), which strips
+    ``<command-name>`` and ``<command-message>`` but not
+    ``<command-args>``: cleaned first, ``/model claude-opus-5-5`` reached
+    the timeline as ``<command-args>claude-opus-5-5</command-args>``."""
+    if isinstance(content, list):
+        if not content or not all(
+                isinstance(b, dict) and b.get("type") == "text"
+                and isinstance(b.get("text"), str) for b in content):
+            return None
+        content = "\n".join(b["text"] for b in content)
+    if not isinstance(content, str) or not is_command_record(content):
+        return None
+    return command_line(content)
+
+
+# One command element whose body holds no other command tag, so a body
+# cannot run on into a later element.
+_COMMAND_ELEMENT = (
+    r"<(?P<t{n}>command-name|command-message|command-args)(?:\s[^>]*)?>"
+    r"(?:(?!</?command-(?:name|message|args)\b).)*"
+    r"</(?P=t{n})>"
+)
+_COMMAND_RECORD_RE = re.compile(
+    r"\s*" + _COMMAND_ELEMENT.format(n=0)
+    + r"(?:\s*" + _COMMAND_ELEMENT.format(n=1) + r")*\s*", re.S)
+
+
+def is_command_record(text: str) -> bool:
+    """Whether ``text`` is nothing but ``<command-name>``,
+    ``<command-message>`` and ``<command-args>`` elements and whitespace,
+    the way Claude Code writes a slash command. A prompt that merely
+    starts with one of those tags is the person talking, and stays."""
+    return _COMMAND_RECORD_RE.fullmatch(text) is not None
+
+
 def _rewrite(msg: dict, **changes) -> dict:
     return dict(msg, **changes, **{CLEANED: True})
 
@@ -145,11 +202,12 @@ def clean(msg: dict) -> dict | None:
             first = re.split(r"(?<=[.!?])\s", body, maxsplit=1)[0] if body else ""
             return _system(msg, f"{label}: {first}"[:200] if first else label)
 
-    # A slash command: show what was typed.
-    name = _inner("command-name", text) if stripped.startswith(("<command-", "<command-name")) else None
-    if name is not None:
-        args = _inner("command-args", text) or ""
-        return _rewrite(msg, text=f"{name} {args}".strip())
+    # A slash command: show what was typed, or nothing when its name is
+    # gone (a lone <command-args> left by a decoder that stripped the
+    # rest: no line can be made of it).
+    if is_command_record(text):
+        line = command_line(text)
+        return _rewrite(msg, text=line) if line else None
     out = _inner("local-command-stdout", text) if stripped.startswith("<local-command-stdout") else None
     if out is not None:
         return _system(msg, out) if out else None

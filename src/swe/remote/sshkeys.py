@@ -270,7 +270,11 @@ def sync(home: Path | str | None = None) -> dict:
                 # ~/.ssh, so a new one starts at 0700.
                 ssh_dir.mkdir(mode=0o700, parents=True)
             data = b"\n".join(lines) + b"\n" if lines else b""
-            atomic_write_bytes(path, data, private=True)
+            # Public keys, not credentials: an existing file keeps the
+            # mode its owner gave it (0644 is common), and a new one is
+            # mkstemp's 0600. private=True would also take group and
+            # other read off a file the user chose to leave readable.
+            atomic_write_bytes(path, data)
     return {"enabled": on, "installed": sorted(desired), "changed": changed}
 
 

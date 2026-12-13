@@ -81,6 +81,10 @@ public struct ProcessRunner: CommandRunning {
     /// When the deadline fires. Tests replace it to fire at a point they
     /// pick, once the command tree they mean to stop exists.
     var deadlineTimer: DeadlineTimer = .wallClock
+    /// Runs `executable` as this interpreter's first argument (a sign-in
+    /// stream only). Tests set `/bin/sh` so a stub script they just wrote
+    /// is never itself executed, which macOS checks first.
+    var interpreter: String?
 
     public init(executable: String = SweLocation.executable(override: nil),
                 environment: [String: String]? = nil,

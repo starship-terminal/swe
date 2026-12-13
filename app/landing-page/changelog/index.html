@@ -85,6 +85,11 @@ footer a:hover { color: var(--text); }
   .doc h2 { font-size: 21px; }
   footer { flex-direction: column; align-items: flex-start; }
 }
+
+.doc h2.release { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.doc h2.release time { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--text-2); white-space: nowrap; }
+.doc h2.release .pill { font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--text-2); border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 12px; white-space: nowrap; }
+.doc p.release-note { margin: 0 0 16px; font-size: 15px; }
 </style>
 </head>
 <body>
@@ -110,9 +115,22 @@ footer a:hover { color: var(--text); }
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD">Unreleased</a></h2>
+<h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD">Unreleased</a></span> <span class="pill">Not released yet</span></h2>
+<p class="release-note">Merged to main, ships in the next release.<span id="changelog-updated"></span></p>
 <h3 id="added"><a class="anchor" href="#added"></a>Added</h3>
 <ul>
+<li><strong>Sign in to hosted services from the Mac app.</strong> The Warp-Gate view has a Sign-in dropdown beside the search field (Any sign-in, Browser sign-in, Key, None). A hosted catalogue card says who hosts it and how it signs in (&quot;Hosted by Linear · browser sign-in&quot;), and for a service that needs a browser sign-in its button is Sign in: it adds the service and signs in. An on card reads &quot;12 tools · signed in&quot;, or &quot;Not signed in&quot; with a Sign in button. In the service sheet, Account takes the place of Keys: signed in since when, Sign in again and Sign out, or the sign-in as it runs, each step with its state, the time left for the browser, Open the page again and Cancel, and on failure the step's reason and Try again. Tools is now two rows, Reads and Writes, each with its tool names and a dropdown (Always allow, Ask first, Off) that sets warp-gate's reads or writes and previews the allow-rules sync. Information says who makes the service, the host it is reached at, and that the vendor hosts it through warp-gate. warp-gate keeps the sign-in in <code>~/.warp-gate/oauth</code>; the app never shows it.</li>
+<li><strong><code>swe mcp gateway login</code> and <code>logout</code> sign in to a hosted service.</strong> They run warp-gate's sign-in or sign-out for a service that needs a browser sign-in and pass its output through unchanged: each step with how it ended, then one state (signed in, not signed in, stopped, no sign-in needed, signed out, sign-out incomplete), with warp-gate's exit status for it (0, 1, or 130 when stopped). <code>--json</code> prints warp-gate's one document at the end with the steps on stderr as they happen, and <code>--events</code> prints one JSON line per change as it happens, for the Mac app. <code>login --no-browser</code> prints the sign-in address only. Ctrl-C, or SIGTERM sent to swe, is passed to warp-gate, which stops and still says how the run ended. A warp-gate that is missing, or too old for the command or a flag, is named with the update it needs. <code>swe mcp gateway add</code> now passes <code>--no-sign-in</code> and <code>--no-browser</code> on. warp-gate keeps the sign-in in <code>~/.warp-gate/oauth</code> and never prints a token; swe reads none of it.</li>
+</ul>
+<h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
+<ul>
+<li><strong><code>swe mcp sync</code> writes Antigravity's servers where Antigravity reads them.</strong> Antigravity (the app and its <code>agy</code> CLI) moved its MCP config from <code>~/.gemini/antigravity/mcp_config.json</code> to <code>~/.gemini/config/mcp_config.json</code> in October 2026, so the servers swe synced to the <code>gemini</code> target never reached it. Sync now writes the new file. The file Antigravity's move leaves behind is empty, and swe now reads that file, when empty, as holding no servers instead of refusing it as corrupt; every other harness config still refuses an empty file. swe leaves the old file alone: when it still holds servers, sync names them and <code>--json</code> lists it under <code>legacy_configs</code>, and <code>swe mcp discover</code> scans it like any other config, so a server you added there by hand can be adopted into the hub. A remote server written with Antigravity's <code>serverUrl</code> field now reads as its URL, and a sync that rewrites the entry replaces it with <code>url</code>, which Antigravity also takes.</li>
+</ul>
+<h2 id="124---2026-12-13" class="release"><span><a class="anchor" href="#124---2026-12-13"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.4">1.2.4</a></span> <time datetime="2026-12-13">13 Dec 2026</time></h2>
+<h3 id="added-1"><a class="anchor" href="#added-1"></a>Added</h3>
+<ul>
+<li><p><strong>The Warp-Gate page and Mac app follow an expose change with the allow-rules sync.</strong> A service sheet's &quot;How agents see it&quot; ran <code>swe mcp gateway set</code> and dropped the sync its reply names, so in <code>single</code> mode the allow rules <code>swe mcp sync</code> writes (G36) stayed on the old setting. Now a reply with a <code>sync</code> opens its preview, &quot;Update the allow rules&quot;, and until it runs the strip says &quot;A service's setting changed, so the harness allow rules are out of date.&quot; and offers Finish the sync, the same owed state a share or mode change whose sync stopped leaves. The web page's <code>gateway_set</code> passes on <code>changed</code> and <code>sync</code>. On the Mac, while a sync for one service is still owed, an expose change waits for it, as Add does.</p>
+</li>
 <li><p><strong><code>swe mcp gateway set</code> changes a service's reads and writes.</strong> It now takes <code>--reads=allow|ask|off</code> and <code>--writes=allow|ask|off</code> beside <code>--expose</code>, passed to <code>warp-gate set</code>, so a service's read-only and other tools can be allowed, asked about or switched off without calling warp-gate directly. While the gateway is on, a change to reads or writes (or to expose in <code>single</code> mode) names the sync that rewrites the harness allow rules, <code>swe mcp sync swe --all --gateway-only</code>; until it runs, a rule the last sync wrote still reflects the old setting. <code>--json</code> reports <code>{&quot;service&quot;, &quot;expose&quot;, &quot;reads&quot;, &quot;writes&quot;, &quot;changed&quot;, &quot;sync&quot;}</code> as warp-gate reports them, and a warp-gate too old for the new flags is named with the update it needs.</p>
 </li>
 <li><p><strong><code>swe mcp sync</code> writes harness allow rules from warp-gate's read and write settings.</strong> warp-gate keeps <code>reads</code> and <code>writes</code> per service (<code>allow</code>, <code>ask</code> or <code>off</code>; reads <code>allow</code> and writes <code>ask</code> by default), and until now <code>allow</code> was stored but did nothing: every call still prompted. A hub sync now writes allow rules for the gateway entries each harness holds: Claude Code's and Devin's <code>permissions.allow</code> (<code>mcp__&lt;entry&gt;__&lt;tool&gt;</code>, or <code>mcp__&lt;entry&gt;__*</code> when both kinds are <code>allow</code>), Codex's <code>approval_mode = &quot;approve&quot;</code> keys, and the Cursor CLI's <code>permissions.allow</code> in <code>~/.cursor/cli-config.json</code> (<code>Mcp(&lt;entry&gt;:&lt;tool&gt;)</code>, or <code>Mcp(&lt;entry&gt;:*)</code>; the Cursor app does not read it). In <code>single</code> mode the <code>warp-gate</code> entry's <code>call_read_tool</code> is allowed only while no service asks about reads, and a listed service's tools by name; <code>call_tool</code> is never allowed, since a service added later would have its writes run unasked until the next sync. Because reads default to <code>allow</code>, the first sync after updating allows read tools (and, in <code>single</code> mode, the discovery tools and <code>call_read_tool</code>) without a prompt; set <code>warp-gate set &lt;id&gt; --reads=ask</code> to keep a service's reads prompting. Tool kinds come from <code>warp-gate tools &lt;id&gt; --json</code>; a service with no current index gets no per-tool rule and the sync names it. swe records what it wrote in <code>~/.swe/data/mcp-permissions.json</code> and removes only that, so rules you wrote stay. A rule file that cannot be written (Claude Code's <code>settings.json</code> linked into the Nix store by home-manager) is left alone and the sync prints the rules to add by hand. <code>--json</code> rows gain <code>permissions</code> (G36).</p>
@@ -184,12 +202,35 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li><p><strong>The Mac Hooks page is a table.</strong> The harness tab strip, which grew with every harness, is a Harness menu at the left of a filter row (All harnesses by default, each harness with its logo), beside the range menu and the Other tools checkbox. The Check card that took a full-width section for one finding is a &quot;Check: N findings&quot; control at the right of that row, closed until clicked, and hidden when the check finds nothing. The Session timeline and Not running cards are one table like the MCP servers and Skills tables: a row per script per event with Script and its summary, Event, Matcher, Harness (when every harness is shown), Fires, Blocks and Rate, in the order a session meets the events, and the scripts nothing fires as muted rows at the bottom with their reason. With one harness picked, a line under the table opens the events nothing is declared on. Clicking a row opens the hook as a full page with the header's back chevron (⌘[): its declaration and runs in a 300pt rail (260pt in a narrower window), and the script's editor filling the rest of the window. Where the editor would drop under 380pt beside the rail (a 900pt window, or a wide sidebar), the rail goes on top at full width, Declaration beside Runs when they fit, and the editor follows under it while the page scrolls instead of a 460pt box in a 440pt side panel. The web Hooks page keeps its layout.</p>
 </li>
-</ul>
-<h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
-<ul>
-<li><p><strong>A hosted service reaches each harness through warp-gate.</strong> warp-gate's <code>add</code> of a hosted service (Wispr Flow, Linear and the other vendor-run servers in its catalogue) writes a shared hub entry reached at a URL, and warp-gate holds that service's one session and, for one it signs in to, the only token. With the gateway in <code>per_server</code> mode, <code>swe mcp sync swe</code> still wrote the vendor's URL into each harness, where a service that needs warp-gate's sign-in could not work, and in <code>single</code> mode it wrote that URL beside the <code>warp-gate</code> entry, so each tool showed twice. Sync now treats a shared URL entry like a shared command: its <code>/mcp/&lt;name&gt;</code> entry (with the access token's header when <code>gateway.token</code> is on), or the one <code>warp-gate</code> entry, and <code>--gateway-only</code> swaps a vendor URL an older sync wrote for it. <code>discover</code> never pulls that gateway URL back over the vendor's, and keeps such a service shared when a harness edits its URL. A URL entry warp-gate does not serve stays as it is: one marked <code>type: sse</code>, or one carrying a harness's own <code>oauth</code> key that warp-gate does not sign in to (<code>gateway.services.&lt;name&gt;.auth</code>). To move harnesses synced before this change, run <code>swe mcp sync swe --all --gateway-only</code>.</p>
+<li><p><strong>The changelog page shows when each release shipped.</strong> On the landing
+site's changelog, every version heading now has its date on the right
+as &quot;4 Nov 2026&quot; instead of a trailing <code>- 2026-11-04</code>, and Unreleased
+is marked &quot;Not released yet&quot; with a line saying its entries are merged
+to main and ship in the next release, plus the day the changelog last
+changed (read from GitHub when the page loads, and left out if GitHub
+does not answer). A version with no release page no longer shows
+stray brackets, as in &quot;[1.1.0]&quot;. Heading anchors are unchanged. A
+version written up but never tagged is headed <code>X.Y.Z - Unreleased</code>
+and shows the same &quot;Not released yet&quot; mark in place of a date.</p>
 </li>
-<li><p><strong><code>swe mcp sync</code> writes Antigravity's servers where Antigravity reads them.</strong> Antigravity (the app and its <code>agy</code> CLI) moved its MCP config from <code>~/.gemini/antigravity/mcp_config.json</code> to <code>~/.gemini/config/mcp_config.json</code> in October 2026, so the servers swe synced to the <code>gemini</code> target never reached it. Sync now writes the new file. The file Antigravity's move leaves behind is empty, and swe now reads that file, when empty, as holding no servers instead of refusing it as corrupt; every other harness config still refuses an empty file. swe leaves the old file alone: when it still holds servers, sync names them and <code>--json</code> lists it under <code>legacy_configs</code>, and <code>swe mcp discover</code> scans it like any other config, so a server you added there by hand can be adopted into the hub. A remote server written with Antigravity's <code>serverUrl</code> field now reads as its URL, and a sync that rewrites the entry replaces it with <code>url</code>, which Antigravity also takes.</p>
+</ul>
+<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
+<ul>
+<li><p><strong>1.2.4 ships the builds 1.2.3 could not.</strong> The 1.2.3 tag has no
+wheel, DMG or appcast: its release run stopped at two test jobs
+(test stubs the Nix sandbox could not start, and Mac unit tests that
+blocked every test thread on a 3-core runner). Both are test fixes
+with no change to the product, and both checks now run on pull
+requests. Everything listed under 1.2.3 first ships in 1.2.4, along
+with everything merged since: 1.2.4 was written up on 2026-11-15 and
+not tagged until 2026-12-13, so 1.2.2 stayed the newest release in
+between.</p>
+</li>
+<li><p><strong>swe shares a hosted service, as warp-gate does.</strong> <code>swe mcp gateway share</code> refused any hub entry reached at a URL (&quot;only stdio servers can be shared&quot;), so a hosted service unshared in swe could not be shared again from swe, and the web and Mac Warp-Gate views listed it under &quot;Not through the gate: Reached at a URL&quot;. Share now takes a URL entry warp-gate serves, and the views list it with the other services, its On switch working. A URL marked <code>type: sse</code>, or one with its own <code>oauth</code> key that warp-gate does not sign in to (<code>gateway.services.&lt;name&gt;.auth</code>), is still refused, and <code>share</code> says why: the old SSE transport, or the sign-in to run with <code>warp-gate login &lt;name&gt;</code>. The views show that reason under &quot;Not through the gate&quot;, from the same rule <code>swe mcp gateway services --json</code> now applies to warp-gate's rows.</p>
+</li>
+<li><p><strong>Undo right after a restore removes every file the restore brought back (Linux).</strong> A restore keeps a file whose birth time is not after the checkpoint, since it may be older. Linux stamps files from a clock that moves once a timer tick and reads up to a tick (1 to 10 ms) behind <code>time.time_ns()</code>, the checkpoint's time. A file made within a tick after a checkpoint was therefore born before it: an Undo that ran quickly enough after a restore kept files the restore had just brought back (&quot;Kept ...: its dates say it may be older than the checkpoint&quot;) instead of removing them. No file's content was lost. A snapshot a restore may go back to now waits, before it reads the files, until that clock has passed its time (what is left of the tick), so every file made after a checkpoint is born after it; the rule for what a restore may remove is unchanged. A file in a folder that can be listed but not searched now counts as one the checkpoint did not look at, so a restore keeps it whatever its dates say. macOS was not affected. This is also the cause of the one-off <code>8 != 9</code> failure of <code>tests/test_remote_checkpoints.py</code> in the Nix job.</p>
+</li>
+<li><p><strong>A hosted service reaches each harness through warp-gate.</strong> warp-gate's <code>add</code> of a hosted service (Wispr Flow, Linear and the other vendor-run servers in its catalogue) writes a shared hub entry reached at a URL, and warp-gate holds that service's one session and, for one it signs in to, the only token. With the gateway in <code>per_server</code> mode, <code>swe mcp sync swe</code> still wrote the vendor's URL into each harness, where a service that needs warp-gate's sign-in could not work, and in <code>single</code> mode it wrote that URL beside the <code>warp-gate</code> entry, so each tool showed twice. Sync now treats a shared URL entry like a shared command: its <code>/mcp/&lt;name&gt;</code> entry (with the access token's header when <code>gateway.token</code> is on), or the one <code>warp-gate</code> entry, and <code>--gateway-only</code> swaps a vendor URL an older sync wrote for it. <code>discover</code> never pulls that gateway URL back over the vendor's, and keeps such a service shared when a harness edits its URL. A URL entry warp-gate does not serve stays as it is: one marked <code>type: sse</code>, or one carrying a harness's own <code>oauth</code> key that warp-gate does not sign in to (<code>gateway.services.&lt;name&gt;.auth</code>). To move harnesses synced before this change, run <code>swe mcp sync swe --all --gateway-only</code>.</p>
 </li>
 <li><p><strong>A service added in the web app's Warp-Gate view reaches the harnesses.</strong> A catalogue Add, or Add custom service, now opens the preview of that service's sync and owes it until it runs (&quot;Finish the sync&quot; on the strip), as on the Mac. Before, the service sat in the hub and no harness got it, and the catalogue notice told you to turn on a service that was already on.</p>
 </li>
@@ -212,18 +253,17 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li><p><strong>Grok 4.6 shows its intelligence score on the Models page.</strong> Artificial Analysis scored only the Xhigh run of Grok 4.6 on Intelligence Index v5, and the app showed the High entry, which has none. A family now shows the entry Artificial Analysis has scored.</p>
 </li>
 </ul>
-<h2 id="124---2026-11-15"><a class="anchor" href="#124---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.4">1.2.4</a> - 2026-11-15</h2>
-<h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
+<h3 id="security"><a class="anchor" href="#security"></a>Security</h3>
 <ul>
-<li><strong>1.2.4 ships the builds 1.2.3 could not.</strong> The 1.2.3 tag has no
-wheel, DMG or appcast: its release run stopped at two test jobs
-(test stubs the Nix sandbox could not start, and Mac unit tests that
-blocked every test thread on a 3-core runner). Both are test fixes
-with no change to the product, and both checks now run on pull
-requests. Everything listed under 1.2.3 first ships in 1.2.4.</li>
+<li><p><strong>Harness MCP configs end mode 600 after <code>swe mcp sync</code>.</strong> Sync writes resolved tokens into each harness's MCP config, but its private write only set 0600 on a file it created: a config that already existed kept its mode, so one left 0644 stayed readable by every user on the machine with real tokens in it. A private write now always takes the group and other bits off (0644 and 0640 become 0600, 0755 becomes 0700; a stricter 0400 stays 0400), whether the file is new or not, and through a symlink to the file it points at. Sync also tightens a harness config it finds up to date without rewriting it, and says so on the harness's line (&quot;file mode 0644 tightened to 0600&quot;; with <code>--dry-run</code>, &quot;would be tightened&quot;, and nothing changes). The <code>--json</code> report's rows carry <code>mode_tightened</code>. The same rule now covers <code>swe init</code>'s MCP write into extra accounts' <code>.claude.json</code> and <code>config.toml</code>, and the Codex plugin switch's edit of <code>config.toml</code>. Backups in <code>~/.swe/backups</code> are private too: the folder is 0700, and a backed-up file loses its group and other bits, so the copy of a token-bearing config taken before <code>swe doctor</code> syncs it is not readable by others.</p>
+</li>
+<li><p><strong>Opening a stranger's fork PR no longer runs its project config on the hub.</strong> Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (<code>POST /v1/pulls/&lt;o&gt;/&lt;r&gt;/&lt;n&gt;/open</code>) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying <code>.claude/settings.json</code> hooks or a <code>.mcp.json</code> server ran them on the hub, the machine that holds <code>~/.swe/secrets</code>, after one tap. The open now starts nothing, and makes no checkout, unless the PR's head branch lives in the repo itself, or its author is the repo's owner, an org member or a collaborator and the branch lives in the author's own fork (the head repo's owner is the author's login, ignoring case). A maintainer who reopens a contributor's branch as their own PR does not count, since the contributor can still push to it; neither does a deleted fork. Any other PR, or one the hub can't read, fails with a note pointing at <code>swe gh pr worktree</code> to review it by hand. <code>POST /v1/sessions</code> (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering <code>409 untrusted_checkout</code>; the hub also recognises a checkout spelled in another case on a case-insensitive disk. A satellite running an older swe would ignore the check, so the hub hands an unacknowledged launch whose folder path reads as a PR checkout only to a command stream the satellite opened with <code>checkout_gate=1</code>; otherwise the launch fails with a note to update swe there, even when it was queued before the satellite downgraded. The <code>checkout_gate</code> a satellite reports when it registers only lets <code>POST /v1/sessions</code> refuse such a launch at once. Both routes take <code>trust_checkout: true</code> as the owner's explicit word to go ahead anyway; the clients send it only from the confirm described next. <code>GET /v1/pulls/&lt;o&gt;/&lt;r&gt;/&lt;n&gt;</code> gains <code>checkout_trusted</code>, so a client can warn before it opens, and <code>cross_repository</code> and <code>head_owner</code>, which <code>swe gh pr view --json</code> now reports too.</p>
+</li>
+<li><p><strong>Opening a fork PR in a session asks first, on every client.</strong> A harness runs a checkout's hooks and MCP servers as it starts, and a fork's branch is whatever the fork's owner pushed. The hub already refuses to start an agent in such a checkout without the owner's word; the clients now ask for that word instead of failing. On a PR whose branch lives in a fork (unless its author is the repo's owner, a member or a collaborator and the fork is the author's own), or one that could not be read, Start shows a confirm that names the author, the fork's owner, the harness and the machine it would run on, with Cancel and &quot;Open anyway&quot;: inline in the web app's Open in session panel and its Tasks page, and as a dialog on the iPhone's Pulls tab and Tasks tab and the Mac's Tasks page. Only &quot;Open anyway&quot; sends <code>trust_checkout: true</code>, and nothing is checked out before it. A trusted PR opens exactly as before, with no extra step and no new key in its request. The Mac app's Repositories page was not covered by the hub's check, because it makes the checkout and types <code>cd &lt;checkout&gt; &amp;&amp; &lt;harness&gt;</code> into your terminal itself: it now reads the PR first and shows the same confirm before it makes the checkout. For that, <code>swe gh pr view --json</code> reports <code>checkout_trusted</code>, the hub's rule computed by swe (the author's association is read only when the head branch is not in the repo). A swe or hub too old to report the flag reads as untrusted, so the confirm appears.</p>
+</li>
 </ul>
-<h2 id="123---2026-11-15"><a class="anchor" href="#123---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.3">1.2.3</a> - 2026-11-15</h2>
-<h3 id="added-1"><a class="anchor" href="#added-1"></a>Added</h3>
+<h2 id="123---2026-11-15" class="release"><span><a class="anchor" href="#123---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.3">1.2.3</a></span> <time datetime="2026-11-15">15 Nov 2026</time></h2>
+<h3 id="added-2"><a class="anchor" href="#added-2"></a>Added</h3>
 <ul>
 <li><p><strong><code>swe autocomplete &lt;shell&gt; --print</code> prints the completion script and installs nothing.</strong> The default is unchanged: <code>swe autocomplete zsh</code> (or bash, fish) still writes the script under <code>~/.swe/completions/</code> and adds one source line to your shell profile. <code>--print</code> writes the same script to stdout without creating a file under <code>~/.swe</code> or touching the profile, so you can read it or run <code>source &lt;(swe autocomplete zsh --print)</code>. An install now says which file it wrote and which profile it edited, or that the profile already had the line. Tab completion offers the new flag (<a href="https://github.com/starship-terminal/swe/issues/1932">#1932</a>).</p>
 </li>
@@ -368,7 +408,7 @@ set. A stale agent left by an old swe keeps no home here: bootout and
 delete its plist (<code>launchctl bootout gui/$UID/&lt;label&gt;</code>, then remove
 <code>~/Library/LaunchAgents/&lt;label&gt;.plist</code>), then <code>warp-gate install</code>.</li>
 </ul>
-<h3 id="security"><a class="anchor" href="#security"></a>Security</h3>
+<h3 id="security-1"><a class="anchor" href="#security-1"></a>Security</h3>
 <ul>
 <li><p><strong>Behind <code>tailscale serve</code>, only the Tailscale daemon's own live
 connections can name the client.</strong> The hub believes serve's forwarded
@@ -699,7 +739,7 @@ checks all count a key's canonical name too, so an entry an older
 init filed as <code>vibe</code> still reads as registered.</p>
 </li>
 </ul>
-<h3 id="added-2"><a class="anchor" href="#added-2"></a>Added</h3>
+<h3 id="added-3"><a class="anchor" href="#added-3"></a>Added</h3>
 <ul>
 <li><p><strong>Devin free-model limit status.</strong> Accounts and the Mac menu bar show
 a reached free-model limit and its reset time from Devin's CLI logs,
@@ -945,8 +985,8 @@ view, shows a chip per harness per chapter for one-click per-harness
 receipt. View AGENTS.md opens the filtered output's own file.</p>
 </li>
 </ul>
-<h2 id="122---2026-11-04"><a class="anchor" href="#122---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.2">1.2.2</a> - 2026-11-04</h2>
-<h3 id="added-3"><a class="anchor" href="#added-3"></a>Added</h3>
+<h2 id="122---2026-11-04" class="release"><span><a class="anchor" href="#122---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.2">1.2.2</a></span> <time datetime="2026-11-04">4 Nov 2026</time></h2>
+<h3 id="added-4"><a class="anchor" href="#added-4"></a>Added</h3>
 <ul>
 <li><p><strong>A one-line installer for Linux.</strong> <code>curl -fsSL https://github.com/starship-terminal/swe/releases/latest/download/install.sh | sh</code>
 downloads the released wheel (verified against the release's new
@@ -1013,7 +1053,7 @@ about 1 ms; one whose head moved to a streamed copy or whose indexed
 node was rewritten reads whole in 25 to 45 ms (<a href="https://github.com/starship-terminal/swe/issues/1613">#1613</a>).</p>
 </li>
 </ul>
-<h2 id="121---2026-11-04"><a class="anchor" href="#121---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.1">1.2.1</a> - 2026-11-04</h2>
+<h2 id="121---2026-11-04" class="release"><span><a class="anchor" href="#121---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.1">1.2.1</a></span> <time datetime="2026-11-04">4 Nov 2026</time></h2>
 <h3 id="fixed-3"><a class="anchor" href="#fixed-3"></a>Fixed</h3>
 <ul>
 <li><strong>The tag build's Swift test step compiles again.</strong> <code>SilentHubStub</code>'s
@@ -1023,8 +1063,8 @@ region-based isolation checker does not understand how to check&quot;); the
 test now names the class. V1.2.0 never got its DMG, so this ships as a
 patch.</li>
 </ul>
-<h2 id="120---2026-11-04"><a class="anchor" href="#120---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.0">1.2.0</a> - 2026-11-04</h2>
-<h3 id="added-4"><a class="anchor" href="#added-4"></a>Added</h3>
+<h2 id="120---2026-11-04" class="release"><span><a class="anchor" href="#120---2026-11-04"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.0">1.2.0</a></span> <time datetime="2026-11-04">4 Nov 2026</time></h2>
+<h3 id="added-5"><a class="anchor" href="#added-5"></a>Added</h3>
 <ul>
 <li><p><strong>The Mac app's chat renders the agent's Markdown tables.</strong> The chat
 used to run the issue/PR-body parser, so a pipe table showed as raw
@@ -3227,7 +3267,7 @@ in the Nix build sandbox. It now resolves <code>env</code> through <code>PATH</c
 falling back to <code>/usr/bin/env</code>.</p>
 </li>
 </ul>
-<h3 id="security-1"><a class="anchor" href="#security-1"></a>Security</h3>
+<h3 id="security-2"><a class="anchor" href="#security-2"></a>Security</h3>
 <ul>
 <li><p><strong>Remote: ntfy approval buttons can no longer switch off later
 approvals.</strong> A notification's action token accepted any menu row
@@ -3376,7 +3416,7 @@ rather than losing the only handle on a leaked credential. Paired
 devices keep working on the approval route unchanged.</p>
 </li>
 </ul>
-<h2 id="111---2026-10-26"><a class="anchor" href="#111---2026-10-26"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.1.1">1.1.1</a> - 2026-10-26</h2>
+<h2 id="111---2026-10-26" class="release"><span><a class="anchor" href="#111---2026-10-26"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.1.1">1.1.1</a></span> <time datetime="2026-10-26">26 Oct 2026</time></h2>
 <h3 id="fixed-5"><a class="anchor" href="#fixed-5"></a>Fixed</h3>
 <ul>
 <li><p><strong>&quot;Clear search data&quot; could hang the app.</strong> With the session-index
@@ -3513,8 +3553,8 @@ the bundled logos the Mac and iPhone apps draw at
 PWA's list shows the logo in place of the harness's name.</p>
 </li>
 </ul>
-<h2 id="110---2026-10-26"><a class="anchor" href="#110---2026-10-26"></a>[1.1.0] - 2026-10-26</h2>
-<h3 id="added-5"><a class="anchor" href="#added-5"></a>Added</h3>
+<h2 id="110---2026-10-26" class="release"><span><a class="anchor" href="#110---2026-10-26"></a>1.1.0</span> <time datetime="2026-10-26">26 Oct 2026</time></h2>
+<h3 id="added-6"><a class="anchor" href="#added-6"></a>Added</h3>
 <ul>
 <li><p><strong>Shared hooks across harnesses, plus hook CRUD.</strong> The <code>hooks</code> domain
 gains a third tier next to per-harness scripts and foreign (unclaimed)
@@ -4182,7 +4222,7 @@ keeps in <code>~/.config/cursor/auth.json</code>, so a machine signed in only
 through the CLI shows Cursor's limits.</p>
 </li>
 </ul>
-<h3 id="added-6"><a class="anchor" href="#added-6"></a>Added</h3>
+<h3 id="added-7"><a class="anchor" href="#added-7"></a>Added</h3>
 <ul>
 <li><p><strong>Web app: merge a PR and mark notifications read.</strong> The PR sheet on
 Repositories now has the Mac app's strategy menu, Merge and
@@ -4824,7 +4864,7 @@ holding non-strings) raises CorruptConfigurationError naming the row
 instead of crashing mid-merge.</p>
 </li>
 </ul>
-<h3 id="added-7"><a class="anchor" href="#added-7"></a>Added</h3>
+<h3 id="added-8"><a class="anchor" href="#added-8"></a>Added</h3>
 <ul>
 <li><p><strong>A docs site</strong> at <a href="https://starship-terminal.github.io/swe/">https://starship-terminal.github.io/swe/</a>, built with
 Zensical from the existing Markdown (README, architecture and
@@ -4943,7 +4983,7 @@ the old hour steps persist, and clamped to a minute through a year.
 The legacy hours setting still loads.</p>
 </li>
 </ul>
-<h3 id="security-2"><a class="anchor" href="#security-2"></a>Security</h3>
+<h3 id="security-3"><a class="anchor" href="#security-3"></a>Security</h3>
 <ul>
 <li><strong>The <code>server</code> extra now requires <code>mcp&gt;=1.30.0,&lt;2</code></strong> (was <code>&gt;=1.0.0</code>),
 the first 1.x release patched for
@@ -4954,7 +4994,7 @@ session server (<code>python -m swe.mcp_server</code>) runs over stdio, which
 the advisory lists as unaffected, so there was no live exposure; the
 floor only keeps a fresh install off the vulnerable range.</li>
 </ul>
-<h2 id="100---2026-10-13"><a class="anchor" href="#100---2026-10-13"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.0.0">1.0.0</a> - 2026-10-13</h2>
+<h2 id="100---2026-10-13" class="release"><span><a class="anchor" href="#100---2026-10-13"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.0.0">1.0.0</a></span> <time datetime="2026-10-13">13 Oct 2026</time></h2>
 <p>First stable release. <code>swe</code> and the Quiver macOS app share one data model
 under <code>~/.quiver</code>, every <code>--json</code> command uses the <code>{schema, data}</code>
 envelope, and the design is documented under <a href="https://github.com/starship-terminal/swe/tree/main/docs">docs/</a>: data model,
@@ -4966,7 +5006,7 @@ skill editing, MCP Local/Remote groups, collapsed service status cards, API
 key checks and editing, a cached and source-isolated Overview, and four
 audits (databases and caches, app structure and contracts, swe controller /
 service / model layering, tests with an 84% coverage floor).</p>
-<h3 id="added-8"><a class="anchor" href="#added-8"></a>Added</h3>
+<h3 id="added-9"><a class="anchor" href="#added-9"></a>Added</h3>
 <ul>
 <li><p><strong>Cursor's Grok Bot allowance shows with its other limits.</strong> Cursor gives
 Grok Bot its own weekly allowance, apart from the billing cycle. <code>swe list --usage --json</code> now lists it as a <code>grok_bot</code> window on Cursor (used
@@ -5126,7 +5166,7 @@ value alive forever.</p>
 <li><p><strong>Cline sessions read as zero.</strong> <code>parse_cline</code> only read the legacy <code>~/.cline/data/state/taskHistory.json</code> index; Cline 3.x writes one directory per session under <code>~/.cline/data/sessions/&lt;id&gt;/</code> (<code>&lt;id&gt;.json</code> metadata beside a <code>&lt;id&gt;.messages.json</code> transcript) and never creates <code>state/</code>. The parser now reads both layouts — the per-session dirs and, for older installs, the index. Transcript previews/reports follow: the cline reader loads <code>&lt;id&gt;.messages.json</code> (unwrapping <code>&lt;user_input&gt;</code> envelopes, dropping <code>thinking</code> blocks) and falls back to the old <code>data/tasks/&lt;id&gt;/</code> pair.</p>
 </li>
 </ul>
-<h3 id="added-9"><a class="anchor" href="#added-9"></a>Added</h3>
+<h3 id="added-10"><a class="anchor" href="#added-10"></a>Added</h3>
 <ul>
 <li><p><strong><code>swe doctor --json</code> names the harness an off-PATH finding is about.</strong>
 An <code>off-path</code> row now carries <code>&quot;harness&quot;: &quot;&lt;registry name&gt;&quot;</code>, so the app's
@@ -5360,7 +5400,7 @@ recoverable reset time into <code>0.0</code>. Its comments now say what it reall
 and 14 new tests pin the behaviour.</p>
 </li>
 </ul>
-<h3 id="added-10"><a class="anchor" href="#added-10"></a>Added</h3>
+<h3 id="added-11"><a class="anchor" href="#added-11"></a>Added</h3>
 <ul>
 <li><p><strong>A status column in <code>swe session</code>.</strong> A two-wide <code>ST</code> column after AGENT
 shows where each conversation stands as a single glyph, with a legend
@@ -5557,7 +5597,7 @@ token renders <code>re-login</code> whether or not a refresh token is present,
 since quiver cannot refresh it.</p>
 </li>
 </ul>
-<h2 id="0210---2026-08-25"><a class="anchor" href="#0210---2026-08-25"></a>[0.2.10] - 2026-08-25</h2>
+<h2 id="0210---2026-08-25" class="release"><span><a class="anchor" href="#0210---2026-08-25"></a>0.2.10</span> <time datetime="2026-08-25">25 Aug 2026</time></h2>
 <h3 id="changed-12"><a class="anchor" href="#changed-12"></a>Changed</h3>
 <ul>
 <li><strong>Harness state consolidated into one file: <code>config/harness.json</code>.</strong>
@@ -5606,7 +5646,7 @@ the <code>~/.factory</code> directory it happens to live in.</li>
 </ul>
 </li>
 </ul>
-<h3 id="added-11"><a class="anchor" href="#added-11"></a>Added</h3>
+<h3 id="added-12"><a class="anchor" href="#added-12"></a>Added</h3>
 <ul>
 <li><strong><code>swe doctor</code> catches drift.</strong> A new <code>harness/drift.py</code> runs four
 read-only checks on every invocation: <code>help_text.py</code>'s HELP topics
@@ -5629,7 +5669,7 @@ already documents <code>swe harness star</code>.</li>
 <li>Dead <code>demo</code> symlink, stale coverage artifacts, and <code>.jules/</code> session
 notes (parked under <code>.archive/</code>, gitignored) cleaned out of the repo.</li>
 </ul>
-<h2 id="029---2026-08-20"><a class="anchor" href="#029---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.9">0.2.9</a> - 2026-08-20</h2>
+<h2 id="029---2026-08-20" class="release"><span><a class="anchor" href="#029---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.9">0.2.9</a></span> <time datetime="2026-08-20">20 Aug 2026</time></h2>
 <h3 id="fixed-11"><a class="anchor" href="#fixed-11"></a>Fixed</h3>
 <ul>
 <li><strong>v0.2.8 could not start on Python 3.10 or 3.11.</strong> <code>swe find</code>'s summary line
@@ -5638,7 +5678,7 @@ field, which is PEP 701 and valid only on 3.12+. It parsed fine locally and
 raised <code>SyntaxError</code> on import for anyone at the declared floor, taking the
 whole CLI down. Anyone on v0.2.8 should upgrade.</li>
 </ul>
-<h3 id="added-12"><a class="anchor" href="#added-12"></a>Added</h3>
+<h3 id="added-13"><a class="anchor" href="#added-13"></a>Added</h3>
 <ul>
 <li><strong>A syntax-floor test.</strong> Compiles every file in <code>src/</code> with an interpreter at
 or below <code>requires-python</code>, so this class of bug fails locally instead of in
@@ -5648,8 +5688,8 @@ the release. Two earlier attempts at this guard silently passed:
 reaches the parser. It uses the builtin <code>compile()</code> now, and is verified
 against the actual v0.2.8 defect.</li>
 </ul>
-<h2 id="028---2026-08-20"><a class="anchor" href="#028---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.8">0.2.8</a> - 2026-08-20</h2>
-<h3 id="added-13"><a class="anchor" href="#added-13"></a>Added</h3>
+<h2 id="028---2026-08-20" class="release"><span><a class="anchor" href="#028---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.8">0.2.8</a></span> <time datetime="2026-08-20">20 Aug 2026</time></h2>
+<h3 id="added-14"><a class="anchor" href="#added-14"></a>Added</h3>
 <ul>
 <li><strong><code>swe find</code>.</strong> The read-only counterpart to <code>swe init</code>: where the shared
 assets live and what links to them. <code>swe find amd</code> for AGENTS.md, <code>swe find skills</code> for skills and plugins, bare <code>swe find</code> for both.<ul>
@@ -5707,8 +5747,8 @@ file. <code>mcp/servers/</code> is gitignored, since it is 21 nested git repos a
 <code>mcp.json</code> records how to rebuild it.</p>
 </li>
 </ul>
-<h2 id="027---2026-08-20"><a class="anchor" href="#027---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.7">0.2.7</a> - 2026-08-20</h2>
-<h3 id="added-14"><a class="anchor" href="#added-14"></a>Added</h3>
+<h2 id="027---2026-08-20" class="release"><span><a class="anchor" href="#027---2026-08-20"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.7">0.2.7</a></span> <time datetime="2026-08-20">20 Aug 2026</time></h2>
+<h3 id="added-15"><a class="anchor" href="#added-15"></a>Added</h3>
 <ul>
 <li><p><strong><code>swe init --migrate</code>.</strong> Moves a pre-0.2.7 <code>~/.config/swe</code> into <code>~/.quiver</code>,
 routing authored state to <code>config/</code>, caches to <code>cache/</code>, and leaving
@@ -6321,8 +6361,8 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <code>test_fetch_codex_success</code> when the suite ran in alphabetical order.</p>
 </li>
 </ul>
-<h2 id="026---2026-07-17"><a class="anchor" href="#026---2026-07-17"></a>[0.2.6] - 2026-07-17</h2>
-<h3 id="added-15"><a class="anchor" href="#added-15"></a>Added</h3>
+<h2 id="026---2026-07-17" class="release"><span><a class="anchor" href="#026---2026-07-17"></a>0.2.6</span> <time datetime="2026-07-17">17 Jul 2026</time></h2>
+<h3 id="added-16"><a class="anchor" href="#added-16"></a>Added</h3>
 <ul>
 <li><code>swe autocomplete [zsh|bash|fish]</code> — generate and inject shell tab-completion</li>
 <li><code>swe __complete &lt;words&gt;</code> — hidden command powering dynamic completions (tool names, aliases, tags, flags)</li>
@@ -6347,8 +6387,8 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <li><code>commands.py</code> and <code>usage.py</code> import from central <code>identity.py</code> instead of local mappings</li>
 <li>README updated with autocomplete, favourites, providers, doctor, install, edit, and --search/--refresh docs</li>
 </ul>
-<h2 id="025---2026-07-06"><a class="anchor" href="#025---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.5">0.2.5</a> - 2026-07-06</h2>
-<h3 id="added-16"><a class="anchor" href="#added-16"></a>Added</h3>
+<h2 id="025---2026-07-06" class="release"><span><a class="anchor" href="#025---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.5">0.2.5</a></span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-17"><a class="anchor" href="#added-17"></a>Added</h3>
 <ul>
 <li><code>swe skills help &lt;topic&gt;</code> — per-topic help (catalog, discover, tree, link, unlink, move, scope)</li>
 <li>README <strong>Skills</strong> section with discover, catalog, symlink, and move workflows</li>
@@ -6359,22 +6399,22 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <li>Expanded <code>swe help skills</code>, <code>swe help setup</code>, and <code>swe help discover</code></li>
 <li>CONTRIBUTING and tests README updated for package layout and new test files</li>
 </ul>
-<h2 id="024---2026-07-06"><a class="anchor" href="#024---2026-07-06"></a>[0.2.4] - 2026-07-06</h2>
-<h3 id="added-17"><a class="anchor" href="#added-17"></a>Added</h3>
+<h2 id="024---2026-07-06" class="release"><span><a class="anchor" href="#024---2026-07-06"></a>0.2.4</span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-18"><a class="anchor" href="#added-18"></a>Added</h3>
 <ul>
 <li><code>swe skills tree</code> — show harness symlink layout (codex/claude/cursor → shared)</li>
 <li><code>swe skills tree --sync</code> — persist observed symlinks to <code>skill_links.json</code></li>
 <li><code>swe skills link</code> / <code>unlink</code> / <code>move</code> — manage symlinks and move skills between roots</li>
 <li>Skills list shows <strong>VISIBLE VIA</strong> (all harness scopes that see each skill)</li>
 </ul>
-<h2 id="023---2026-07-06"><a class="anchor" href="#023---2026-07-06"></a>[0.2.3] - 2026-07-06</h2>
-<h3 id="added-18"><a class="anchor" href="#added-18"></a>Added</h3>
+<h2 id="023---2026-07-06" class="release"><span><a class="anchor" href="#023---2026-07-06"></a>0.2.3</span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-19"><a class="anchor" href="#added-19"></a>Added</h3>
 <ul>
 <li><code>swe skills discover</code> — scan <code>~/Desktop</code> and <code>~/Documents</code> for <code>*/skills/</code> catalogs</li>
 <li><code>swe skills catalog add|list|remove</code> — register extra skill directories in <code>skill_catalogs.json</code></li>
 </ul>
-<h2 id="022---2026-07-06"><a class="anchor" href="#022---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.2">0.2.2</a> - 2026-07-06</h2>
-<h3 id="added-19"><a class="anchor" href="#added-19"></a>Added</h3>
+<h2 id="022---2026-07-06" class="release"><span><a class="anchor" href="#022---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.2.2">0.2.2</a></span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-20"><a class="anchor" href="#added-20"></a>Added</h3>
 <ul>
 <li><code>swe mcp discover</code> — find MCP servers across tool configs vs <code>~/.config/swe/mcp.json</code></li>
 <li>Skills-root symlink hints in <code>swe setup</code> (step 3/3)</li>
@@ -6386,8 +6426,8 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <li><code>swe setup</code> now covers harnesses, MCP, and skills roots in one wizard</li>
 <li>README commands table documents <code>setup</code>, <code>discover</code>, and <code>harness discover</code></li>
 </ul>
-<h2 id="021---2026-07-06"><a class="anchor" href="#021---2026-07-06"></a>[0.2.1] - 2026-07-06</h2>
-<h3 id="added-20"><a class="anchor" href="#added-20"></a>Added</h3>
+<h2 id="021---2026-07-06" class="release"><span><a class="anchor" href="#021---2026-07-06"></a>0.2.1</span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-21"><a class="anchor" href="#added-21"></a>Added</h3>
 <ul>
 <li><code>swe harness discover</code> — scan PATH for AI coding CLIs not yet in <code>tools.json</code> (dry-run by default)</li>
 <li><code>swe harness discover --apply</code> / <code>--apply-all</code> — register discovered harnesses</li>
@@ -6395,7 +6435,7 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <li><code>swe discover</code> alias for <code>swe harness discover</code></li>
 <li>Repo mascot (<code>assets/mascot.png</code>) in README</li>
 </ul>
-<h2 id="020---2026-07-06"><a class="anchor" href="#020---2026-07-06"></a>[0.2.0] - 2026-07-06</h2>
+<h2 id="020---2026-07-06" class="release"><span><a class="anchor" href="#020---2026-07-06"></a>0.2.0</span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
 <h3 id="changed-19"><a class="anchor" href="#changed-19"></a>Changed</h3>
 <ul>
 <li>Refactored monolithic <code>cli.py</code> into domain packages: <code>harness/</code>, <code>sessions/</code>, <code>skills/</code>, <code>mcp/</code></li>
@@ -6403,8 +6443,8 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
 <li>Added unit tests for harness registry, sessions aggregator, models analytics, and skills discovery (30 tests total)</li>
 <li>CI runs tests verbosely across Python 3.10–3.13</li>
 </ul>
-<h2 id="010---2026-07-06"><a class="anchor" href="#010---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.1.0">0.1.0</a> - 2026-07-06</h2>
-<h3 id="added-21"><a class="anchor" href="#added-21"></a>Added</h3>
+<h2 id="010---2026-07-06" class="release"><span><a class="anchor" href="#010---2026-07-06"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v0.1.0">0.1.0</a></span> <time datetime="2026-07-06">6 Jul 2026</time></h2>
+<h3 id="added-22"><a class="anchor" href="#added-22"></a>Added</h3>
 <ul>
 <li>Initial open-source release of <strong>quiver</strong> (CLI command: <code>swe</code>)</li>
 <li>Tool registry with tags, aliases, install checks, and 100-day usage sorting</li>
@@ -6427,5 +6467,23 @@ per-subtest <code>reset_at</code> mutation into <code>_SAMPLE_RESPONSE</code>, w
     <a href="https://github.com/starship-terminal/swe">GitHub</a>
   </div>
 </footer>
+<script>
+(async () => {
+  const slot = document.getElementById('changelog-updated');
+  if (!slot) return;
+  try {
+    const res = await fetch('https://api.github.com/repos/starship-terminal/swe/commits?path=CHANGELOG.md&sha=main&per_page=1');
+    if (!res.ok) return;
+    const iso = (await res.json())[0].commit.committer.date;
+    const day = new Date(iso);
+    if (Number.isNaN(day.getTime())) return;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const time = document.createElement('time');
+    time.dateTime = iso.slice(0, 10);
+    time.textContent = day.getUTCDate() + ' ' + months[day.getUTCMonth()] + ' ' + day.getUTCFullYear();
+    slot.append(' Last updated ', time, '.');
+  } catch (err) { /* The note reads fine without the date. */ }
+})();
+</script>
 </body>
 </html>

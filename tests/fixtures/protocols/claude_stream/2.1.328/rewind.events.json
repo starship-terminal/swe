@@ -169,7 +169,7 @@
   "data": {
    "call_id": "toolu_01",
    "name": "Write",
-   "summary": "Write · /work/notes.txt",
+   "summary": "Write · notes.txt",
    "input": {
     "file_path": "/work/notes.txt",
     "content": "changed"

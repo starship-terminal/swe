@@ -1,8 +1,9 @@
 import SWECore
 import SwiftUI
 
-// The Warp-Gate view's two sheets: one service (facts, keys by name, how
-// agents see it, its tools) and Add custom service. Each has a body that
+// The Warp-Gate view's two sheets: one service (facts, its account or
+// keys by name, how agents see it, its tools by reads and writes, where it
+// runs) and Add custom service. Each has a body that
 // draws from values alone, so every state can be laid out without an swe.
 // See docs/specs/G25-warp-gate-page.md.
 
@@ -20,8 +21,10 @@ struct WarpGateServiceSheet: View {
 
     @State private var tools: WarpGateTools?
     @State private var toolsLoading = false
-    @State private var toolQuery = ""
     @State private var openTools: Set<String> = []
+    @State private var toolQuery = ""
+    @State private var openKinds: Set<WarpGateToolKind> = WarpGateDebug.openToolKinds
+    @State private var confirmingSignOut = false
     @State private var settingKey: String?
     @State private var keyDraft = ""
     @State private var busy: WarpGateServiceBody.Busy?
@@ -31,6 +34,13 @@ struct WarpGateServiceSheet: View {
 
     private var service: WarpGateService {
         model.services?.services.first { $0.id == initial.id } ?? initial
+    }
+
+    /// The Account section: the run going on or just over, else the
+    /// service's sign-in from the last list read; nil for a service
+    /// warp-gate signs no one in to.
+    private var account: WarpGateAccount? {
+        .of(signedIn: service.signedIn, signedInAt: service.signedInAt, run: model.signIns[service.id])
     }
 
     /// The harnesses whose config holds this server now, from the grid's
@@ -52,19 +62,38 @@ struct WarpGateServiceSheet: View {
         WarpGateServiceBody(
             service: service,
             switchNote: step?.note ?? "Warp-Gate's state could not be read, so the switch waits.",
+            // Any run's process still ending, this service's included:
+            // Sign in and Try again wait for its slot.
+            account: account, signInElsewhere: model.signingIn != nil,
             tools: tools, toolsLoading: toolsLoading, toolQuery: $toolQuery, openTools: $openTools,
+            openKinds: $openKinds,
             settingKey: $settingKey, keyDraft: $keyDraft,
             busy: busy, locked: busy == nil && (model.isWriting || step == nil),
             message: message, failure: failure,
             actions: .init(
                 back: { dismiss() },
                 setOn: { on in Task { await setOn(on) } },
-                setExpose: { expose in Task { await run(.expose) { try await model.setExpose(service.id, expose: expose, swe: app.swe) } } },
+                setExpose: { expose in Task { await setExpose(expose) } },
+                setPermission: { kind, value in Task { await setPermission(kind, value) } },
+                account: accountAction,
                 saveKey: { name in Task { await saveKey(name) } },
                 refreshTools: { Task { await loadTools(refresh: true) } },
                 update: { Task { await update() } },
                 remove: { confirmingRemove = true }))
             .task { await loadTools(refresh: false) }
+            .background { if WarpGateDebug.scrollsToBottom { WarpGateDebugScroll() } }
+            // A run that ended while no sheet showed it gives way to the
+            // service list's word.
+            .onAppear { model.clearSignIn(service.id) }
+            // A run that is over is forgotten with the sheet; one still
+            // running goes on, and the sheet shows it when opened again.
+            .onDisappear { model.clearSignIn(service.id) }
+            .confirmationDialog("Sign out of \(service.title)?", isPresented: $confirmingSignOut) {
+                Button("Sign out", role: .destructive) { run(.logout) }
+            } message: {
+                Text("warp-gate revokes the sign-in where \(service.title) allows it and deletes it from "
+                     + "~/.warp-gate/oauth. Agents cannot reach \(service.title) until you sign in again.")
+            }
             .confirmationDialog("Remove \(service.title)?", isPresented: $confirmingRemove) {
                 Button("Remove", role: .destructive) { Task { await remove() } }
             } message: {
@@ -109,6 +138,49 @@ struct WarpGateServiceSheet: View {
                     message = WarpGateShareStep.offNote(missingKeys: missing)
                 }
             }
+        }
+    }
+
+    /// On demand or listed. Where the harness allow rules follow it, their
+    /// sync is owed from then on and its preview opens, as a switch's does.
+    private func setExpose(_ expose: String) async {
+        var owed: WarpGateChange?
+        await run(.expose) { owed = try await model.setExpose(service.id, expose: expose, swe: app.swe) }
+        if let owed { preview(owed) }
+    }
+
+    /// A reads or writes dropdown. While the gateway is on, the harness
+    /// allow rules follow it, so their sync is owed and its preview opens.
+    private func setPermission(_ kind: WarpGateToolKind, _ value: WarpGatePermission) async {
+        var owed: WarpGateChange?
+        await run(.permission(kind)) {
+            owed = try await model.setPermission(service.id, kind: kind, to: value, swe: app.swe)
+        }
+        if let owed { preview(owed) }
+    }
+
+    private func accountAction(_ button: WarpGateAccount.Button) {
+        switch button {
+        case .signIn, .signInAgain: run(.login)
+        case .signOut: confirmingSignOut = true
+        case .cancel: model.cancelSignIn(service.id)
+        case .openPage:
+            if let url = model.signIns[service.id]?.url { NSWorkspace.shared.open(url) }
+        case .tryAgain: run(model.signIns[service.id]?.action ?? .login)
+        }
+    }
+
+    /// Signs in or out. The run is the model's, not this sheet's: closing
+    /// the sheet leaves it going. A service just added owes the sync that
+    /// hands it out, and its preview opens once it is signed in.
+    private func run(_ action: WarpGateSignInAction) {
+        let id = service.id
+        failure = nil
+        Task {
+            // The model holds the request, not this sheet: the Warp-Gate
+            // view showing when the sign-in ends opens the preview.
+            let outcome = await model.signIn(id, action: action, swe: app.swe)
+            if action == .login, outcome == .signedIn { model.previewAfterSignIn = id }
         }
     }
 
@@ -166,12 +238,16 @@ struct WarpGateServiceBody: View {
     enum Busy: Equatable {
         case onSwitch, expose, update, remove
         case key(String)
+        case permission(WarpGateToolKind)
     }
 
     struct Actions {
         var back: () -> Void = {}
         var setOn: (Bool) -> Void = { _ in }
         var setExpose: (String) -> Void = { _ in }
+        var setPermission: (WarpGateToolKind, WarpGatePermission) -> Void = { _, _ in }
+        /// A button of the Account section.
+        var account: (WarpGateAccount.Button) -> Void = { _ in }
         var saveKey: (String) -> Void = { _ in }
         var refreshTools: () -> Void = {}
         var update: () -> Void = {}
@@ -181,11 +257,18 @@ struct WarpGateServiceBody: View {
     var service: WarpGateService
     /// What the On switch will do to harness files.
     var switchNote: String
+    /// The Account section in place of Keys; nil for a service warp-gate
+    /// signs no one in to.
+    var account: WarpGateAccount? = nil
+    /// A sign-in's process is still running: this one's buttons wait.
+    var signInElsewhere = false
     /// nil until the first read lands.
     var tools: WarpGateTools?
     var toolsLoading: Bool
     @Binding var toolQuery: String
     @Binding var openTools: Set<String>
+    /// The Reads and Writes rows that are open.
+    @Binding var openKinds: Set<WarpGateToolKind>
     /// The key whose paste field is open.
     @Binding var settingKey: String?
     @Binding var keyDraft: String
@@ -214,19 +297,27 @@ struct WarpGateServiceBody: View {
             Divider().overlay(Theme.border)
             facts
             Divider().overlay(Theme.border)
-            keys
+            if let account {
+                WarpGateAccountSection(account: account, waiting: signInElsewhere, action: actions.account)
+            } else {
+                keys
+            }
             Divider().overlay(Theme.border)
             exposure
             Divider().overlay(Theme.border)
             toolsSection
+            Divider().overlay(Theme.border)
+            information
             Divider().overlay(Theme.border)
             footer
         }
         .sheetScaffold(width: 560)
         .animation(motion, value: settingKey)
         .animation(motion, value: openTools)
+        .animation(motion, value: openKinds)
         .animation(motion, value: service)
         .animation(motion, value: tools)
+        .animation(motion, value: account)
     }
 
     // Back to Services, then the icon, the title, where it comes from and
@@ -246,7 +337,9 @@ struct WarpGateServiceBody: View {
                         .font(Theme.sectionTitle).tracking(-0.5)
                         .foregroundStyle(Theme.textPrimary).lineLimit(1)
                     HStack(spacing: 6) {
-                        Text(service.isBuiltIn ? "Built in" : "Custom")
+                        // "Catalogue" fits a hosted service and a built one
+                        // alike; Information says which.
+                        Text(service.isBuiltIn ? "Catalogue" : "Custom")
                             .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                         if let repo = service.repo {
                             Text("·").font(Theme.caption).foregroundStyle(Theme.textMuted)
@@ -280,11 +373,37 @@ struct WarpGateServiceBody: View {
         }
     }
 
+    /// The row says no one is signed in and the Account section has not
+    /// just confirmed a sign-in (the list read after it can lag behind).
+    private var awaitingSignIn: Bool {
+        guard service.needsSignIn else { return false }
+        if case .signedIn? = account { return false }
+        return true
+    }
+
     private var facts: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Facts(label: "State", value: mark.word, arrow: mark.arrow)
-            if let error = service.error, !error.isEmpty {
-                // The message of a service in error, under its state.
+            if awaitingSignIn {
+                // Not an error to fix in a terminal: the Account section
+                // below starts it.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("State").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .frame(width: detailLabelWidth, alignment: .leading)
+                    HStack(alignment: .center, spacing: 6) {
+                        StateArrow(kind: .yellow)
+                        Text("Not signed in").font(Theme.bodySmall).foregroundStyle(Theme.warningText)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Text("Sign in below to start it.")
+                    .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    .padding(.leading, detailLabelWidth + 10)
+            } else {
+                Facts(label: "State", value: mark.word, arrow: mark.arrow)
+            }
+            if !service.needsSignIn, let error = service.error, !error.isEmpty {
+                // The message of a service in error, under its state (not
+                // the row's "not signed in", which Account answers).
                 Text(error)
                     .font(Theme.caption).foregroundStyle(Theme.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -383,6 +502,8 @@ struct WarpGateServiceBody: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Two rows, Reads and Writes, each with its count, its tool names
+    /// when open, and the dropdown for warp-gate's `reads` or `writes`.
     private var toolsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -405,24 +526,17 @@ struct WarpGateServiceBody: View {
                               : "Turn the service on to list its tools")
                 }
             }
-            if let listed = tools?.tools {
+            if let listed = tools?.tools, !listed.isEmpty {
                 SearchField(prompt: "Search tools", text: $toolQuery)
-                let shown = tools?.matching(toolQuery) ?? []
-                if shown.isEmpty {
-                    Text(listed.isEmpty ? "The service answered with no tools." : "No tools match.")
-                        .font(Theme.caption).foregroundStyle(Theme.textMuted)
-                } else if shown.count <= Self.unscrolledTools {
-                    toolRows(shown)
-                } else {
-                    ScrollView { toolRows(shown) }
-                        .frame(height: Self.toolsHeight)
-                }
-            } else if tools == nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(0..<3, id: \.self) { _ in SkeletonBlock(width: nil, height: 12) }
-                }
-                .accessibilityLabel("Reading the tools")
-            } else {
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                kindRow(.reads)
+                Divider().overlay(Theme.rowDivider)
+                kindRow(.writes)
+            }
+            if tools == nil {
+                SkeletonBlock(width: nil, height: 12).accessibilityLabel("Reading the tools")
+            } else if tools?.tools == nil {
                 Text("Not listed yet. warp-gate lists a service's tools the first time it starts.")
                     .font(Theme.caption).foregroundStyle(Theme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -432,6 +546,94 @@ struct WarpGateServiceBody: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            Text("Always allow runs them without asking once the harness allow rules are synced and the tools are listed. Off hides them from agents.")
+                .font(Theme.caption).foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// "Reads 9", open to the names, with its dropdown. A search narrows
+    /// both rows to the tools that match ("2 of 9") and opens the ones
+    /// with a match.
+    private func kindRow(_ kind: WarpGateToolKind) -> some View {
+        let searching = !toolQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        let all = tools?.tools.map(kind.tools)
+        let listed = all.map { _ in kind.tools(tools?.matching(toolQuery) ?? []) }
+        let open = (openKinds.contains(kind) || searching) && listed?.isEmpty == false
+        let current = service.permission(kind)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button {
+                    if openKinds.contains(kind) { openKinds.remove(kind) } else { openKinds.insert(kind) }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(Theme.font(size: 10, weight: .semibold))
+                            .foregroundStyle(listed?.isEmpty == false ? Theme.textMuted : Theme.textMuted.opacity(0.4))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .frame(width: 12)
+                        Text(kind.title).font(Theme.bodySmall).foregroundStyle(Theme.textPrimary)
+                        if let listed, let all {
+                            Text(searching ? "\(listed.count) of \(all.count)" : "\(all.count)")
+                                .font(Theme.caption).foregroundStyle(Theme.textMuted).monospacedDigit()
+                        }
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                // While a search runs, a row with a match stays open (its
+                // own open or closed state comes back after the search),
+                // so the disclosure offers nothing to do.
+                .disabled(listed?.isEmpty ?? true || searching)
+                .accessibilityLabel("\(kind.title), \(listed.map { "\($0.count) tools" } ?? "not listed yet")")
+                .accessibilityHint(searching ? "" : open ? "Hides the tool names" : "Shows the tool names")
+                Spacer(minLength: 8)
+                if busy == .permission(kind) { ProgressView().controlSize(.small) }
+                SelectMenu(options: WarpGatePermission.allCases.map { ($0, $0.title) },
+                           selection: Binding(get: { current }, set: { value in
+                               if value != current { actions.setPermission(kind, value) }
+                           }), width: 150)
+                    .disabled(busy != nil || locked)
+                    .accessibilityLabel("\(kind.title): \(current.title)")
+            }
+            .frame(minHeight: Theme.fieldHeight + 4)
+            if open, let listed {
+                Group {
+                    if listed.count > Self.unscrolledTools {
+                        ScrollView { toolRows(listed) }.frame(height: Self.toolsHeight)
+                    } else {
+                        toolRows(listed)
+                    }
+                }
+                .padding(.leading, 20)
+                .transition(.opacity)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// Who makes it, where it is reached and what runs it.
+    private var information: some View {
+        let info = WarpGateInformation.of(service)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Information").font(Theme.cardTitle).foregroundStyle(Theme.textPrimary)
+            if let developer = info.developer {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("Developer").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                        .frame(width: detailLabelWidth, alignment: .leading)
+                    Text(developer).font(Theme.bodySmall).foregroundStyle(Theme.textPrimary)
+                    if let homepage = info.homepage, let text = info.homepageText {
+                        Link(text, destination: homepage)
+                            .font(Theme.bodySmall).foregroundStyle(Theme.link)
+                            .accessibilityLabel("\(developer)'s site, \(text)")
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if let host = info.reachedAt {
+                Facts(label: "Reached at", value: host)
+            }
+            Facts(label: "Runs", value: info.runs)
         }
     }
 
@@ -461,7 +663,6 @@ struct WarpGateServiceBody: View {
                         .font(Theme.font(size: 12, design: .monospaced))
                         .foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Badge(tool.readOnly ? "Read only" : "Can write")
                 }
                 .contentShape(.rect)
             }

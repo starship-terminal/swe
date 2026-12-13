@@ -176,23 +176,47 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual(d["services"], [])
         self.assertIn("services", d["error"])
 
-    def test_a_url_service_stays_out_of_the_gate_whatever_warp_gate_says(self):
-        """warp-gate now serves a URL entry, but swe's share still refuses
-        one, so its On switch would only fail: it is listed as not through."""
+    def test_a_hosted_service_warp_gate_serves_is_offered_like_a_stdio_server(self):
+        """swe's share takes a URL entry warp-gate serves, so an off one is
+        listed with the services and its On switch works."""
         servers = self.hub_data()["mcpServers"]
         servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web"), svc("notion", on=True))
         d = self.get()
-        self.assertEqual([(s["id"], s["why_not"]) for s in d["not_through"]], [("web", "url")])
-        self.assertEqual([s["id"] for s in d["services"]], ["notion"])
+        self.assertEqual([s["id"] for s in d["services"]], ["notion", "web"])
+        self.assertEqual(d["not_through"], [])
 
-    def test_a_url_entry_reads_as_url_even_when_warp_gate_gives_another_reason(self):
+    def test_a_url_entry_share_refuses_is_not_through_the_gate_with_swes_reason(self):
+        """A URL marked sse, or one with its own oauth key that warp-gate
+        does not sign in to, is not gateable whatever warp-gate says."""
         servers = self.hub_data()["mcpServers"]
-        servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
+        servers["old"] = {"url": "https://old.example.com/sse", "type": "sse"}
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        servers["both"] = {"command": "node", "url": "https://both.example.com/mcp"}
+        self.write_hub(servers, self.hub_data()["gateway"])
+        self.services(svc("old"), svc("signin"), svc("both"))
+        d = self.get()
+        self.assertEqual([(s["id"], s["gateable"], s["why_not"]) for s in d["not_through"]],
+                         [("both", False, "invalid"), ("old", False, "sse"),
+                          ("signin", False, "oauth")])
+        self.assertEqual([s["id"] for s in d["services"]], [])
+
+    def test_a_hosted_service_warp_gate_signs_in_to_is_offered(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        self.write_hub(servers, {**self.hub_data()["gateway"],
+                                 "services": {"signin": {"auth": "oauth"}}})
+        self.services(svc("signin"))
+        self.assertEqual([s["id"] for s in self.get()["services"]], ["signin"])
+
+    def test_warp_gates_own_refusal_keeps_its_reason(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["web"] = {"url": "https://mcp.example.com/mcp"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web", gateable=False, why_not="oauth"))
-        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]], [("web", "url")])
+        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]],
+                         [("web", "oauth")])
 
     def test_no_secret_value_is_in_the_payload(self):
         self.services(svc("notion", on=True, keys=[{"name": "NOTION_TOKEN", "saved": True}]))
@@ -310,6 +334,24 @@ class TestAssumeFlags(GateHome, unittest.TestCase):
         d = self.get()
         self.assertEqual((d["state"], d["services"]), ("unreadable", []))
         self.assertTrue(d["error"])
+
+    def test_a_hub_that_breaks_after_the_status_read_is_still_unreadable(self):
+        from swe.configuration import CorruptConfigurationError
+
+        real, calls = gc.current_settings, []
+
+        def second_read_breaks():
+            # gateway_status() reads the settings first; the page's own
+            # read of the sign-in marks is the second.
+            calls.append(1)
+            if len(calls) == 2:
+                raise CorruptConfigurationError("mcp.json: not JSON")
+            return real()
+
+        with patch.object(gc, "current_settings", side_effect=second_read_breaks):
+            d = self.get()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((d["state"], d["services"]), ("unreadable", []))
 
     def test_a_command_that_raises_is_a_failure_with_its_message(self):
         def boom():
@@ -979,6 +1021,28 @@ class TestServiceWrites(GateHome, unittest.TestCase):
             with self.assertRaises(PageError, msg=body):
                 self.post("gateway_set", body)
 
+    def test_set_passes_on_the_sync_it_owes(self):
+        """In ``single`` mode with the gateway on, an expose change names the
+        gateway-only sync that rewrites the allow rules (G36); setting the
+        value it already has names none."""
+        reply = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((reply["changed"], reply["sync"]),
+                         (["expose"], "swe mcp sync swe --all --gateway-only"))
+        again = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((again["changed"], again["sync"]), ([], None))
+        # The sync it names is the page's "sync" change with scope gateway;
+        # the page's own marker for its words is not passed on.
+        plan = self.post("gateway_preview", {"change": {"kind": "sync", "scope": "gateway", "rules": True}})
+        self.assertEqual(plan["change"], {"kind": "sync", "scope": "gateway"})
+        self.assertTrue(plan["sync"])
+
+    def test_set_owes_no_sync_in_per_server_mode(self):
+        gateway = {**self.hub_data()["gateway"], "mode": "per_server"}
+        self.write_hub(self.hub_data()["mcpServers"], gateway)
+        reply = self.post("gateway_set", {"id": "notion", "expose": "listed"})
+        self.assertEqual((reply["service"], reply["expose"], reply["changed"], reply["sync"]),
+                         ("notion", "listed", ["expose"], None))
+
     def test_set_says_so_when_warp_gate_is_too_old(self):
         self.reply("set", stderr="warp-gate: error: argument command: invalid choice: 'set'\n", code=2)
         with self.assertRaises(PageError) as caught:
@@ -1395,6 +1459,48 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual(got[22]["error"], "Not syncing: no value for K")
         self.assertEqual((got[22]["label"], got[22]["lines"]),
                          ("The full sync would stop: Not syncing: no value for K", []))
+
+    def test_a_set_that_names_a_sync_owes_the_allow_rules(self):
+        """A gateway_set reply with a sync leaves it owed (the strip's
+        words and its preview's); one with sync null owes nothing."""
+        got = self.run_js("""
+          globalThis.currentRoute = () => "mcp";
+          gate.view = "gateway";
+          let reply = null;
+          const started = [];
+          globalThis.apiPost = async () => ({ status: 200, data: reply });
+          gateAdopt = () => {}; gateRepaint = () => {}; gatePaintService = () => {};
+          gateStartChange = async (c) => { started.push(c); };
+          (async () => {
+            const out = [];
+            const s = { id: "notion", expose: "on_demand" }, st = {};
+            reply = { service: "notion", expose: "listed", changed: ["expose"], sync: null };
+            await gateSetExpose(s, st, "listed");
+            out.push(gate.owed, started.length);
+            reply = { service: "notion", expose: "on_demand", changed: ["expose"],
+                      sync: "swe mcp sync swe --all --gateway-only" };
+            await gateSetExpose(s, st, "on_demand");
+            out.push(gate.owed, started.slice(), gateOwedWords(gate.owed), gateChangeCopy(gate.owed).title,
+                     gateChangeCopy(gate.owed).lead());
+            // its preview cancelled, a second change keeps the allow-rules words
+            await gateSetExpose(s, st, "listed");
+            out.push(gateOwedWords(gate.owed));
+            // a second debt the first does not cover becomes the full sync
+            gate.owed = { kind: "sync", id: "linear", scope: "gateway" };
+            gate.plan = {};
+            await gateSetExpose(s, st, "on_demand");
+            out.push(gate.owed, started.length, gateOwedWords(gate.owed));
+            process.stdout.write(JSON.stringify(out));
+          })();""")
+        self.assertEqual(got[:2], [None, 0])
+        self.assertEqual(got[2], {"kind": "sync", "scope": "gateway", "rules": True})
+        self.assertEqual(got[3], [{"kind": "sync", "scope": "gateway", "rules": True}])
+        self.assertEqual(got[4], "A service's setting changed, so the harness allow rules are out of date.")
+        self.assertEqual(got[5], "Update the allow rules")
+        self.assertIn("rewrites them", got[6])
+        self.assertEqual(got[7], "A service's setting changed, so the harness allow rules are out of date.")
+        # merged, and no preview over the one already open
+        self.assertEqual(got[8:], [{"kind": "sync"}, 2, "Some harness files did not update."])
 
     def test_every_change_sheet_offers_the_catch_up_unticked(self):
         got = self.run_js("""

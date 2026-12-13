@@ -675,6 +675,10 @@ function gateChangeCopy(change) {
     return { title: `Sync ${name} to your harnesses?`, go: "Sync",
       lead: () => `${name} is in the hub, and no harness has it yet. This gives each its entry.` };
   }
+  if (change.kind === "sync" && change.rules && !change.id) {
+    return { title: "Update the allow rules", go: "Run the sync",
+      lead: () => `${GATE_RULES_OWED} This sync rewrites them with the gateway's entries. ${GATE_NOTHING_ELSE}` };
+  }
   if (change.kind === "sync" && change.id) {
     const s = gateService(change.id);
     const name = s ? s.title : change.id;
@@ -781,7 +785,24 @@ function gateOwedWords(owed) {
     const s = gateService(owed.id);
     return `${s ? s.title : owed.id} is not in your harnesses yet.`;
   }
+  if (owed && owed.rules) return GATE_RULES_OWED;
   return "Some harness files did not update.";
+}
+
+const GATE_RULES_OWED = "A service's setting changed, so the harness allow rules are out of date.";
+
+/* `swe mcp gateway set` changed a setting the harness allow rules follow
+ * (G36): its reply names the gateway-only sync, which is owed from now on,
+ * as after a change whose sync did not finish. A debt of its own (or the
+ * same one again) reads as the allow rules; one merged into another debt
+ * keeps that debt's words. The preview opens over the service sheet, as
+ * its On switch's does, and never over another preview: the strip's
+ * "Finish the sync" offers it then. */
+function gateOweRules() {
+  const had = gate.owed;
+  gateOwe({ kind: "sync", scope: "gateway" }, true, false);
+  if ((!had || had.rules) && gate.owed) gate.owed = { ...gate.owed, rules: true };
+  if (gateOnPage() && !gate.plan) gateStartChange(gate.owed);
 }
 
 function gateOweAdded(id) {
@@ -1221,6 +1242,7 @@ async function gateSetExpose(s, st, value) {
   }
   gateAdopt(data.gate);
   gateRepaint();
+  if (data.sync) gateOweRules();
 }
 
 async function gateRemove(s, st) {
@@ -1321,7 +1343,7 @@ function gatePaintAdd() {
       <div class="mcp-add-field"><span class="caption">Runs as</span>
         <div class="tabs mcp-add-kind" role="tablist" aria-label="Runs as">
           <button type="button" class="tab selected" role="tab" aria-selected="true" data-gate-kind="command"${dis}>Command</button>
-          <button type="button" class="tab" role="tab" aria-selected="false" aria-disabled="true" disabled title="Not supported yet: swe can't share a service reached at a URL">URL</button>
+          <button type="button" class="tab" role="tab" aria-selected="false" aria-disabled="true" disabled title="Not supported yet: this sheet adds a service that runs as a command">URL</button>
           <span class="caption mcp-gate-kind-note">Not supported yet</span></div></div>
       <label class="mcp-add-field"><span class="caption">Command</span>
         <input class="field mono" id="gate-add-line" placeholder="node /srv/notes/index.js" autocomplete="off" spellcheck="false" value="${esc(a.line)}"${dis}>

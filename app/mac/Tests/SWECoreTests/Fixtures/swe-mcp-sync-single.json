@@ -40,7 +40,8 @@
           "removed": [],
           "unwritable": null,
           "unindexed": []
-        }
+        },
+        "mode_tightened": null
       },
       {
         "name": "claude-desktop",
@@ -58,7 +59,8 @@
         "gateway_header": null,
         "disabled": [],
         "local_only": true,
-        "permissions": null
+        "permissions": null,
+        "mode_tightened": null
       },
       {
         "name": "cursor",
@@ -82,7 +84,8 @@
           "removed": [],
           "unwritable": null,
           "unindexed": []
-        }
+        },
+        "mode_tightened": null
       },
       {
         "name": "codex",
@@ -114,7 +117,8 @@
           "removed": [],
           "unwritable": null,
           "unindexed": []
-        }
+        },
+        "mode_tightened": null
       }
     ],
     "adopted": [],
