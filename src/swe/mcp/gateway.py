@@ -427,13 +427,28 @@ def entry_harness(canonical) -> str | None:
     return values[0]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: a listener on the gateway's port that sends the
+    request elsewhere must not get the access token sent on with it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _loopback_opener():
+    """An opener for the gateway's own loopback endpoints: no proxy (one
+    configured without a loopback bypass would see the access token in
+    cleartext) and no redirect."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def health_features(port: int, timeout: float = 1.0) -> list[str] | None:
     """What the gateway on ``port`` says it can do (``/health``'s
     ``features``): a list, empty for a gateway that predates them, or None
     when nothing answers with a JSON object. ``/health`` needs no token."""
     try:
-        with urllib.request.urlopen(f"http://{HOST}:{port}{HEALTH_PATH}",
-                                    timeout=timeout) as resp:
+        with _loopback_opener().open(f"http://{HOST}:{port}{HEALTH_PATH}",
+                                     timeout=timeout) as resp:
             body = json.loads(resp.read() or b"null")
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         # HTTPException: a body cut short (IncompleteRead) answers nothing.
@@ -454,7 +469,7 @@ def wait_for_reload(port: int, token: str | None = None) -> None:
     headers = auth_header(token) if token else {}
     request = urllib.request.Request(f"http://{HOST}:{port}{STATUS_PATH}", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=5.0) as resp:
+        with _loopback_opener().open(request, timeout=5.0) as resp:
             resp.read()
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         pass

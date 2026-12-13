@@ -102,6 +102,14 @@ class SingleModeCase(unittest.TestCase):
     def set_mode(self, mode):
         self.edit_hub(lambda d: d["gateway"].__setitem__("mode", mode))
 
+    def give(self, *harnesses):
+        """A per_server sync first, so each harness holds the shared servers
+        before single mode: the run that writes the warp-gate entry keeps
+        what a harness reached (G39), so one that held nothing would reach
+        nothing through it."""
+        self.assertNotEqual(self.hub_data()["gateway"].get("mode"), "single")
+        self.sync(*(harnesses or ("--all",)))
+
     def switch_off(self, harness, *names):
         self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault("disabled", {})
                       .setdefault(harness, []).extend(names))
@@ -185,6 +193,7 @@ class SingleModeSyncTest(SingleModeCase):
             self.assertEqual(sorted(report[harness]["added"]), ["dv__playwright", "remote"])
 
     def test_per_server_restores_the_entries_and_removes_the_one_entry(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         self.set_mode("per_server")
@@ -263,6 +272,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assertNotIn("warp-gate", self.servers("claude-desktop"))
 
     def test_with_the_gateway_off_the_mode_changes_nothing(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         self.edit_hub(lambda d: d["gateway"].__setitem__("enabled", False))
@@ -324,6 +334,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assertEqual(self.servers("claude-desktop")["api"]["command"], "node")
 
     def test_a_shared_server_behind_the_entry_is_not_an_orphan_to_discover(self):
+        self.give()
         self.set_mode("single")
         # No harness file holds api or notes: Claude Desktop is not synced.
         (self.home / DESKTOP).unlink()
@@ -446,6 +457,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assert_single("cursor")
 
     def test_a_missing_key_of_a_shared_server_does_not_stop_the_sync(self):
+        self.give("claude", "cursor")
         self.edit_hub(lambda d: d["mcpServers"]["notes"].__setitem__(
             "env", {"K": "${MCP_NOTES_KEY}"}))
         self.set_mode("single")
@@ -477,6 +489,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assert_single("cursor")
 
     def test_adoption_and_discover_never_take_the_entry(self):
+        self.give()
         self.set_mode("single")
         result = self.sync("--all", "--json")
         self.assertEqual(json.loads(result.stdout)["data"]["adopted"], [])
@@ -546,6 +559,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertEqual(self.hub_data()["mcpServers"]["warp-gate"], own)
 
     def test_a_hub_server_of_that_name_takes_the_name_from_an_entry_swe_wrote(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.assert_single("cursor")
@@ -561,6 +575,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assert_an_entry_each("cursor")
 
     def test_a_narrowed_run_under_a_hub_conflict_leaves_the_entry_and_its_servers(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         own = {"command": "node", "args": ["/srv/my-gate.js"]}
@@ -612,6 +627,7 @@ class SingleModeConflictTest(SingleModeCase):
                          {"cursor": ["mygate"], "codex": ["warp-gate"]})
 
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
+        self.give("cursor")
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
         self.set_mode("single")
         result = self.sync("cursor")
@@ -624,6 +640,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assert_per_server("cursor")
 
     def test_rename_and_remove_leave_the_gateways_own_entry_and_its_switch(self):
+        self.give("claude", "cursor", "codex")
         self.set_mode("single")
         self.sync("claude", "cursor", "codex")
         self.switch_off("codex", "warp-gate")
@@ -641,6 +658,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertNotIn("warp-gate", self.hub_data()["mcpServers"])
 
     def test_rename_and_remove_move_only_a_server_that_merely_has_the_name(self):
+        self.give("claude")
         self.set_mode("single")
         self.sync("claude")
         own = {"command": "node", "args": ["/srv/my-gate.js"]}
@@ -732,6 +750,7 @@ class SingleModeNarrowedRunTest(SingleModeCase):
         self.assertNotIn("matched nothing", result.stdout)
 
     def test_with_the_entry_in_place_a_narrowed_run_writes_no_per_server_url(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         report = self.sync_json("cursor", "--only=api", "--force")
@@ -794,6 +813,7 @@ class DisconnectedHarnessTest(SingleModeCase):
         self.assertIn("no warp-gate entry: switched off for cursor", result.stdout)
 
     def test_switching_a_connected_harness_off_takes_the_entry_out(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.switch_off("cursor", "warp-gate")
@@ -817,6 +837,7 @@ class ConnectCommandTest(SingleModeCase):
         return self.hub_data().get("swe", {}).get("disabled", {})
 
     def test_disconnect_then_connect_switch_the_entry_for_the_named_harnesses(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         data = self.connect("disconnect", "cursor", "codex")
@@ -895,6 +916,7 @@ class ConnectCommandTest(SingleModeCase):
         # cursor connected first; then the hub gains its own server named
         # warp-gate, and a shared server's key has no value. The entry is
         # about to go, so the definitions are needed, key and all.
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.edit_hub(lambda d: (
@@ -1002,6 +1024,7 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual((self.hub.read_text(), self.path_of("cursor").read_bytes()), before)
 
     def test_a_harness_whose_file_cannot_be_written_is_left_as_it_was(self):
+        self.give("claude", "cursor")
         self.set_mode("single")
         self.sync("claude", "cursor")
         broken = '{"mcpServers": {"warp-gate": {"url": "http://127.0.0.1:9100/mcp"}'
@@ -1031,10 +1054,13 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(self.servers("cursor")["warp-gate"], own)
 
     def test_disconnect_leaves_out_a_copy_whose_key_has_no_value_and_names_it(self):
+        self.give("cursor")
         self.edit_hub(lambda d: d["mcpServers"]["notes"].__setitem__(
             "env", {"K": "${MCP_NOTES_KEY}"}))
         self.set_mode("single")
         self.sync("cursor")
+        hub_connected = self.hub.read_bytes()
+        cursor_connected = self.path_of("cursor").read_bytes()
         data = self.connect("disconnect", "cursor")
         self.assertEqual(data["synced"], ["cursor"])
         self.assertEqual(data["targets"][0]["missing"], {"notes": ["MCP_NOTES_KEY"]})
@@ -1044,10 +1070,9 @@ class ConnectCommandTest(SingleModeCase):
         self.assertNotIn("warp-gate", got)
         # Without --json too: a server the harness can no longer reach is
         # named. A connect now would keep notes off (the disconnect left
-        # cursor without it), so start again: connected, from a full sync.
-        self.edit_hub(lambda d: d["swe"]["disabled"].pop("cursor", None))
-        self.write("cursor", {})
-        self.sync("cursor")
+        # cursor without it), so go back to the connected state instead.
+        self.hub.write_bytes(hub_connected)
+        self.path_of("cursor").write_bytes(cursor_connected)
         result = self.run_mcp("gateway", "disconnect", "cursor")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("cursor: notes left out, no value for MCP_NOTES_KEY", result.stdout)
@@ -1084,6 +1109,7 @@ class ContractFixturesTest(SingleModeCase):
             "sync", "swe", "--all", "--force", "--dry-run", "--no-interactive", "--json"))
 
     def test_connect(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.run_mcp("gateway", "disconnect", "cursor")
@@ -1183,7 +1209,7 @@ def _without_share_marks(result: tuple, marks: dict) -> tuple:
     for row in report.get("targets", []):
         row["gateway_kept_off"] = [n for n in row.get("gateway_kept_off", [])
                                    if n not in marks.get(row["name"], [])]
-    phrase = r"would turn off [^,]+ to keep what it reaches \(\d+ of \d+\)"
+    phrase = r"would turn off [^,]+ to keep what it reaches \(\d+ of \d+[^)]*\)"
     out = re.sub(", " + phrase, "", out)
     out = re.sub(phrase + ", ", "", out)
     return (code, report, out, *result[3:])
@@ -1443,12 +1469,14 @@ class HarnessReachInvariantsTest(unittest.TestCase):
        that filters.
     4. The off list grows only by what the report names
        (``gateway_kept_off``): in the run that puts an entry in place,
-       named or not, each shared server the harness held no entry for and
-       that was not off, but for those a full run was asked about, which
-       it hands out as a per_server full sync would (the catch-up). What
-       goes on it never depends on what warp-gate said; only the entry's
-       ``?for=`` does. Nothing else is added or taken away, and the dry
-       run names the same servers.
+       named or not, whatever the run's flags (a full or forced sync,
+       ``--only``, ``--except``, ``--gateway-only``), each shared server
+       the harness held no entry for and that was not off. What goes on it
+       never depends on what warp-gate said; only the entry's ``?for=``
+       does. Nothing else is added or taken away (no sync takes a name off
+       an off list), and the dry run names the same servers. After a
+       ``--gateway-only`` run, the full forced sync its dry run's
+       ``catch_up`` describes changes no shared server's reach.
     5. The entry names the harness exactly when warp-gate says it filters
        (or, when warp-gate does not answer, when the entry the harness
        held named it): a run that settles the entry writes no
@@ -1479,9 +1507,6 @@ class HarnessReachInvariantsTest(unittest.TestCase):
     FEATURES = {"harness": ["harness", "per_session"], "without": ["per_session"],
                 "none": [], "down": None}
     DISCOVERY = "Mcp(warp-gate:list_services)"
-    # The shared servers each selection asks a full run about.
-    ASKED = {"all": {"api", "svc"}, "only api": {"api"}, "only the entry": set(),
-             "except the entry": {"api", "svc"}, "gateway-only": set()}
     READ = "Mcp(warp-gate:call_read_tool)"
 
     def setUp(self):
@@ -1529,6 +1554,16 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             out |= {n for n in self.SHARED if named != "cursor" or n not in off}
         return out
 
+    def given(self, held: dict, off: list) -> set:
+        """What the harness is given: its own entries, and through any
+        warp-gate entry each shared server not on its off list. The same as
+        ``reach`` once the entry names the harness; a plain entry reaches
+        more than it is given until then."""
+        out = {n for n in self.SHARED if isinstance(held.get(n), dict)}
+        if _single_held(held.get("warp-gate")):
+            out |= {n for n in self.SHARED if n not in off}
+        return out
+
     # -- one run -----------------------------------------------------------
 
     def write_state(self, case: dict) -> tuple[dict, dict]:
@@ -1568,6 +1603,10 @@ class HarnessReachInvariantsTest(unittest.TestCase):
         report = {"source": None, "dry_run": dry_run, "selected": [], "targets": []}
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             code = self.cli._sync(args, report)
+            if not code and dry_run and "--gateway-only" in args:
+                # What the full forced sync would change on top (the
+                # mode dialog's "Also out of sync" box).
+                self.catch_up = self.cli._catch_up(args, report)
         rows = {row["name"]: row for row in report["targets"]}
         return code, rows
 
@@ -1603,6 +1642,7 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             self.answer = self.FEATURES[case["features"]]
             hub_before, held = self.write_state(case)
             preview = None
+            self.catch_up = None
             if case["picked"] in ("all", "gateway-only") and not case["force"]:
                 _, preview = self.sync(case, dry_run=True)
                 if json.loads(self.cursor.read_text())["mcpServers"] != held:
@@ -1640,15 +1680,10 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                 for name in off_after & set(self.SHARED):
                     if name in after and after.get(name) != before.get(name):
                         broken.append(f"wrote a road to {name}, which is off: {label}")
-            # 3. a mode change keeps reach; a full run also hands out the
-            # shared servers it was asked about that the harness was never
-            # given, as a per_server full sync does.
+            # 3. a mode change keeps reach, whatever the run's flags
             added = single_after and not single_before
             removed = named_before and not single_after
-            asked = self.ASKED[case["picked"]]
-            caught_up = {n for n in self.SHARED
-                         if added and n in asked and n not in before and n not in off_before}
-            if ((named_after and added) or removed) and reach_after != reach_before | caught_up:
+            if ((named_after and added) or removed) and reach_after != reach_before:
                 broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_after)} as "
                               f"the entry {'went in' if added else 'went'}: {label}")
             # 4. the off list grows only by what the report names
@@ -1656,8 +1691,8 @@ class HarnessReachInvariantsTest(unittest.TestCase):
             if kept is None:
                 broken.append(f"no gateway_kept_off in the report: {label}")
                 kept = []
-            want_kept = sorted(n for n in self.SHARED if added and n not in before
-                               and n not in off_before and n not in caught_up)
+            want_kept = sorted(n for n in self.SHARED
+                               if added and n not in before and n not in off_before)
             if kept != want_kept or off_after != off_before | set(kept):
                 broken.append(f"kept off {kept}, off list {sorted(off_before)} -> "
                               f"{sorted(off_after)}, want {want_kept}: {label}")
@@ -1723,7 +1758,10 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                 off_again = set(((json.loads(self.hub.read_text()).get("swe") or {})
                                  .get("disabled") or {}).get("cursor", []))
                 reach_again = self.reach(again, sorted(off_again))
-                if reach_again != reach_before | caught_up:
+                if off_again < off_after:
+                    broken.append(f"a later sync took {sorted(off_after - off_again)} off the "
+                                  f"off list: {label}")
+                if reach_again != reach_before:
                     broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_again)} "
                                   f"after a later sync with warp-gate filtering: {label}")
                 self.answer = self.FEATURES[case["features"]]
@@ -1736,6 +1774,26 @@ class HarnessReachInvariantsTest(unittest.TestCase):
                     or any("url" in handler.parse(e) for e in desk.values())
                     or handler.parse(desk.get("api") or {}) != self.OWN or desk_off):
                 broken.append(f"Claude Desktop: {desk}, off {desk_off}: {label}")
+            # 4, the catch-up: the full forced sync after a --gateway-only
+            # run changes reach by exactly the shared servers its preview's
+            # catch_up row names for the harness.
+            if self.catch_up is not None and not self.catch_up["error"]:
+                named = {n for row in self.catch_up["targets"] if row["name"] == "cursor"
+                         for n in row["added"] if n in self.SHARED}
+                now = {n: handler.parse(e) for n, e in
+                       json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_now = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                               .get("disabled") or {}).get("cursor", []))
+                reach_now = self.given(now, sorted(off_now))
+                self.sync(dict(case, selection=(), force=True))
+                full = {n: handler.parse(e) for n, e in
+                        json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_full = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                                .get("disabled") or {}).get("cursor", []))
+                reach_full = self.given(full, sorted(off_full))
+                if reach_full - reach_now != named or reach_now - reach_full:
+                    broken.append(f"catch_up named {sorted(named)}, the full sync went "
+                                  f"{sorted(reach_now)} -> {sorted(reach_full)}: {label}")
         self.assertEqual(runs, 17280)
         from collections import Counter
 

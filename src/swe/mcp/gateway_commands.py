@@ -124,7 +124,7 @@ def _sync_hint(names: list[str] | None = None, gateway_only: bool = False) -> No
 
 
 def _share(args: list[str], shared: bool) -> int:
-    from swe.mcp.cli import get_hub_servers, save_hub_servers
+    from swe.mcp.cli import get_hub_servers
 
     args, json_view = take_json_flag(list(args))
     force = "--force" in args
@@ -165,7 +165,6 @@ def _share(args: list[str], shared: bool) -> int:
             names, servers, current_settings(),
             {t: mcp_cli.get_tool_servers(t) for t in tools if not mcp_cli.is_hub(t)},
             mcp_cli.disabled_map())
-        mcp_cli._mark_many(kept_off, off=True)
     changed = []
     for name in names:
         entry = dict(servers[name])
@@ -178,7 +177,8 @@ def _share(args: list[str], shared: bool) -> int:
         servers[name] = entry
         changed.append(name)
     if changed:
-        save_hub_servers(servers)
+        # The flag and the marks it needs land together, or neither does.
+        mcp_cli.save_hub_with_marks(servers, kept_off)
     settings = current_settings()
     if json_view:
         # The call changes only the hub flag. While the gateway is on, the
@@ -1279,8 +1279,7 @@ def _connect(args: list[str], connect: bool) -> int:
             # A definition the harness changed stays, counted as skipped.
             with redirect_stdout(said):
                 code = mcp_cli._sync([mcp_cli.HUB_LABEL, harness, f"--only={only}",
-                                      "--no-interactive", "--no-adopt"], report, skip_missing=True,
-                                     keep_reach=True)
+                                      "--no-interactive", "--no-adopt"], report, skip_missing=True)
             error = strip_ansi(said.getvalue()).strip() if code else None
         except Exception as exc:  # a config that will not parse or save
             error = str(exc) or exc.__class__.__name__

@@ -107,7 +107,10 @@
           "notes"
         ],
         "gateway_removed": [],
-        "gateway_kept_off": [],
+        "gateway_kept_off": [
+          "api",
+          "notes"
+        ],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
