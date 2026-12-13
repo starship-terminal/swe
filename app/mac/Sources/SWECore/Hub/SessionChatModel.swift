@@ -146,9 +146,12 @@ public final class SessionChatModel {
     var modelSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// How long opening the chat waits, in turn, while a hub that has
     /// just started is still reading its sessions (503
-    /// `catalog_loading`): about half a minute in all, longer than a
-    /// first read takes. Tests pass a sleeper that returns at once.
+    /// `catalog_loading`): quickly for the first half minute, longer
+    /// than a first read takes, then every 30 s for the 10 minutes a hub
+    /// keeps a failing harness loading (a Tasks row opens such a key).
+    /// Tests pass a sleeper that returns at once.
     var catalogRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
+        + Array(repeating: .seconds(30), count: 19)
     var catalogSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// How long a read waits after a live message, so a burst of them
     /// posts one `POST .../read` (`UnreadDots.swift`).

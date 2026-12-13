@@ -18,6 +18,9 @@ const SessionChat = (() => {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
     // The row is asked for again while the hub hasn't read it yet.
     rowTimer: null, rowTries: 0,
+    // What the opening history read answered: 503 when the hub was
+    // still reading, read again once a row says the chat is mirrored.
+    logStatus: 0,
     stream: null, retryTimer: null, retries: 0,
     // Events held while a resync reads the transcript again, or null.
     held: null,
@@ -3474,10 +3477,19 @@ const SessionChat = (() => {
       // The row landed: the note a failed retry left in place of the
       // loading one goes too.
       $("chat-error").classList.add("hidden");
-      if (isMirrored()) return;
+      if (isMirrored()) { rereadHistory(gen); return; }
       if (!rowGiven) warmCommands();
       loadQueue(gen);
     }, delay);
+  }
+
+  /* A mirrored copy has no stream to bring its history in later: when the
+   * opening read met a hub still reading (503), the row having landed
+   * means the copy can be read now. */
+  function rereadHistory(gen) {
+    if (chat.logStatus !== 503) return;
+    chat.logStatus = 0;
+    backfill(gen).then((status) => { if (gen === chat.gen) chat.logStatus = status; });
   }
 
   function mirroredEmptyHtml() {
@@ -3556,6 +3568,7 @@ const SessionChat = (() => {
     // already in the row, and one after it comes with the stream.
     const logStatus = await backfill(gen);
     if (gen !== chat.gen) return;
+    chat.logStatus = logStatus;
     // A mirrored copy has no approval, send queue or live stream to read.
     let rowStatus = 401, waiting = "";
     if (logStatus !== 401 && rowGiven && !isMirrored()) {
@@ -3578,7 +3591,7 @@ const SessionChat = (() => {
       chat.rowTries = 0;
       retryRowWhileLoading(gen, rowGiven);
     }
-    if (isMirrored()) return;
+    if (isMirrored()) { rereadHistory(gen); return; }
     // The stream starts after the last message backfill showed, so an
     // approval asked or a result reported since is replayed into view. A
     // waiting approval may be older than that message: then the stream

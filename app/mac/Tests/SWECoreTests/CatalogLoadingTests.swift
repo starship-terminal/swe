@@ -74,6 +74,15 @@ extension HubStubbed {
         #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2)])
     }
 
+    /// A hub keeps a harness whose parser fails loading for 10 minutes,
+    /// and a Tasks row opens such a key: the chat keeps asking that long.
+    @Test func theChatKeepsAskingForAsLongAsTheHubKeepsAHarnessLoading() throws {
+        let chat = SessionChatModel(key: "claude:s1", hub: try local())
+        let total = chat.catalogRetryDelays.reduce(Duration.zero, +)
+        #expect(total >= .seconds(600))
+        #expect(chat.catalogRetryDelays.prefix(5) == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)])
+    }
+
     @Test func aHubStillReadingAfterEveryWaitIsAnErrorNotAMissingSession() async throws {
         answer { _ in Self.loading }
         let chat = SessionChatModel(key: "claude:s1", hub: try local())
