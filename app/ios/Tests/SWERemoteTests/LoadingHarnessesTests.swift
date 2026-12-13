@@ -55,4 +55,23 @@ final class LoadingHarnessesTests: XCTestCase {
         XCTAssertFalse(list.isLoading("claude:a@sat1"))
         XCTAssertTrue(try response([], loading: ["*"]).isLoading("anything:x"))
     }
+
+    /// Task detail joins its linked keys to the poll's rows itself: a key
+    /// missing while its harness loads, or before any list answered,
+    /// isn't gone.
+    @MainActor func testTaskDetailReadsAnUnreadKeyAsLoading() {
+        let app = AppModel(hub: PairedHub(baseURL: URL(string: "http://hub.test:8477")!,
+                                          credential: Credential(deviceId: "d", credential: "c", name: nil)))
+        XCTAssertTrue(app.sessionIsLoading("claude:a"), "no list has answered yet")
+        XCTAssertTrue(app.sessionIsLoading("claude:a@sat1"))
+        app.noteLoading(["claude"])
+        XCTAssertTrue(app.sessionIsLoading("claude:a"))
+        XCTAssertFalse(app.sessionIsLoading("codex:a"))
+        XCTAssertFalse(app.sessionIsLoading("claude:a@sat1"))
+        // Everything read, or an older hub that names nothing: gone.
+        app.noteLoading([])
+        XCTAssertFalse(app.sessionIsLoading("claude:a"))
+        app.noteLoading(nil)
+        XCTAssertFalse(app.sessionIsLoading("claude:a"))
+    }
 }

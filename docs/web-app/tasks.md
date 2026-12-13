@@ -49,10 +49,10 @@ The joins, always present:
   `/v1/app/sessions` makes. A key the catalog no longer lists answers
   `{"key", "gone": true}` — it still counts as linked and the row shows
   the key as its title. A key missing while the hub hasn't read its
-  harness yet (it just restarted, or that harness's parser keeps
-  failing) answers `{"key", "loading": true}` instead: the session may
-  well exist, so the row still opens its chat, which asks again until
-  the row is there.
+  harness yet (it just restarted, or that harness's parser has failed
+  on every read, for up to 10 minutes) answers `{"key", "loading":
+  true}` instead: the session may well exist, so the row still opens
+  its chat, which asks again until the row is there.
 - `launch_rows`: each id in `launches` joined against the hub's live
   launch table: `{id, state (pending|started|failed|untracked),
   harness, note, key, cwd, machine}`. A launch the hub forgot (TTL, or a

@@ -57,7 +57,7 @@ public struct HubTaskPr: Codable, Sendable, Equatable, Hashable {
 /// One linked session as the page payload joins it: the catalog row
 /// trimmed to what a row draws, or just `key` with `gone` when the
 /// catalog no longer lists it, or with `loading` while the hub hasn't
-/// read that harness yet (a restart, a parser that keeps failing): the
+/// read that harness yet (a restart, or for up to 10 minutes a parser that keeps failing): the
 /// session may well exist.
 public struct HubTaskSessionRow: Codable, Sendable, Equatable, Hashable {
     public var key: String

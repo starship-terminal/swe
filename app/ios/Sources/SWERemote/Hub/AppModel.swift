@@ -16,6 +16,9 @@ final class AppModel {
     private(set) var connection: Connection = .connecting
     private(set) var loadError: String?
     private(set) var loadedOnce = false
+    /// The last list's `loading_harnesses` (`[]` from an older hub); nil
+    /// until a list has answered, when nothing about a key is known yet.
+    private(set) var loadingHarnesses: [String]?
     /// When the lists last loaded; an open search reruns when it moves.
     private(set) var refreshedAt: Date?
     var pairing = PairingFlow()
@@ -101,6 +104,7 @@ final class AppModel {
             // A harness the hub hasn't read yet is missing from the list,
             // not gone: what the last poll held of it stays.
             let fetched = pins.overlay(sessionsBody.keeping(sessions), fetchedFrom: pinMark)
+            noteLoading(sessionsBody.loadingHarnesses)
             // The inbox is built from the same rows: its items of those
             // sessions stay too.
             applyLists(sessions: fetched, machines: sessionsBody.machines,
@@ -189,6 +193,19 @@ final class AppModel {
     }
 
     func session(_ key: String) -> SessionRow? { sessions.first { $0.key == key } }
+
+    /// Whether `key`'s absence from `sessions` proves nothing yet: no list
+    /// has answered, or the hub hasn't read its harness (a restart, a
+    /// parser failing, for up to 10 minutes). Task detail says loading, not gone.
+    func sessionIsLoading(_ key: String) -> Bool {
+        guard let loadingHarnesses else { return true }
+        return SessionsResponse.isLoading(key, harnesses: loadingHarnesses)
+    }
+
+    func noteLoading(_ harnesses: [String]?) {
+        let now = harnesses ?? []
+        if now != loadingHarnesses { loadingHarnesses = now }
+    }
 
     // MARK: Unread
 
@@ -547,6 +564,7 @@ final class AppModel {
         reads.reset()
         unread = UnreadTracker()
         loadedOnce = false
+        loadingHarnesses = nil
     }
 
     /// Keeps the machine name a hub reports, so the menu can name it while
