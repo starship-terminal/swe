@@ -595,10 +595,13 @@ class PathGuardBranchesTest(unittest.TestCase):
     def test_mcp_registered_paths_missing_user(self):
         from swe.mcp import discover as mcp_discover
 
+        from swe.mcp import cli as mcp_cli
+
+        # No known descriptor, so no retired (legacy_paths) file joins the set.
         with mock.patch.object(
             mcp_discover, "get_tool_config",
             return_value={"path": "~swe-no-such-user-392/x"},
-        ):
+        ), mock.patch.object(mcp_cli, "MCP_CONFIG_MAP", {}):
             self.assertEqual(
                 mcp_discover._registered_paths(["claude"]), set())
 
