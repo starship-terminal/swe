@@ -19,8 +19,11 @@ and "As built in G19", in the warp-gate repo.
 
 A grant is "this harness entry's tool runs without a prompt". Sync works
 out the grants from what the harness file holds after the run: gateway
-entries only, never a server the harness reaches some other way. A service
-is one warp-gate serves: a hub entry with `"shared": true`.
+entries only, never a server the harness reaches some other way. An entry
+still at another port than `gateway.port` (a narrowed or older run kept
+it) gets no grant until a sync moves it: the settings were read for the
+gateway at that port. A service is one warp-gate serves: a hub entry with
+`"shared": true`.
 
 ### Per-server mode: an entry `S` at `/mcp/S`
 
@@ -191,6 +194,88 @@ A rule file that cannot be read (a half-edited `settings.json`) changes
 nothing, and the ledger keeps what sync owned, so a later `ask` still
 takes the old rule out.
 
+A ledger that exists and cannot be read or parsed, or holds no
+`harnesses` map of rule lists, stops a real run before it writes the harness it has
+reached: read as empty, every rule sync wrote would pass for the user's
+and stay, and the next record would replace the file and lose the other
+harnesses' records. The run ends with the reason and what to do (fix the
+file, or remove it to keep every rule in place as the user's own). No
+ledger at all is an empty one. A dry run reads it leniently.
+
+### Two syncs at once
+
+A sync reads the hub, the ledger and every harness file at its start and
+writes at its end, and a picker can sit open for minutes in between. A
+change made meanwhile (a service shared with reads `ask`, `warp-gate set
+<id> --reads=ask`) is followed by its own sync, which takes rules out.
+The older run must not put them back from the hub it read earlier, so on
+a real run each harness's rules are settled like this, under a lock
+beside the ledger (`mcp-permissions.json.lock`, an `flock`):
+
+1. Read the hub again (its settings and which services are shared) and
+   the tool indexes. warp-gate owns a tool's kind and can change it (a
+   read made a write) with the hub left as it is, so an index read at
+   the run's start could put back a rule a newer sync took out for that
+   tool. A real run reads the indexes here only, once per harness; a
+   service whose index could not be read for one harness is not asked
+   again in that run and gets no rule by name.
+2. Read the ledger again. The copy from the run's start may lack a rule
+   another run recorded since, and saving it would leave that rule in a
+   file with no ledger naming it.
+3. Read the harness file again, strictly. When the run changes no entry
+   of this harness, work from the entries it holds now. The run will not
+   save that file, so the entries stay as another run left them (a
+   service added and shared meanwhile), and a rule fitted to the entries
+   read at the start could cover a tool of an entry it never saw
+   (`mcp__pd__*` beside a new `pd__wispr`). A file that cannot be read
+   then (a half-made edit, bytes that do not decode) is not taken for an
+   empty one, whether or not the run has entries to change: the entries
+   read at the start may be older than what it holds, or none at all
+   where the first read failed too. This harness's rules and their
+   ledger records are left as they are, and the run reports the rule
+   file as `unwritable`, as for a rule file that cannot be read. Nothing
+   is recorded for a save that will be refused. When the run has an
+   entry to write there, that save then stops the run, as it does for
+   any harness file sync cannot read: `swe mcp sync` ends with the error
+   and prints no `--json` document, the harnesses after it are not
+   synced, and the ledger and the file are left as they were, so the
+   next run on a readable file settles the rules. A file that reads
+   here and stops reading before the save a moment later is refused by
+   the save in the same way. By then the rules were settled as for a
+   readable file, so a rule file of its own may already be changed and
+   a planned rule recorded: no record is lost, and a recorded rule the
+   file turns out not to hold is dropped by the next run.
+4. Codex only (it changes nothing after step 3's read, so it matters
+   when the run does change an entry): drop from each entry
+   the approval keys `config.toml` no longer holds for it. The run saves
+   that file whole, so a key another run took out would go back in with
+   the save. A key stays only when the entry carried it at the start and
+   the file still holds the same one: one given since is not carried
+   over, since it may belong to another server put under the name
+   meanwhile, which this run's save replaces. A value other than
+   `approve` that the file holds now (the user's `prompt`) is kept as it
+   is, so the save does not undo it and sync writes no approval over it.
+5. Work out the grants from that hub and those entries, change the
+   rules, save the harness file where the run or an entry format changed
+   it, and save the ledger.
+
+The lock is held from step 1 to the end of step 5, so two runs settle a
+harness one after the other. The later one has read whatever hub the
+earlier one wrote its rules from, or a newer one, so the rules end as
+the newest hub wants them once that hub's own sync has run. A dry run
+takes no lock and reads nothing again: it writes nothing.
+
+The entries an older run writes, when it has any to write, still come
+from the hub and the harness file it read at its start (a stale
+`/mcp/<name>` entry, a copy the newer run took out), and its save
+replaces what the newer run wrote there. The rules then follow the
+entries that save leaves and the hub as it reads now, so no rule is left
+for a tool the hub asks about, and the next sync puts the entries right.
+
+The record a run makes before its write (see "Ownership") only adds: a
+rule the ledger held stays recorded until the write that takes it out
+has gone through, so a save that fails leaves no rule without a record.
+
 ## When it runs
 
 At the end of each target's turn in `swe mcp sync <hub>`, `--gateway-only`
@@ -205,9 +290,27 @@ Claude Code's settings or Codex's `config.toml`) is left alone. The
 run names the file and the rules it would have written, so they can go
 into the dotfiles by hand.
 
-Tool indexes are read once per run, side by side, for every service that
-may need names (one kind `allow` and the other not, or `listed`): each
-`warp-gate tools <id> --json` takes about a sixth of a second.
+A rule that could not be added only means a prompt. A rule sync wrote
+that is wanted no longer and could not be taken out is different: it
+still lets its tools run without the prompt the settings now ask for.
+That run is not done:
+
+- `swe mcp sync` marks the harness `!` in place of `✓`, says "still
+  allowed without a prompt: <rules>", ends with "Not done." and what to
+  do, and exits 1. The other harnesses are still synced. `--json` still
+  prints its document.
+- The web app's Warp-Gate page lists the harness under `failed` with
+  that reason, so the strip keeps offering Finish the sync.
+- The Mac app keeps the sync owed and names the file and the rules.
+
+A dry run tried nothing, so it exits 0. A rule file that cannot be read
+counts the same on a real run: sync cannot say the rule is gone.
+
+Tool indexes are read side by side for every service that may need names
+(one kind `allow` and the other not, or `listed`): each `warp-gate tools
+<id> --json` takes about a sixth of a second. A dry run reads them once,
+a real run once per harness with a rule format, when it settles that
+harness's rules (see "Two syncs at once").
 
 ## Report
 
@@ -219,8 +322,10 @@ may need names (one kind `allow` and the other not, or `listed`): each
 ```
 
 `unwritable` is the file's path when it could not be written (then
-`added` and `removed` say what was not done). The text output adds one part
-per target, such as `2 allow rules added, 1 removed`.
+`added` and `removed` say what was not done). With `unwritable` set and
+`removed` not empty, those rules are still in the file and the command
+exits 1 (see "When it runs"). The text output adds one part per target,
+such as `2 allow rules added, 1 removed`.
 
 ## Rules the state-matrix test checks
 
@@ -243,3 +348,16 @@ runs before. After each run:
 5. A second run changes nothing.
 6. Changing a setting back to the start and syncing gives back the
    starting file.
+
+`tests/test_mcp_permission_stale_sync.py` runs an older sync against a
+newer change and its sync ("Two syncs at once"): each gateway mode, a
+change that takes a grant away or gives one (a service shared, unshared,
+its reads or writes changed), a stdio or a hosted service, the starting
+files, the older hub's rules already written or not, and the newer sync
+landing after the older run, between its two reads of the hub, after it
+has read everything and before it writes, or before it. After both,
+rules 1, 3 and 4 hold against the newer hub, and one more sync gives the
+rules the newer hub gives when synced alone. A second test adds and
+shares a service whose name starts with another's (`api__sub` beside
+`api`) while the older run changes no entry: the whole-entry rule for
+`api` must not come back.
