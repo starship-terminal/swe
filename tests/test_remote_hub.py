@@ -601,6 +601,252 @@ class TestCatalogFailedReads(unittest.TestCase):
         return self.srv.request("GET", f"/v1/sessions/{key}/snapshot",
                                 headers=self.auth)
 
+    def _list(self, query=""):
+        status, data = self.srv.request("GET", f"/v1/sessions{query}",
+                                        headers=self.auth)
+        return status, json.loads(data)
+
+    def test_the_list_names_the_harnesses_still_loading(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "claude:r1"}])
+        # No catalog loop: nothing is loading.
+        self.assertEqual(self._list()[1]["loading_harnesses"], [])
+        state._catalog_running = True
+        real = HubState.fresh_catalog
+        state.fresh_catalog = lambda *a, **kw: real(state, timeout=0.1)
+        # No refresh landed at all: even the satellite's rows aren't in
+        # the catalog yet, so 503 to every client.
+        self.assertEqual(self._list()[0], 503)
+        self.assertEqual(self._list("?partial=1")[0], 503)
+        # A refresh landed but read nothing of this machine: 503 to a
+        # client that would drop rows, the satellite's rows and "*" to
+        # one that keeps them.
+        self.raise_all = True
+        self.cat.refresh()
+        self.assertEqual(self._list()[0], 503)
+        status, body = self._list("?partial=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["loading_harnesses"], ["*"])
+        self.assertEqual([r["key"] for r in body["sessions"]],
+                         ["claude:r1@sat1"])
+        self.raise_all = False
+        self.broken = {"claude"}
+        self.cat.refresh()
+        status, body = self._list()
+        self.assertEqual(status, 200)
+        self.assertEqual(body["loading_harnesses"], ["claude"])
+        self.broken = set()
+        self.cat.refresh()
+        self.assertEqual(self._list()[1]["loading_harnesses"], [])
+
+    def test_rows_and_loading_come_from_one_refresh(self):
+        # A refresh swaps the rows and the loading list under one lock;
+        # the pair is read under it too.
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(
+                target=lambda: got.append(self.cat.rows_and_loading()))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [([], ["*"])])
+
+    def test_the_web_sessions_page_waits_for_the_first_refresh(self):
+        state = self.srv.state
+        state._catalog_running = True
+        real = HubState.fresh_catalog
+        state.fresh_catalog = lambda *a, **kw: real(state, timeout=0.1)
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 503, data)
+        self.assertEqual(json.loads(data)["error"]["code"], "catalog_loading")
+        self.raise_all = True
+        self.cat.refresh()
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["loading_harnesses"], ["*"])
+
+    def test_the_web_sessions_page_names_them_too(self):
+        state = self.srv.state
+        state._catalog_running = True
+        self.broken = {"claude"}
+        self.cat.refresh()
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["loading_harnesses"], ["claude"])
+
+    def test_a_satellite_push_keeps_its_loading_harnesses(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        self.assertEqual(push([{"key": "claude:a"}, {"key": "codex:b"}])[0],
+                         200)
+        self.assertEqual(push([{"key": "codex:b"}],
+                              loading_harnesses=["claude"])[0], 200)
+        self.assertIsNotNone(self.cat.row_for("claude:a@sat1"))
+        # Junk in the field is ignored, never trusted as a harness name.
+        self.assertEqual(push([{"key": "codex:b"}],
+                              loading_harnesses="claude")[0], 200)
+        self.assertIsNone(self.cat.row_for("claude:a@sat1"))
+
+    def test_a_kept_satellite_row_takes_only_hub_side_writes(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        push([{"key": "claude:a", "ownership": "attached", "mode": "tmux"},
+              {"key": "codex:b"}])
+        events = []
+        real_emit = self.srv.state.emit
+        self.srv.state.emit = lambda k, e: (events.append((k, e)),
+                                             real_emit(k, e))[1]
+        push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        key = "claude:a@sat1"
+        self.assertTrue(self.cat.is_held(key))
+        # Nothing ended the attachment: no ownership event, which a
+        # client would read as a handback.
+        self.assertEqual(self.cat.row_for(key)["ownership"], "attached")
+        self.assertEqual([e for _k, e in events
+                          if e.get("type") == "session.ownership"], [])
+        # A chat read is served from the hub's history; no tail is asked
+        # of a satellite that can't read the harness.
+        tails = []
+        self.srv.state.queue_tail = lambda *a, **kw: (tails.append(a), True)[1]
+        status, _ = self.srv.request(
+            "GET", f"/v1/sessions/{key}/messages", headers=self.auth)
+        self.assertEqual((status, tails), (200, []))
+        status, _ = self.srv.request(
+            "GET", "/v1/sessions/codex:b@sat1/messages", headers=self.auth)
+        self.assertEqual((status, len(tails)), (200, 1))
+        for action, body in (("message", {"text": "hi"}),
+                             ("control", {"op": "attach"}),
+                             ("fork", {"prompt": "go"})):
+            status, data = self.srv.request(
+                "POST", f"/v1/sessions/{key}/{action}", body=body,
+                headers=self.auth)
+            self.assertEqual(status, 425, (action, data))
+            self.assertEqual(json.loads(data)["error"]["code"],
+                             "catalog_loading")
+        # The hub's own records about it still take writes.
+        status, data = self.srv.request(
+            "POST", f"/v1/sessions/{key}/pin", body={"pinned": True},
+            headers=self.auth)
+        self.assertEqual(status, 200, data)
+        # A pending approval on it isn't one in the web list or inbox.
+        self.srv.state.pending_approvals[key] = "r1"
+        status, data = self.srv.request("GET", "/v1/app/sessions",
+                                        headers=self.auth)
+        row = next(r for r in json.loads(data)["sessions"] if r["key"] == key)
+        self.assertNotEqual(row.get("status"), "approval")
+        self.assertNotIn(key, [i["key"] for i in self.cat.inbox(
+            pending=self.srv.state.pending_approvals)])
+        # The tail the held read skipped is asked for by the push that
+        # makes the row the satellite's own again, once.
+        push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        self.assertEqual(len(tails), 1)
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        self.assertEqual([t[1] for t in tails], ["codex:b@sat1", key])
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        self.assertEqual(len(tails), 2)
+
+    def test_an_ntfy_button_on_a_kept_row_waits_unspent(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1", [
+            {"key": "claude:a"}, {"key": "codex:b"}])
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "codex:b"}],
+                                      loading=["claude"])
+        self.cat.refresh()
+        key = "claude:a@sat1"
+        self.assertTrue(self.cat.is_held(key))
+        token = state.approval_tokens.mint(key, "r1", [("allow", "Yes")])
+
+        def press(tok, decision="allow"):
+            return self.srv.request(
+                "POST", f"/v1/sessions/{key}/approval",
+                body={"request_id": "r1", "decision": decision},
+                headers={"Authorization": f"Bearer {tok}"})
+        status, data = press(token)
+        self.assertEqual(status, 425, data)
+        # Unspent: the same button is still live.
+        self.assertEqual(state.approval_tokens.peek(
+            token, key, "r1", "allow"), "ok")
+        # A token that wouldn't spend learns nothing about the row.
+        self.assertEqual(press("sk-test-bogus")[0], 401)
+
+    def test_an_owed_tail_survives_a_full_queue_and_expires(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "claude:a"}])
+        self.cat.refresh()
+        key = "claude:a@sat1"
+        answers = [False, True]
+        asked = []
+        state.queue_tail = lambda m, k, s: (asked.append(k),
+                                            answers.pop(0))[1]
+        state.defer_tail("sat1", key)
+        state.resume_tails("sat1")          # backlog full: still owed
+        self.assertIn(key, state._deferred_tails)
+        state.resume_tails("sat1")          # queued: paid
+        self.assertNotIn(key, state._deferred_tails)
+        self.assertEqual(asked, [key, key])
+        # Owed longer than a row is kept: dropped, never asked.
+        state.defer_tail("sat1", key)
+        state._deferred_tails[key] = (
+            "sat1", time.time() - catalog_mod.KEEP_FAILED_S - 1)
+        state.resume_tails("sat1")
+        self.assertEqual((asked, state._deferred_tails), ([key, key], {}))
+
+    def test_a_push_that_isnt_stored_emits_nothing(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        events = []
+        real_emit = self.srv.state.emit
+        self.srv.state.emit = lambda k, e: (events.append((k, e)),
+                                             real_emit(k, e))[1]
+        with patch.object(catalog_mod, "atomic_write_text",
+                          side_effect=OSError("disk full")):
+            push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        # The file still says attached, and so does the catalog: no
+        # handback reaches a client.
+        self.assertEqual(
+            (self.cat.row_for("claude:a@sat1") or {}).get("ownership"),
+            "attached")
+        self.assertEqual([e for _k, e in events
+                          if e.get("type") == "session.ownership"], [])
+
+    def test_a_write_reads_its_row_and_held_state_together(self):
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(
+                target=lambda: got.append(self.cat.row_held("claude:c1")))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [(None, False)])
+
+    def test_the_inbox_reads_held_keys_and_rows_together(self):
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(target=lambda: got.append(self.cat.inbox()))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [[]])
+
     def test_hub_answers_catalog_loading_for_a_harness_never_read(self):
         state = self.srv.state
         state._catalog_running = True

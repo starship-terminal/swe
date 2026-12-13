@@ -1357,10 +1357,15 @@ class RemoteAgent:
         # and the new session must claim its tmux pane before the push
         # reports it, or it reaches the hub still `observed` — writable
         # nowhere.
-        rows = self.catalog.refresh()
+        self.catalog.refresh()
         adopted = supervise.adopt_pending(self.home, self.catalog.tail_rows())
         if adopted:
-            rows = self.catalog.refresh()
+            self.catalog.refresh()
+        # The rows and the harnesses still loading from one refresh: a
+        # keeper launch's refresh landing between two reads would send
+        # rows that lack a harness with a list that no longer names it,
+        # and the hub would drop what it stored of it.
+        rows, loading = self.catalog.rows_and_loading()
         for key in adopted:
             # A launch or fork starts with its first turn: its tailer
             # (created on the next sync) starts hot and status-probed.
@@ -1374,7 +1379,10 @@ class RemoteAgent:
                     {"launch_id": lid},
                 ))
         body = {"machine_id": self.machine_id,
-                "rows": self._fit_rows(rows)}
+                "rows": self._fit_rows(rows, loading),
+                # Harnesses this machine hasn't read yet: the hub keeps
+                # what it stored of them rather than drop it.
+                "loading_harnesses": loading}
         # The "/" menu's custom commands live on this machine's disk; send
         # them only when they changed, so the 10 s push stays small.
         try:
@@ -1405,7 +1413,8 @@ class RemoteAgent:
             self._note_machine()
         return status == 200
 
-    def _fit_rows(self, rows: list[dict]) -> list[dict]:
+    def _fit_rows(self, rows: list[dict],
+                  loading: list[str] | None = None) -> list[dict]:
         """The newest rows whose push fits under ``CATALOG_BODY_MAX``.
 
         A machine with thousands of sessions can list more than the hub
@@ -1413,8 +1422,11 @@ class RemoteAgent:
         and the hub never heard of a new session. Rows come newest
         first, so the oldest are the ones left out.
         """
-        base = len(json.dumps({"machine_id": self.machine_id, "rows": []},
-                              ensure_ascii=False).encode("utf-8"))
+        base = len(json.dumps({
+            "machine_id": self.machine_id, "rows": [],
+            "loading_harnesses": self.catalog.loading_harnesses()
+            if loading is None else loading,
+        }, ensure_ascii=False).encode("utf-8"))
         total = base
         for n, row in enumerate(rows):
             # _post's json.dumps puts ", " between rows.

@@ -93,18 +93,31 @@ final class AppModel {
         let pinMark = pins.mark
         let attachedAtStart = Set(sessions.filter(\.isAttached).map(\.key))
         do {
-            async let s = client.sessions()
+            async let s = client.sessions(partial: true)
             // done=1 so the Inbox's "Finished today" rows ship with it.
             async let i = client.inbox(done: true)
             let (sessionsBody, inboxBody) = try await (s, i)
             guard hub == pairedAtStart else { return }
-            let fetched = pins.overlay(sessionsBody.sessions, fetchedFrom: pinMark)
-            applyLists(sessions: fetched, machines: sessionsBody.machines, inbox: inboxBody.items,
+            // A harness the hub hasn't read yet is missing from the list,
+            // not gone: what the last poll held of it stays.
+            let fetched = pins.overlay(sessionsBody.keeping(sessions), fetchedFrom: pinMark)
+            // The inbox is built from the same rows: its items of those
+            // sessions stay too.
+            applyLists(sessions: fetched, machines: sessionsBody.machines,
+                       inbox: sessionsBody.keeping(inboxBody.items, held: inbox),
                        attachedAtStart: attachedAtStart)
             rememberName(machines.first?.displayName, of: pairedAtStart)
-            if let paired = pairedAtStart {
+            // While the hub is still reading a harness the list holds rows
+            // kept from before, whose old statuses the widget would count
+            // as needing attention: it keeps its last snapshot until the
+            // hub has read everything. A first load with nothing yet, the
+            // hub having read nothing, keeps saying it is loading.
+            let readNothing = sessionsBody.loadingHarnesses?.contains("*") == true
+            let stillReading = !(sessionsBody.loadingHarnesses ?? []).isEmpty
+            if let paired = pairedAtStart, !stillReading {
                 widgets?.publish(hubId: paired.id, hubName: hubName, sessions: sessions, inbox: inbox)
             }
+            if readNothing && sessions.isEmpty { return }
         } catch is CancellationError {
             // The app left the screen, or another hub went on it: not a
             // hub that can't be reached.

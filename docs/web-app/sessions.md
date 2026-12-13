@@ -16,6 +16,15 @@ publishes one global, `SessionChat`, which `renderSessions` calls when the
 hash names a chat. Should the script fail to load, a row opens the details
 sheet as before.
 
+Right after the hub starts, or while one harness's parser keeps failing,
+`/v1/app/sessions` lacks that harness's rows and names it in
+`loading_harnesses` (`*`: nothing read yet). The list keeps the rows it
+already held of those (`keepLoading`), says "The hub is still reading its
+sessions" in a note above the list instead of "No sessions listed", and
+reads the list again in the background after 2, 4, 8 and 16 s, then every
+30 s, until the field is empty (`askAgainWhileLoading`). Those reads
+repaint without a skeleton and keep the search box's focus.
+
 Beside the chat, a rail (the Mac app's `SessionRail`) lists every session
 the page does, grouped by day the same way, so switching sessions doesn't
 go back through the list. Its rows are the page's
