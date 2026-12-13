@@ -880,6 +880,9 @@ def _connect(ctx, body: dict) -> dict:
 
 
 def _set(ctx, body: dict) -> dict:
+    """``swe mcp gateway set``. Its ``changed`` and ``sync`` are passed on:
+    a non-null ``sync`` is the gateway-only run that rewrites the harness
+    allow rules (G36), which the page then owes, as after a failed change."""
     from swe.mcp import gateway_commands as gc
 
     name = _service_id(body)
@@ -890,7 +893,11 @@ def _set(ctx, body: dict) -> dict:
         code, data, err = _gateway_cli(["set", name, f"--expose={expose}"])
     if code or data is None:
         raise _refuse("set_refused", err)
-    return {"service": name, "expose": expose}
+    changed = data.get("changed")
+    sync = data.get("sync")
+    return {"service": name, "expose": data.get("expose") or expose,
+            "changed": [c for c in changed if isinstance(c, str)] if isinstance(changed, list) else [],
+            "sync": sync if isinstance(sync, str) and sync else None}
 
 
 def _tools(ctx, body: dict) -> dict:
