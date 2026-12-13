@@ -54,6 +54,56 @@ def gate_calls(work: pathlib.Path) -> list[list[str]]:
 
 
 class GatewayHelpersTest(unittest.TestCase):
+    def test_unservable_follows_served(self):
+        off = {"enabled": False, "oauth": []}
+        cases = {
+            "stdio": ({"command": "node"}, None),
+            "hosted": ({"url": "https://h.example.com/mcp"}, None),
+            "hosted http": ({"url": "https://h.example.com/mcp", "type": "http"}, None),
+            "oauth false": ({"url": "https://h.example.com/mcp", "oauth": False}, None),
+            "sse": ({"url": "https://h.example.com/sse", "type": "SSE "}, "sse"),
+            "oauth": ({"url": "https://h.example.com/mcp", "oauth": {"clientId": "x"}}, "oauth"),
+            "both": ({"command": "node", "url": "https://h.example.com/mcp"}, "invalid"),
+            "neither": ({"type": "dev"}, "invalid"),
+            "not a dict": ("node", "invalid"),
+        }
+        for label, (server, word) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(gateway.unservable(server, off, "svc"), word)
+                if word is None:
+                    self.assertTrue(gateway.served({**server, "shared": True}, off, "svc"))
+        signed = {"enabled": False, "oauth": ["svc"]}
+        self.assertIsNone(gateway.unservable(cases["oauth"][0], signed, "svc"))
+        # Both problems: warp-gate's order names the oauth key first.
+        self.assertEqual(gateway.unservable(
+            {**cases["sse"][0], "oauth": True}, off, "svc"), "oauth")
+        # The marker clears the oauth key only: sse still refuses.
+        self.assertEqual(gateway.unservable(
+            {**cases["sse"][0], "oauth": True}, signed, "svc"), "sse")
+
+    def test_unservable_words(self):
+        self.assertIn("streamable HTTP", gateway.unservable_words("sse", "a"))
+        self.assertIn("warp-gate login a", gateway.unservable_words("oauth", "a"))
+        self.assertEqual(gateway.unservable_words("invalid", "a", {"command": "x", "url": "y"}),
+                         "has both a command and a url")
+        self.assertEqual(gateway.unservable_words("invalid", "a", {}), "has no command or url")
+
+    def test_judge_service_only_takes_gating_away(self):
+        from swe.mcp import gateway_commands as gc
+
+        hub = {"web": {"url": "https://h.example.com/mcp"},
+               "old": {"url": "https://h.example.com/sse", "type": "sse"},
+               "repl": {"command": "node"}}
+        settings = {"enabled": True, "oauth": []}
+        row = {"id": "web", "gateable": True, "why_not": None}
+        self.assertEqual(gc.judge_service(row, hub, settings), row)
+        self.assertEqual(gc.judge_service({**row, "id": "old"}, hub, settings),
+                         {"id": "old", "gateable": False, "why_not": "sse"})
+        kept = {"id": "repl", "gateable": False, "why_not": "stateful"}
+        self.assertEqual(gc.judge_service(kept, hub, settings), kept)
+        self.assertEqual(gc.judge_service({**row, "id": "gone"}, hub, settings),
+                         {**row, "id": "gone"})
+
     def test_settings_default_and_bad_port(self):
         self.assertEqual(gateway.settings_of(None),
                          {"enabled": False, "port": gateway.DEFAULT_PORT, "mode": "per_server",
@@ -371,6 +421,9 @@ class GatewayCliTest(unittest.TestCase):
             "api": {"command": "node", "args": ["/srv/api.js"], "env": {"TOKEN": "${API_TOKEN}"}},
             "dv__playwright": {"command": "node", "args": ["/srv/pw.js"]},
             "remote": {"url": "https://mcp.example.com/mcp"},
+            "old": {"url": "https://old.example.com/sse", "type": "sse"},
+            "signin": {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}},
+            "both": {"command": "node", "url": "https://both.example.com/mcp"},
         }}) + "\n")
         secrets = self.home / ".swe" / "secrets" / "mcp"
         secrets.mkdir(parents=True)
@@ -405,13 +458,46 @@ class GatewayCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("shared", self.hub_data()["mcpServers"]["api"])
 
+    def test_share_takes_a_hosted_service_warp_gate_serves(self):
+        self.enable()
+        result = self.run_mcp("gateway", "share", "remote", "--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIs(self.hub_data()["mcpServers"]["remote"]["shared"], True)
+        self.assertEqual(json.loads(result.stdout)["data"]["sync"],
+                         "swe mcp sync swe --all --only=remote --gateway-only")
+        # And sync then points the harness at the gateway, not the vendor.
+        result = self.run_mcp("sync", "swe", "claude", "--only=remote", "--force")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(self.claude.read_text())["mcpServers"]["remote"]["url"],
+                         "http://127.0.0.1:9100/mcp/remote")
+
+    def test_share_refuses_a_url_entry_warp_gate_does_not_serve(self):
+        result = self.run_mcp("gateway", "share", "old", "signin")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("old uses the old SSE transport; warp-gate serves only streamable HTTP",
+                      result.stderr)
+        self.assertIn("signin needs an OAuth sign-in that warp-gate does not run for it yet: "
+                      "sign in with warp-gate login signin", result.stderr)
+        hub = self.hub_data()["mcpServers"]
+        self.assertNotIn("shared", hub["old"])
+        self.assertNotIn("shared", hub["signin"])
+
+    def test_share_takes_a_url_entry_warp_gate_signs_in_to(self):
+        data = self.hub_data()
+        data["gateway"] = {"services": {"signin": {"auth": "oauth"}}}
+        self.hub.write_text(json.dumps(data) + "\n")
+        result = self.run_mcp("gateway", "share", "signin")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIs(self.hub_data()["mcpServers"]["signin"]["shared"], True)
+
     def test_share_refusals(self):
         result = self.run_mcp("gateway", "share", "nope")
         self.assertEqual(result.returncode, 1)
         self.assertIn("not in the hub: nope", result.stderr)
-        result = self.run_mcp("gateway", "share", "remote")
+        result = self.run_mcp("gateway", "share", "api", "both")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("only stdio servers", result.stderr)
+        self.assertIn("cannot share: both has both a command and a url", result.stderr)
+        self.assertNotIn("shared", self.hub_data()["mcpServers"]["api"])
         result = self.run_mcp("gateway", "share", "dv__playwright")
         self.assertEqual(result.returncode, 1)
         self.assertIn("--force", result.stderr)

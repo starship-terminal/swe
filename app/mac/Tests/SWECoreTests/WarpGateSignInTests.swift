@@ -537,8 +537,6 @@ import Testing
             {"id": "pd__granola", "kind": "hosted", "auth": "oauth", "developer": "Granola", "homepage": null}
             """#.utf8))
         #expect(entry.kind == "hosted" && entry.auth == "oauth" && entry.developer == "Granola" && entry.homepage == nil)
-        // A row kept out of the gate keeps its sign-in.
-        #expect(Self.unsigned.stayingPerHarness(because: "url").signedIn == false)
     }
 
     @Test func theServicesFixtureStillDecodes() async throws {
