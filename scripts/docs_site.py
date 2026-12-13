@@ -57,6 +57,9 @@ _HTML_ATTR = re.compile(r'\b(src|href)="([^"]+)"')
 _NON_WORD = re.compile(r"[^\w\- ]")
 # A released changelog heading: "<version> - YYYY-MM-DD".
 _RELEASE_HEADING = re.compile(r"^(?P<name>.+) - (?P<date>\d{4}-\d{2}-\d{2})$")
+# A version that is written up but has no release: "<version> - Unreleased".
+_PENDING_HEADING = re.compile(r"^(?P<name>.+) - unreleased$", re.IGNORECASE)
+_PILL = '<span class="pill">Not released yet</span>'
 # A heading name whose "[x]" has no link definition: Markdown leaves the
 # brackets in, as it does for versions that never got a release page.
 _UNLINKED = re.compile(r"\[([^\[\]]+)\]")
@@ -349,7 +352,9 @@ def _renderer(changelog: bool = False):
     With ``changelog``, each h2 is laid out as a release: a dated one
     shows its date as ``4 Nov 2026`` on the right, and Unreleased gets a
     "Not released yet" pill and a line saying what the section is, or
-    a line saying nothing is merged when no entry follows it. A
+    a line saying nothing is merged when no entry follows it. A version
+    written as ``1.2.4 - Unreleased`` (prepared, never tagged) gets the
+    same pill in place of a date. A
     name left as ``[1.1.0]`` for want of a link definition loses its
     brackets. The ``id`` still comes from the heading as written, so
     links copied from GitHub's CHANGELOG.md keep working."""
@@ -393,6 +398,11 @@ def _renderer(changelog: bool = False):
                         f'<span>{anchor}{bare(dated["name"])}</span> '
                         f'<time datetime="{dated["date"]}">{when}</time>'
                         f'</h2>\n')
+            pending = _PENDING_HEADING.match(text)
+            if pending:
+                return (f'<h2 id="{slug}" class="release">'
+                        f'<span>{anchor}{bare(pending["name"])}</span> '
+                        f'{_PILL}</h2>\n')
             text = bare(text)
             if re.sub(r"<[^>]+>", "", text).strip().lower() != "unreleased":
                 return None
@@ -417,7 +427,7 @@ def _renderer(changelog: bool = False):
         if not after or after.startswith("<h2"):
             pill, note = "", UNRELEASED_EMPTY_NOTE
         else:
-            pill = ' <span class="pill">Not released yet</span>'
+            pill = f" {_PILL}"
             note = UNRELEASED_NOTE + '<span id="changelog-updated"></span>'
         return (f'{pill}</h2>\n<p class="release-note">{note}</p>\n'
                 + match.group("gap") + after)
