@@ -615,11 +615,16 @@ class TestCatalogFailedReads(unittest.TestCase):
         state._catalog_running = True
         real = HubState.fresh_catalog
         state.fresh_catalog = lambda *a, **kw: real(state, timeout=0.1)
-        # Nothing read yet: 503 to a client that would drop rows, the
-        # satellite's rows and "*" to one that keeps them.
+        # No refresh landed at all: even the satellite's rows aren't in
+        # the catalog yet, so 503 to every client.
         self.assertEqual(self._list()[0], 503)
+        self.assertEqual(self._list("?partial=1")[0], 503)
+        # A refresh landed but read nothing of this machine: 503 to a
+        # client that would drop rows, the satellite's rows and "*" to
+        # one that keeps them.
         self.raise_all = True
         self.cat.refresh()
+        self.assertEqual(self._list()[0], 503)
         status, body = self._list("?partial=1")
         self.assertEqual(status, 200)
         self.assertEqual(body["loading_harnesses"], ["*"])

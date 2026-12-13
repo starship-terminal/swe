@@ -1387,6 +1387,12 @@ class HubState:
         return self.catalog.loading_harnesses() \
             if self._catalog_running else []
 
+    def catalog_unrefreshed(self) -> bool:
+        """True while the catalog loop runs but no refresh has landed:
+        the rows hold nothing at all, not even the satellites' (those are
+        read in a refresh)."""
+        return self._catalog_running and self.catalog.refreshed_at == 0
+
     def catalog_unlisted(self) -> bool:
         """True while the catalog loop runs but no read has finished:
         the rows are empty, so a whole list now would tell a client
@@ -2659,7 +2665,12 @@ class _Handler(BaseHTTPRequestHandler):
             # drop open chats, staged files and read marks for rows it
             # lacks).
             partial = str((args.get("partial") or [""])[0]) in {"1", "true"}
-            if not partial and self._state.catalog_unlisted():
+            # Before a refresh has landed at all, the rows lack the
+            # satellites' too, which loading_harnesses can't name: 503
+            # to every client then.
+            unlisted = self._state.catalog_unrefreshed() if partial \
+                else self._state.catalog_unlisted()
+            if unlisted:
                 self._send_error(
                     503, "catalog_loading",
                     "the hub is still reading its sessions; try again "

@@ -34,6 +34,20 @@ final class LoadingHarnessesTests: XCTestCase {
                        ["claude:a"])
     }
 
+    func testTheInboxKeepsItsItemsOfALoadingHarness() throws {
+        func item(_ key: String) -> InboxItem {
+            InboxItem(key: key, machineId: "m1", harness: nil, agent: nil, title: key, cwd: nil,
+                      status: "approval", lastActiveAt: 1, requestId: nil)
+        }
+        let held = [item("claude:a"), item("codex:b"), item("claude:r@sat1")]
+        XCTAssertEqual(try response([], loading: ["claude"]).keeping([item("codex:c")], held: held).map(\.key),
+                       ["codex:c", "claude:a"])
+        XCTAssertEqual(try response([], loading: ["*"]).keeping([], held: held).map(\.key),
+                       ["claude:a", "codex:b"])
+        XCTAssertEqual(try response([], loading: []).keeping([item("codex:c")], held: held).map(\.key),
+                       ["codex:c"])
+    }
+
     func testOnlyTheHubsOwnKeysAreJudged() throws {
         let list = try response([], loading: ["claude"])
         XCTAssertTrue(list.isLoading("claude:a"))

@@ -274,6 +274,15 @@ struct SessionsResponse: Codable {
         let listed = Set(sessions.map(\.key))
         return sessions + previous.filter { !listed.contains($0.key) && isLoading($0.key) }
     }
+
+    /// The inbox `items` the same poll brought, plus each `held` item of
+    /// a session still loading that they lack: the hub builds the inbox
+    /// from the same rows, so those items are missing too, not done.
+    func keeping(_ items: [InboxItem], held: [InboxItem]) -> [InboxItem] {
+        guard !(loadingHarnesses ?? []).isEmpty else { return items }
+        let listed = Set(items.map(\.key))
+        return items + held.filter { !listed.contains($0.key) && isLoading($0.key) }
+    }
 }
 
 /// One `GET /v1/inbox` row. The hub applies its cutoff and this

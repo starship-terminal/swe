@@ -303,7 +303,10 @@ public final class LocalHub {
             if list.loadingHarnesses.isEmpty {
                 catalogRetriesLeft = nil
             } else {
-                askAgainWhileLoading()
+                // Until the hub has read them all (it gives up on a
+                // harness after 10 minutes), so the kept rows and the
+                // chats they open don't go stale.
+                askAgainWhileLoading(untilRead: true)
             }
         } catch let error as HubError where error.isCatalogLoading {
             // A hub that has just started and hasn't read its sessions
@@ -334,10 +337,12 @@ public final class LocalHub {
     }
 
     /// Asks for the list again after the next of `catalogRetryDelays`,
-    /// unless an ask already waits or the delays are used up.
-    private func askAgainWhileLoading() {
+    /// unless an ask already waits or the delays are used up; `untilRead`
+    /// keeps asking after the last one, at the last delay.
+    private func askAgainWhileLoading(untilRead: Bool = false) {
         guard catalogRetry == nil else { return }
         var left = catalogRetriesLeft ?? catalogRetryDelays[...]
+        if left.isEmpty, untilRead, let last = catalogRetryDelays.last { left = [last] }
         guard let delay = left.popFirst() else {
             catalogRetriesLeft = nil
             return

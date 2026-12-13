@@ -175,6 +175,32 @@ extension HubStubbed {
         #expect(waits.withLock { $0 } == [.seconds(1)])
     }
 
+    @Test func itKeepsAskingUntilTheHubHasReadEverything() async throws {
+        let hub = try local()
+        let asks = Mutex(0)
+        HubStub.requests = []
+        HubStub.handler = { _ in
+            asks.withLock { $0 += 1 }
+            return asks.withLock { $0 } < 5
+                ? (200, Data(#"{"sessions": [], "loading_harnesses": ["claude"]}"#.utf8))
+                : (200, Data(#"{"sessions": [], "loading_harnesses": []}"#.utf8))
+        }
+        // Fewer waits than asks: past the last, it asks at the last delay.
+        hub.catalogRetryDelays = [.zero, .seconds(15)]
+        let waits = Mutex<[Duration]>([])
+        hub.catalogSleep = { delay in waits.withLock { $0.append(delay) } }
+        await hub.refreshKeys()
+        var turns = 0
+        while let retry = hub.catalogRetry, turns < 10 {
+            await retry.value
+            turns += 1
+        }
+        #expect(asks.withLock { $0 } == 5)
+        #expect(waits.withLock { $0 } == [.zero, .seconds(15), .seconds(15), .seconds(15)])
+        #expect(hub.loadingHarnesses.isEmpty)
+        #expect(hub.catalogRetry == nil)
+    }
+
     @Test func nothingReadYetOpensEveryLocalChat() async throws {
         let hub = try local()
         HubStub.requests = []

@@ -176,6 +176,38 @@ class TestRemoteCatalog(unittest.TestCase):
         # Another machine's rows are never touched.
         self.assertEqual(keys("m2"), ["claude:z@m2"])
 
+    def _stored(self, mid="m1"):
+        path = catalog_mod._satellite_dir(self.home) / f"{mid}.json"
+        return path, json.loads(path.read_text())
+
+    def test_stored_rows_go_after_ten_minutes_of_loading(self):
+        # A satellite whose agent restarts more often than its own
+        # KEEP_FAILED_S never gives up; the hub's own clock does.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude", stored["loading_since"])
+        self.assertIn("claude:a@m1", [r["key"] for r in stored["rows"]])
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        _path, stored = self._stored()
+        self.assertEqual([r["key"] for r in stored["rows"]], ["codex:x@m1"])
+        # Read again, a later loading run counts afresh.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}])
+        self.assertEqual(self._stored()[1]["loading_since"], {})
+
+    def test_a_stale_file_brings_nothing_back(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
+        path, _stored = self._stored()
+        old = time.time() - catalog_mod.SATELLITE_FILE_MAX_AGE_S - 60
+        os.utime(path, (old, old))
+        out = catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(out, [])
+
     def test_merge_keeps_only_pane_names_supervise_makes(self):
         """A satellite's tmux name lands in web markup and a pasted shell
         line, so anything but ``swe-<hex>`` (or a pre-rename satellite's

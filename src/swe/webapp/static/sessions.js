@@ -301,11 +301,16 @@ function isLoadingKey(key, loading) {
 }
 
 /* `rows`, plus each of `previous` it lacks only because its harness is
- * still loading. */
+ * still loading, in the hub's order (newest first, then key): the list
+ * groups consecutive rows by day. */
 function keepLoading(rows, previous, loading) {
   if (!loading.length) return rows;
   const listed = new Set(rows.map((r) => r.key));
-  return rows.concat((previous || []).filter((r) => !listed.has(r.key) && isLoadingKey(r.key, loading)));
+  const kept = (previous || []).filter((r) => !listed.has(r.key) && isLoadingKey(r.key, loading));
+  if (!kept.length) return rows;
+  const at = (r) => Number(r.last_active_at) || 0;
+  return rows.concat(kept).sort((a, b) =>
+    at(b) - at(a) || String(b.key || "").localeCompare(String(a.key || "")));
 }
 
 /* Stores a `/v1/app/sessions` answer as the page's data. A harness the
@@ -868,8 +873,7 @@ async function sessionDetails(key) {
     const mark = pinLedger.clock;
     const { status, data } = await api("/v1/app/sessions");
     if (status === 200 && data) {
-      pinOverlay(data.sessions || [], mark);
-      sessionsPage.data = data;
+      takeSessions(data, mark);
       r = sessionRowFor(key);
     }
   }

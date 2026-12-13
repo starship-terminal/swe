@@ -101,7 +101,10 @@ final class AppModel {
             // A harness the hub hasn't read yet is missing from the list,
             // not gone: what the last poll held of it stays.
             let fetched = pins.overlay(sessionsBody.keeping(sessions), fetchedFrom: pinMark)
-            applyLists(sessions: fetched, machines: sessionsBody.machines, inbox: inboxBody.items,
+            // The inbox is built from the same rows: its items of those
+            // sessions stay too.
+            applyLists(sessions: fetched, machines: sessionsBody.machines,
+                       inbox: sessionsBody.keeping(inboxBody.items, held: inbox),
                        attachedAtStart: attachedAtStart)
             rememberName(machines.first?.displayName, of: pairedAtStart)
             // Before the hub has read anything the list says nothing

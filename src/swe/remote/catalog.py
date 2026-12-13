@@ -564,32 +564,58 @@ def merge_remote_rows(
         if "tmux" in row and not _PANE_NAME.fullmatch(str(row["tmux"] or "")):
             del row["tmux"]
         out.append(row)
-    if loading:
-        out += _stored_rows_of(home, machine_id, set(loading),
+    # When each harness began loading, as this hub saw it: a satellite
+    # that restarts often never reaches its own KEEP_FAILED_S, so the
+    # bound is kept here too.
+    now = time.time()
+    stored = _stored_file(home, machine_id, now)
+    since = stored.get("loading_since") if isinstance(
+        stored.get("loading_since"), dict) else {}
+    loading_since = {
+        h: float(since.get(h) or now) if isinstance(
+            since.get(h), (int, float)) else now
+        for h in (loading or [])
+    }
+    keep = {h for h, at in loading_since.items()
+            if now - at <= KEEP_FAILED_S}
+    if keep:
+        out += _stored_rows_of(stored, machine_id, keep,
                                {row["key"] for row in out})
     path = _satellite_dir(home)
     try:
         path.mkdir(parents=True, exist_ok=True)
         atomic_write_text(
             path / f"{_safe_mid(machine_id)}.json",
-            json.dumps({"rows": out}, indent=1),
+            json.dumps({"rows": out, "loading_since": loading_since},
+                       indent=1),
         )
     except OSError:
         pass
     return out
 
 
-def _stored_rows_of(home: Path | None, machine_id: str, harnesses: set[str],
-                    skip: set[str]) -> list[dict]:
-    """The rows stored for ``machine_id`` whose harness is in
-    ``harnesses`` (``*``: every row), less the keys in ``skip``."""
+def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
+    """What the hub stored for ``machine_id``'s last push; empty when
+    there is none or it is stale (``SATELLITE_FILE_MAX_AGE_S``, as
+    ``load_remote_rows`` skips it)."""
     path = _satellite_dir(home) / f"{_safe_mid(machine_id)}.json"
     try:
-        stored = json.loads(path.read_text()).get("rows") or []
-    except (OSError, ValueError, AttributeError):
-        return []
+        if now - path.stat().st_mtime > SATELLITE_FILE_MAX_AGE_S:
+            return {}
+        stored = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _stored_rows_of(stored: dict, machine_id: str, harnesses: set[str],
+                    skip: set[str]) -> list[dict]:
+    """The rows in ``stored`` (``_stored_file``) for ``machine_id`` whose
+    harness is in ``harnesses`` (``*``: every row), less the keys in
+    ``skip``."""
+    rows = stored.get("rows")
     out = []
-    for row in stored:
+    for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
         key = str(row.get("key") or "")

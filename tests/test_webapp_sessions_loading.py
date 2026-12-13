@@ -44,10 +44,28 @@ class TestSessionsWhileLoading(unittest.TestCase):
             };""")
         # A satellite row is never kept here: the hub keeps those itself.
         self.assertEqual(out["claude"], ["codex:c", "claude:a"])
-        self.assertEqual(out["all"], ["claude:a", "codex:b"])
+        self.assertEqual(out["all"], ["codex:b", "claude:a"])
         self.assertEqual(out["none"], ["codex:c"])
         self.assertEqual(out["listed"], [{"key": "claude:a", "title": "new"}])
         self.assertEqual(out["harnesses"], [["claude"], [], []])
+
+    def test_kept_rows_go_back_in_the_hubs_order(self):
+        # The list groups consecutive rows by day: a kept row from today
+        # must not land after yesterday's.
+        out = self.run_js("""
+            const prev = [{ key: "claude:new", last_active_at: 300 }, { key: "claude:tie", last_active_at: 100 }];
+            const rows = [{ key: "codex:mid", last_active_at: 200 }, { key: "codex:old", last_active_at: 100 }];
+            return keepLoading(rows, prev, ["claude"]).map((r) => r.key);""")
+        self.assertEqual(out, ["claude:new", "codex:mid", "codex:old", "claude:tie"])
+
+    def test_details_from_a_link_keeps_the_held_rows(self):
+        out = self.run_js("""
+            sessionsPage.data = { sessions: [{ key: "claude:a", last_active_at: 5 }] };
+            nextRead = () => ({ status: 200, data: { sessions: [{ key: "codex:b", last_active_at: 6 }],
+                                                     loading_harnesses: ["claude"] } });
+            await sessionDetails("codex:zzz");
+            return sessionsPage.data.sessions.map((r) => r.key);""")
+        self.assertEqual(out, ["codex:b", "claude:a"])
 
     def test_the_page_says_the_hub_is_still_reading(self):
         out = self.run_js("""
