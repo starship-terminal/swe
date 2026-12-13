@@ -1072,6 +1072,13 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         #expect(rows.map { WarpGateHarnessButton.of($0, single: true).harness } == ["claude", "codex"])
     }
 
+    @Test func theMissingKeyNoteEndsWhenTheServiceRecovers() {
+        #expect(WarpGateShareStep.offNoteApplies(on: false, missingKeys: ["MCP_X_KEY"]))
+        // turned on from the sheet, or the key saved: the note no longer shows
+        #expect(!WarpGateShareStep.offNoteApplies(on: true, missingKeys: ["MCP_X_KEY"]))
+        #expect(!WarpGateShareStep.offNoteApplies(on: false, missingKeys: []))
+    }
+
     @Test func theCatalogueMarksPlaywrightAndTriggerHaveLogos() {
         #expect(WarpGate.logoID(for: "dv__playwright", icon: "playwright") == "playwright")
         #expect(WarpGate.logoID(for: "dv__trigger", icon: "trigger-dev") == "trigger-dev")

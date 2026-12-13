@@ -1320,6 +1320,13 @@ public enum WarpGateShareStep: Equatable, Sendable {
         "Off. Not added to your harnesses until you save \(missingKeys.joined(separator: ", "))."
     }
 
+    /// The note above is still true: the service is off and a key it needs
+    /// has no value. Saving the key, or turning the service on from its
+    /// sheet, ends it without the row having to be told.
+    public static func offNoteApplies(on: Bool, missingKeys: [String]) -> Bool {
+        !on && !missingKeys.isEmpty
+    }
+
     public var note: String {
         switch self {
         case .direct(let note): note

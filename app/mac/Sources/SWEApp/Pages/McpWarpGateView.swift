@@ -173,7 +173,7 @@ struct McpWarpGateView: View {
     /// page already loads.
     private var hubRemote: [String: Bool] {
         guard case .loaded(let inventory) = app.mcp.state else { return [:] }
-        return Dictionary(inventory.servers.map { ($0.name, $0.isRemote) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(inventory.servers.map { ($0.name, $0.isRemote(from: McpServer.hubSource)) }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {
@@ -515,7 +515,8 @@ struct WarpGateBoardView: View {
                                    signInWaits: signingIn,
                                    setOn: actions.setServiceOn.map { set in { set(service, $0) } },
                                    switchWaits: applying)
-                if let note = rowNotes[service.id] {
+                if let note = rowNotes[service.id],
+                   WarpGateShareStep.offNoteApplies(on: service.on, missingKeys: service.missingKeys) {
                     Text(note).font(Theme.caption).foregroundStyle(Theme.warningText)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, WarpGateServiceRow.textInset).padding(.bottom, 6)
