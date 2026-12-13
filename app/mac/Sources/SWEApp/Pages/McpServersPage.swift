@@ -971,18 +971,18 @@ private struct McpRepoSection: View {
                     .font(Theme.bodySmall).foregroundStyle(Theme.textSecondary)
             }
         } else {
-            let unused = McpServerRepo.grouped(servers: [], folders: model.servers, usageFrom: hub ?? []).local
-            if !unused.isEmpty {
-                Card(title: "Server folders",
-                     subtitle: hub == nil ? displayPath(root) : "Folders no hub server runs from yet") {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(unused.enumerated()), id: \.element.id) { index, row in
-                            if case .folder(let folder) = row {
-                                if index > 0 { Divider().overlay(Theme.rowDivider) }
-                                RepoFolderRow(folder: folder, usedBy: hub == nil ? nil : [], editor: editor)
-                                    .padding(.vertical, 8)
-                            }
-                        }
+            // Every folder, with the hub servers that run from it: a server
+            // no harness holds has no row on the pane to carry its buttons.
+            let users = hub.map { McpServerRepo.hubUsage(servers: model.servers, hub: $0) } ?? [:]
+            let folders = model.servers.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            Card(title: "Server folders", subtitle: displayPath(root)) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
+                        if index > 0 { Divider().overlay(Theme.rowDivider) }
+                        RepoFolderRow(folder: folder,
+                                      usedBy: hub == nil ? nil : users[folder.path.standardizedFileURL.path] ?? [],
+                                      editor: editor)
+                            .padding(.vertical, 8)
                     }
                 }
             }

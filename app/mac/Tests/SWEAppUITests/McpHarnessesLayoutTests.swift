@@ -167,6 +167,7 @@ enum McpHarnessesSample {
         var catalogue = 14
         var errors: [String: String] = [:]
         var busy: Set<String> = []
+        var load: McpHarnessesPaneView.Load = .loaded
     }
 
     static let sheetStates: [SheetState] = [
@@ -174,6 +175,8 @@ enum McpHarnessesSample {
         SheetState(name: "add-sheet-adding", errors: ["dv__linear": "Codex: dv__linear stayed out of Codex."],
                    busy: ["pd__notion"]),
         SheetState(name: "add-sheet-no-match", query: "zzz"),
+        SheetState(name: "add-sheet-read-failed", load: .failed("swe mcp list failed: no swe on PATH")),
+        SheetState(name: "add-sheet-reading", load: .loading),
         SheetState(name: "add-sheet-category", category: .research),
         SheetState(name: "add-sheet-local-only", harness: "claude-desktop"),
         // The hub's servers are all in Codex already.
@@ -190,7 +193,7 @@ enum McpHarnessesSample {
         return try await OffscreenRender.run("\(state.name)\(dark ? "-dark" : "")", size: size, dark: dark,
                                              snapshots: Self.snapshots) {
             McpAddToHarnessBody(
-                harness: state.harness, candidates: board.candidates, catalogueCount: state.catalogue,
+                harness: state.harness, load: state.load, candidates: board.candidates, catalogueCount: state.catalogue,
                 query: Binding(get: { query }, set: { query = $0 }),
                 category: Binding(get: { category }, set: { category = $0 }),
                 busy: state.busy, errors: state.errors)

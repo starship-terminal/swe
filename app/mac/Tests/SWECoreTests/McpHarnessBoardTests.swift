@@ -52,7 +52,8 @@ import Testing
         let shared = server("a", in: [], off: ["codex"])
         let facts = gateway(single: true, shared: [service("a")], connected: ["claude", "codex"])
         #expect(McpHarnessBoard.state(of: shared, in: "claude", gateway: facts) == .given)
-        #expect(McpHarnessBoard.state(of: shared, in: "codex", gateway: facts) == .turnedOff)
+        // Nothing filters by harness yet: the off list does not keep it out.
+        #expect(McpHarnessBoard.state(of: shared, in: "codex", gateway: facts) == .given)
         // A harness that holds no warp-gate entry is not reached.
         #expect(McpHarnessBoard.state(of: shared, in: "cursor", gateway: facts) == .notGiven)
         // Nor in `per_server` mode, where each harness holds its own entry.
@@ -77,6 +78,12 @@ import Testing
         // A copy the harness holds itself switches off as usual.
         let own = McpHarnessBoard.make(servers: [server("b", in: ["claude"])], harness: "claude", gateway: facts)
         #expect(own.given.map(\.lock) == [nil])
+        // A harness that is not connected switches its own copy of a shared server.
+        let other = McpHarnessBoard.make(servers: [server("a", in: ["cursor"])], harness: "cursor", gateway: facts)
+        #expect(other.given.map(\.lock) == [nil])
+        // A connected one that kept a copy of its own still reaches it through the entry.
+        let both = McpHarnessBoard.make(servers: [server("a", in: ["claude"])], harness: "claude", gateway: facts)
+        #expect(both.given.map(\.lock) == [McpHarnessBoard.singleLock])
     }
 
     /// The invariant the page leans on: every server a harness is shown for
@@ -145,6 +152,22 @@ import Testing
         let single = gateway(single: true, shared: [service("gh")], connected: ["claude"])
         let codex = McpHarnessBoard.make(servers: [server("gh", in: ["codex"])], harness: "codex", gateway: single)
         #expect(codex.given.map(\.route) == [.ownLocal])
+    }
+
+    @Test func aCommandKeptInPlaceOfTheGatewayUrlIsAnOwnCopy() {
+        let facts = gateway(shared: [service("gh", tools: 41)])
+        // The harness holds the server's command, not the gateway's URL.
+        let kept = McpServer(name: "gh", command: "run-gh", harnesses: ["claude"], inHub: true, remoteIn: [])
+        let board = McpHarnessBoard.make(servers: [kept], harness: "claude", gateway: facts)
+        #expect(board.given.map(\.route) == [.ownLocal])
+        // One that holds the URL goes through the gate.
+        let url = server("gh", in: ["claude"], url: "http://127.0.0.1:8478/mcp/gh")
+        #expect(McpHarnessBoard.make(servers: [url], harness: "claude", gateway: facts).given.map(\.route)
+            == [.gateway(tools: 41)])
+        // An older swe that does not say where the entry points keeps the gateway answer.
+        let unknown = McpServer(name: "gh", command: "run-gh", harnesses: ["claude"], inHub: true)
+        #expect(McpHarnessBoard.make(servers: [unknown], harness: "claude", gateway: facts).given.map(\.route)
+            == [.gateway(tools: 41)])
     }
 
     @Test func withNoWarpGateEveryServerIsAnOwnCopy() {

@@ -556,11 +556,26 @@ struct McpHarnessesView: View {
                 error = nil
             }
             .task { await openDebugSheet() }
+            // A `swe mcp enable`, `disable` or `sync` in a terminal moves the
+            // hub's mcp.json (the off lists live there) while the pane shows.
+            // Nothing else under ~/.swe decides what it draws, and the
+            // app's own reads write data/ and cache/, so only this follows.
+            .task {
+                let swe = AppHome.url().appending(path: ".swe")
+                for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" })
+                where busy.isEmpty {
+                    await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    await app.warpGate.load(swe: app.swe)
+                }
+            }
             .cardSheet(item: $addingTo) { target in
-                McpAddToHarnessSheet(harness: target.harness) {
+                McpAddToHarnessSheet(harness: target.harness, showCatalogue: {
                     addingTo = nil
                     showGateway()
-                }
+                }, openServer: { server in
+                    addingTo = nil
+                    open(server)
+                })
             }
     }
 

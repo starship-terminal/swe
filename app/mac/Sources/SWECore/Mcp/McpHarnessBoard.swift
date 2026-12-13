@@ -251,10 +251,16 @@ public struct McpHarnessBoard: Equatable, Sendable {
     /// shared server the off list does not name.
     public static func state(of server: McpServer, in harness: String,
                              gateway: McpGatewayFacts) -> McpGiven {
-        if server.disabledIn.contains(harness) { return .turnedOff }
-        if let givenTo = server.givenTo { return givenTo.contains(harness) ? .given : .notGiven }
-        if server.harnesses.contains(harness) { return .given }
+        if let givenTo = server.givenTo {
+            if server.disabledIn.contains(harness) { return .turnedOff }
+            return givenTo.contains(harness) ? .given : .notGiven
+        }
+        // Before G39 nothing filters by harness: a connected harness
+        // reaches a shared server through its one entry whatever its off
+        // list says.
         if reachesAlone(server, harness, gateway) { return .given }
+        if server.disabledIn.contains(harness) { return .turnedOff }
+        if server.harnesses.contains(harness) { return .given }
         return .notGiven
     }
 
@@ -269,9 +275,18 @@ public struct McpHarnessBoard: Equatable, Sendable {
     public static func route(of server: McpServer, in harness: String,
                              gateway: McpGatewayFacts) -> McpRoute {
         if gateway.serves(server.name) {
-            let through = gateway.single
-                ? gateway.connected.contains(harness)
-                : !McpServer.localOnly.contains(harness)
+            let through: Bool
+            if gateway.single {
+                through = gateway.connected.contains(harness)
+            } else if McpServer.localOnly.contains(harness) {
+                through = false
+            } else if server.harnesses.contains(harness), let remoteIn = server.remoteIn {
+                // The entry the harness holds: a command it kept in place
+                // of the gateway's URL is its own copy.
+                through = remoteIn.contains(harness)
+            } else {
+                through = true
+            }
             if through { return .gateway(tools: gateway.services[server.name]?.tools) }
         }
         let remote = server.harnesses.contains(harness)
@@ -306,8 +321,7 @@ public struct McpHarnessBoard: Equatable, Sendable {
     /// Why a row's switch is locked, nil when it can be flipped.
     static func lock(of server: McpServer, in harness: String, state: McpGiven,
                      gateway: McpGatewayFacts) -> String? {
-        guard state == .given, server.givenTo == nil,
-              reachesAlone(server, harness, gateway), !server.harnesses.contains(harness) else { return nil }
+        guard state == .given, server.givenTo == nil, reachesAlone(server, harness, gateway) else { return nil }
         return singleLock
     }
 

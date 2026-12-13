@@ -10,6 +10,9 @@ struct McpAddToHarnessSheet: View {
     var harness: String
     /// "N more in the catalogue": closes the sheet and opens the gateway pane.
     var showCatalogue: () -> Void
+    /// Closes the sheet and opens the server sheet: a hub server no harness
+    /// holds has no row on the pane to open it from.
+    var openServer: (McpServer) -> Void
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismissSheet) private var dismiss
@@ -46,18 +49,31 @@ struct McpAddToHarnessSheet: View {
         }
     }
 
+    /// A failed or unfinished read is not an empty hub.
+    private var load: McpHarnessesPaneView.Load {
+        switch app.mcp.state {
+        case .idle, .loading: .loading
+        case .failed(let message): .failed(message)
+        case .loaded: .loaded
+        }
+    }
+
     var body: some View {
         McpAddToHarnessBody(
-            harness: harness, candidates: board?.candidates ?? [], catalogueCount: catalogueCount,
+            harness: harness, load: load, candidates: board?.candidates ?? [], catalogueCount: catalogueCount,
             query: $query, category: $category, busy: busy, errors: errors,
             add: { candidate in Task { await add(candidate) } },
-            showCatalogue: showCatalogue, done: { dismiss() })
+            retry: { Task { await app.mcp.load(swe: app.swe, for: app.swePath, health: app.mcp.hasHealth) } },
+            showCatalogue: showCatalogue,
+            openServer: { server in dismiss(); openServer(server) },
+            done: { dismiss() })
     }
 }
 
 /// The sheet drawn from values alone, so each state can be laid out.
 struct McpAddToHarnessBody: View {
     var harness: String
+    var load: McpHarnessesPaneView.Load = .loaded
     var candidates: [McpAddCandidate]
     var catalogueCount: Int
     @Binding var query: String
@@ -65,7 +81,9 @@ struct McpAddToHarnessBody: View {
     var busy: Set<String> = []
     var errors: [String: String] = [:]
     var add: (McpAddCandidate) -> Void = { _ in }
+    var retry: () -> Void = {}
     var showCatalogue: () -> Void = {}
+    var openServer: (McpServer) -> Void = { _ in }
     var done: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,7 +116,11 @@ struct McpAddToHarnessBody: View {
 
     @ViewBuilder private var results: some View {
         let list = list
-        if list.nothingLeft {
+        if load == .loading {
+            LoadingCard(text: "Reading the configs…")
+        } else if case .failed(let message) = load {
+            ErrorCard(message: message, actionTitle: "Retry", action: retry)
+        } else if list.nothingLeft {
             EmptyCard(text: "Every server in the hub is already in \(name).", icon: "checkmark.circle")
         } else if list.isEmpty {
             EmptyCard(text: "No servers match", icon: "magnifyingglass", actionTitle: "Clear") {
@@ -130,7 +152,7 @@ struct McpAddToHarnessBody: View {
                 VStack(spacing: 6) {
                     ForEach(rows) { candidate in
                         McpAddRow(candidate: candidate, harness: harness, busy: busy.contains(candidate.id),
-                                  error: errors[candidate.id]) { add(candidate) }
+                                  error: errors[candidate.id], open: { openServer(candidate.server) }) { add(candidate) }
                             .transition(.opacity)
                     }
                 }
@@ -161,6 +183,8 @@ struct McpAddRow: View {
     var harness: String
     var busy: Bool
     var error: String?
+    /// Opens the server sheet, from the logo and title.
+    var open: () -> Void = {}
     var add: () -> Void
 
     private var name: String { HarnessMark(harness).name }
@@ -168,12 +192,21 @@ struct McpAddRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
-                WarpGateIcon(id: candidate.server.name, title: candidate.title, size: 28, icon: candidate.icon)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(candidate.title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                    Text(candidate.detail).font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
+                Button(action: open) {
+                    HStack(spacing: 10) {
+                        WarpGateIcon(id: candidate.server.name, title: candidate.title, size: 28, icon: candidate.icon)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(candidate.title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                            Text(candidate.detail).font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(.rect)
                 }
-                Spacer(minLength: 8)
+                .plainButton(cornerRadius: Theme.smallRadius)
+                .accessibilityLabel("\(candidate.title), \(candidate.detail)")
+                .accessibilityHint("Opens the server")
+                .help("Open \(candidate.title) to inspect, edit or remove it")
                 if let reason = candidate.unavailable {
                     Text(reason).font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
                 }
