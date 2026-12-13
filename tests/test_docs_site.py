@@ -141,6 +141,83 @@ class RenderTests(unittest.TestCase):
                        "swe is MIT licensed", 'id="hi"'):
             self.assertIn(needle, page)
 
+    def test_a_dated_changelog_heading_shows_a_readable_date(self):
+        render = docs_site._renderer(changelog=True)
+        html = render("## [1.2.2] - 2026-11-04\n\n"
+                      "[1.2.2]: https://example.com/v1.2.2\n")
+        # The id is still the one GitHub gives the heading as written.
+        self.assertIn('<h2 id="122---2026-11-04" class="release">', html)
+        self.assertIn('<a href="https://example.com/v1.2.2">1.2.2</a>', html)
+        self.assertIn('<time datetime="2026-11-04">4 Nov 2026</time>', html)
+        self.assertNotIn(" - 2026-11-04", html)
+
+    def test_a_version_without_a_link_loses_its_brackets(self):
+        # No "[1.1.0]: ..." definition, so Markdown keeps the brackets.
+        html = docs_site._renderer(changelog=True)("## [1.1.0] - 2026-10-26")
+        self.assertIn('<h2 id="110---2026-10-26" class="release">', html)
+        self.assertIn('</a>1.1.0</span>', html)
+        self.assertNotIn("[1.1.0]", html)
+
+    def test_readable_dates_do_not_follow_the_locale(self):
+        self.assertEqual(docs_site.readable_date("2026-08-25"), "25 Aug 2026")
+        self.assertEqual(docs_site.readable_date("2026-12-01"), "1 Dec 2026")
+        self.assertIsNone(docs_site.readable_date("2026-13-45"))
+
+    def test_a_heading_with_an_impossible_date_is_left_alone(self):
+        render = docs_site._renderer(changelog=True)
+        html = render("## 9.9.9 - 2026-13-45")
+        self.assertIn('<h2 id="999---2026-13-45">', html)
+        self.assertIn("9.9.9 - 2026-13-45</h2>", html)
+        self.assertNotIn("<time", html)
+
+    def test_unreleased_says_it_has_not_shipped(self):
+        text = ("## [Unreleased]\n\n### Added\n\n- A thing.\n\n"
+                "## [1.0.0] - 2026-10-13\n")
+        self.assertFalse(docs_site.unreleased_is_empty(text))
+        render = docs_site._renderer(
+            changelog=True,
+            unreleased_empty=docs_site.unreleased_is_empty(text))
+        html = render(text)
+        self.assertIn('<h2 id="unreleased" class="release">', html)
+        self.assertIn('<span class="pill">Not released yet</span>', html)
+        self.assertIn(docs_site.UNRELEASED_NOTE, html)
+        # The slot the page fills with the last-updated date.
+        self.assertIn('<span id="changelog-updated"></span>', html)
+        # Only h2s are releases: "### Added" keeps its plain heading.
+        self.assertIn('<h3 id="added">', html)
+
+    def test_an_empty_unreleased_section_says_so(self):
+        text = "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n"
+        self.assertTrue(docs_site.unreleased_is_empty(text))
+        render = docs_site._renderer(changelog=True, unreleased_empty=True)
+        html = render(text)
+        self.assertIn(docs_site.UNRELEASED_EMPTY_NOTE, html)
+        self.assertNotIn("Not released yet", html)
+        self.assertNotIn(docs_site.UNRELEASED_NOTE, html)
+        self.assertNotIn("changelog-updated", html)
+
+    def test_other_pages_keep_plain_headings(self):
+        # README or CONTRIBUTING may have a heading shaped like a release.
+        html = docs_site._renderer()("## 1.1.1 - 2026-10-26\n\n## Unreleased")
+        self.assertIn('<h2 id="111---2026-10-26">', html)
+        self.assertNotIn("<time", html)
+        self.assertNotIn('class="release"', html)
+        self.assertNotIn("Not released yet", html)
+
+    def test_only_the_changelog_page_carries_its_styles_and_script(self):
+        body = docs_site._renderer(changelog=True)("## [Unreleased]\n\n- x\n")
+        page = docs_site.render_page("changelog", body)
+        self.assertIn(".doc h2.release", page)
+        self.assertIn("commits?path=CHANGELOG.md", page)
+        # After a release there is no slot, so the page asks for nothing.
+        empty = docs_site._renderer(changelog=True, unreleased_empty=True)(
+            "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n")
+        self.assertNotIn("api.github.com",
+                         docs_site.render_page("changelog", empty))
+        other = docs_site.render_page("overview", docs_site._renderer()("# Hi"))
+        self.assertNotIn("h2.release", other)
+        self.assertNotIn("api.github.com", other)
+
     def test_committed_output_is_fresh(self):
         """The generated pages under app/landing-page/ match the sources —
         fails when a Markdown source or `swe help` changed without regen."""

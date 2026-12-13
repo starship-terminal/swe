@@ -12,6 +12,7 @@ Markdown renders with ``mistune``, a docs-only dependency pinned in
 
 from __future__ import annotations
 
+import datetime
 import posixpath
 import re
 import sys
@@ -54,6 +55,16 @@ _URLISH = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*:|//)")
 # <img src="..."> / <a href="..."> inside markdown (README badges etc.)
 _HTML_ATTR = re.compile(r'\b(src|href)="([^"]+)"')
 _NON_WORD = re.compile(r"[^\w\- ]")
+# A released changelog heading: "<version> - YYYY-MM-DD".
+_RELEASE_HEADING = re.compile(r"^(?P<name>.+) - (?P<date>\d{4}-\d{2}-\d{2})$")
+# A heading name whose "[x]" has no link definition: Markdown leaves the
+# brackets in, as it does for versions that never got a release page.
+_UNLINKED = re.compile(r"\[([^\[\]]+)\]")
+# "## [Unreleased]" with nothing under it before the next version.
+_EMPTY_UNRELEASED = re.compile(r"(?m)^## \[Unreleased\][ \t]*\n\s*(?=^## )")
+# Fixed English names: strftime("%b") follows the build machine's locale.
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def strip_ansi(text: str) -> str:
@@ -235,6 +246,58 @@ footer a:hover { color: var(--text); }
 """
 
 
+# Changelog-only styles: each "## " heading is a release, with its date
+# (or a "Not released yet" pill) pushed to the right of the name. The pill
+# matches the landing page's own.
+CHANGELOG_CSS = """
+.doc h2.release { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.doc h2.release time { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--text-2); white-space: nowrap; }
+.doc h2.release .pill { font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--text-2); border: 1px solid var(--line-strong); border-radius: 999px; padding: 2px 12px; white-space: nowrap; }
+.doc p.release-note { margin: 0 0 16px; font-size: 15px; }
+"""
+
+UNRELEASED_NOTE = "Merged to main, ships in the next release."
+UNRELEASED_EMPTY_NOTE = "Nothing merged since the last release."
+
+# Unreleased has no date in the Markdown, and one baked in at build time
+# would make --check depend on the clock or on a commit that does not
+# exist yet. The page asks GitHub when CHANGELOG.md last changed on main
+# and adds it to the note; without an answer the note stands as written.
+_CHANGELOG_UPDATED = """<script>
+(async () => {
+  const slot = document.getElementById('changelog-updated');
+  if (!slot) return;
+  try {
+    const res = await fetch('https://api.github.com/repos/starship-terminal/swe/commits?path=CHANGELOG.md&sha=main&per_page=1');
+    if (!res.ok) return;
+    const iso = (await res.json())[0].commit.committer.date;
+    const day = new Date(iso);
+    if (Number.isNaN(day.getTime())) return;
+    const months = %s;
+    const time = document.createElement('time');
+    time.dateTime = iso.slice(0, 10);
+    time.textContent = day.getUTCDate() + ' ' + months[day.getUTCMonth()] + ' ' + day.getUTCFullYear();
+    slot.append(' Last updated ', time, '.');
+  } catch (err) { /* The note reads fine without the date. */ }
+})();
+</script>
+""" % (list(_MONTHS),)
+
+
+def readable_date(iso: str) -> str | None:
+    """``2026-11-04`` as ``4 Nov 2026``; None when it is not a date."""
+    try:
+        day = datetime.date.fromisoformat(iso)
+    except ValueError:
+        return None
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+
+
+def unreleased_is_empty(changelog: str) -> bool:
+    """True when the Markdown has no entries under ``## [Unreleased]``."""
+    return bool(_EMPTY_UNRELEASED.search(changelog))
+
+
 def _nav() -> str:
     return """<header class="top">
   <div class="wrap">
@@ -278,9 +341,16 @@ def github_slug(text: str) -> str:
     return _NON_WORD.sub("", plain).replace(" ", "-")
 
 
-def _renderer():
+def _renderer(changelog: bool = False, unreleased_empty: bool = False):
     """A mistune renderer that adds ``id`` anchors to h1-h4. One per
-    document: the slug dedupe counter is per page, like GitHub's."""
+    document: the slug dedupe counter is per page, like GitHub's.
+
+    With ``changelog``, each h2 is laid out as a release: a dated one
+    shows its date as ``4 Nov 2026`` on the right, and Unreleased gets a
+    "Not released yet" pill and a line saying what the section is. A
+    name left as ``[1.1.0]`` for want of a link definition loses its
+    brackets. The ``id`` still comes from the heading as written, so
+    links copied from GitHub's CHANGELOG.md keep working."""
     import mistune
 
     class Anchored(mistune.HTMLRenderer):
@@ -296,9 +366,39 @@ def _renderer():
             n = self._used.get(slug, 0)
             self._used[slug] = n + 1
             slug = slug if n == 0 else f"{slug}-{n}"
+            anchor = f'<a class="anchor" href="#{slug}"></a>'
+            if changelog and level == 2:
+                release = self._release(text, slug, anchor)
+                if release:
+                    return release
             return html.replace(f"<h{level}>",
-                                f'<h{level} id="{slug}">'
-                                f'<a class="anchor" href="#{slug}"></a>', 1)
+                                f'<h{level} id="{slug}">{anchor}', 1)
+
+        def _release(self, text: str, slug: str, anchor: str) -> str | None:
+            """The changelog layout for one h2, or None to leave it be."""
+            def bare(name: str) -> str:
+                unlinked = _UNLINKED.fullmatch(name)
+                return unlinked[1] if unlinked else name
+
+            dated = _RELEASE_HEADING.match(text)
+            when = readable_date(dated["date"]) if dated else None
+            if when:
+                return (f'<h2 id="{slug}" class="release">'
+                        f'<span>{anchor}{bare(dated["name"])}</span>'
+                        f'<time datetime="{dated["date"]}">{when}</time>'
+                        f'</h2>\n')
+            text = bare(text)
+            if re.sub(r"<[^>]+>", "", text).strip().lower() != "unreleased":
+                return None
+            if unreleased_empty:
+                return (f'<h2 id="{slug}" class="release">'
+                        f'<span>{anchor}{text}</span></h2>\n'
+                        f'<p class="release-note">{UNRELEASED_EMPTY_NOTE}</p>\n')
+            return (f'<h2 id="{slug}" class="release">'
+                    f'<span>{anchor}{text}</span>'
+                    f'<span class="pill">Not released yet</span></h2>\n'
+                    f'<p class="release-note">{UNRELEASED_NOTE}'
+                    f'<span id="changelog-updated"></span></p>\n')
 
     return mistune.create_markdown(
         escape=False, renderer=Anchored(),
@@ -323,6 +423,9 @@ def render_page(slug: str, body_html: str) -> str:
     """Wrap rendered Markdown ``body_html`` in the site chrome."""
     title, desc = TITLES[slug]
     mermaid = _MERMAID if 'class="language-mermaid"' in body_html else ""
+    css = PAGE_CSS + (CHANGELOG_CSS if slug == "changelog" else "")
+    updated = (_CHANGELOG_UPDATED
+               if 'id="changelog-updated"' in body_html else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -337,7 +440,7 @@ def render_page(slug: str, body_html: str) -> str:
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<style>{PAGE_CSS}</style>
+<style>{css}</style>
 </head>
 <body>
 {_GH_SVG}
@@ -346,7 +449,7 @@ def render_page(slug: str, body_html: str) -> str:
 {body_html}
 </main>
 {_footer()}
-{mermaid}</body>
+{mermaid}{updated}</body>
 </html>
 """
 
@@ -358,7 +461,10 @@ def build_pages(root: Path) -> tuple[dict[str, str], list[str]]:
     for src, slug in SOURCES.items():
         text = (root / src).read_text(encoding="utf-8")
         text = rewrite_links(text, src, root, missing)
-        pages[slug] = render_page(slug, _renderer()(text))
+        render = (_renderer(changelog=True,
+                            unreleased_empty=unreleased_is_empty(text))
+                  if slug == "changelog" else _renderer())
+        pages[slug] = render_page(slug, render(text))
     pages["cli"] = render_page("cli", _renderer()(cli_page(root)))
     return pages, missing
 
