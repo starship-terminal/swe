@@ -1658,7 +1658,8 @@ class Checkpoints:
         tick of the snapshot is born before ``t`` and a restore keeps
         it as possibly older (an Undo right after a restore kept files
         the restore had just brought back). The wait is what is left
-        of the tick ``t`` was read in: 10 ms at the very most."""
+        of the tick ``t`` was read in, normally 10 ms at most; a file
+        made after a wait that was given up is kept as before."""
         end = time.monotonic() + SETTLE_S
         while self.stamp() <= t and time.monotonic() < end:
             time.sleep(SETTLE_STEP_S)

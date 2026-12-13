@@ -403,8 +403,8 @@ class TestFileClock(CpCase):
     made a moment after a checkpoint was born before it: an Undo right
     after a restore kept the files the restore had just brought back
     (seed 2 of the round trip above, once, in CI: 8 undo steps for 9
-    restored files). A snapshot now returns only once that clock has
-    passed its time."""
+    restored files). A snapshot a restore may go back to now waits
+    until that clock has passed its time."""
 
     LAG_NS = 30_000_000
 
@@ -427,7 +427,9 @@ class TestFileClock(CpCase):
             seen.append(0 if len(seen) < 5 else time.time_ns() + 10**9)
             return seen[-1]
         cp.stamp = stamp
-        snap = cp.scan(budget=False)
+        # A bound no loaded machine reaches in five looks.
+        with mock.patch.object(cp_mod, "SETTLE_S", 30.0):
+            snap = cp.scan(budget=False)
         self.assertEqual(len(seen), 6)
         self.assertGreater(seen[-1], snap.t)
 
