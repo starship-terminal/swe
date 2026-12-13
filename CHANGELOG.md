@@ -84,7 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to main and ship in the next release, plus the day the changelog last
   changed (read from GitHub when the page loads, and left out if GitHub
   does not answer). A version with no release page no longer shows
-  stray brackets, as in "[1.1.0]". Heading anchors are unchanged.
+  stray brackets, as in "[1.1.0]". Heading anchors are unchanged. A
+  version written up but never tagged is headed `X.Y.Z - Unreleased`
+  and shows the same "Not released yet" mark in place of a date; 1.2.4
+  is one, and its entry now says so instead of claiming a release.
 
 ### Fixed
 
@@ -116,16 +119,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Opening a stranger's fork PR no longer runs its project config on the hub.** Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (`POST /v1/pulls/<o>/<r>/<n>/open`) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying `.claude/settings.json` hooks or a `.mcp.json` server ran them on the hub, the machine that holds `~/.swe/secrets`, after one tap. The open now starts nothing, and makes no checkout, unless the PR's head branch lives in the repo itself, or its author is the repo's owner, an org member or a collaborator and the branch lives in the author's own fork (the head repo's owner is the author's login, ignoring case). A maintainer who reopens a contributor's branch as their own PR does not count, since the contributor can still push to it; neither does a deleted fork. Any other PR, or one the hub can't read, fails with a note pointing at `swe gh pr worktree` to review it by hand. `POST /v1/sessions` (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering `409 untrusted_checkout`; the hub also recognises a checkout spelled in another case on a case-insensitive disk. A satellite running an older swe would ignore the check, so the hub hands an unacknowledged launch whose folder path reads as a PR checkout only to a command stream the satellite opened with `checkout_gate=1`; otherwise the launch fails with a note to update swe there, even when it was queued before the satellite downgraded. The `checkout_gate` a satellite reports when it registers only lets `POST /v1/sessions` refuse such a launch at once. Both routes take `trust_checkout: true` as the owner's explicit word to go ahead anyway; no client sends it yet. `GET /v1/pulls/<o>/<r>/<n>` gains `checkout_trusted`, so a client can warn before it opens, and `cross_repository` and `head_owner`, which `swe gh pr view --json` now reports too.
 
-## [1.2.4] - 2026-11-15
+## 1.2.4 - Unreleased
 
 ### Fixed
 
-- **1.2.4 ships the builds 1.2.3 could not.** The 1.2.3 tag has no
-  wheel, DMG or appcast: its release run stopped at two test jobs
-  (test stubs the Nix sandbox could not start, and Mac unit tests that
-  blocked every test thread on a 3-core runner). Both are test fixes
-  with no change to the product, and both checks now run on pull
-  requests. Everything listed under 1.2.3 first ships in 1.2.4.
+- **1.2.4 is not released yet, and 1.2.2 is the newest release you can
+  install.** 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
+  could not, but no `v1.2.4` tag was pushed, so it has no wheel, DMG or
+  appcast either. The 1.2.3 tag has none because its release run
+  stopped at two test jobs (test stubs the Nix sandbox could not start,
+  and Mac unit tests that blocked every test thread on a 3-core
+  runner). Both are test fixes with no change to the product, and both
+  checks now run on pull requests. Everything listed under 1.2.3 and
+  under Unreleased first ships in the next release.
 
 ## [1.2.3] - 2026-11-15
 
@@ -6173,8 +6179,7 @@ service / model layering, tests with an 84% coverage floor).
 - Stdlib-only core; optional FastMCP server extra for session history MCP tool
 - Test suite (15 unit tests) with isolated `$HOME` fixtures
 
-[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD
-[1.2.4]: https://github.com/starship-terminal/swe/releases/tag/v1.2.4
+[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD
 [1.2.3]: https://github.com/starship-terminal/swe/releases/tag/v1.2.3
 [1.2.2]: https://github.com/starship-terminal/swe/releases/tag/v1.2.2
 [1.2.1]: https://github.com/starship-terminal/swe/releases/tag/v1.2.1

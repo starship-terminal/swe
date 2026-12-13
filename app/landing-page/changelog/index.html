@@ -115,7 +115,7 @@ footer a:hover { color: var(--text); }
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD">Unreleased</a></span> <span class="pill">Not released yet</span></h2>
+<h2 id="unreleased" class="release"><span><a class="anchor" href="#unreleased"></a><a href="https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD">Unreleased</a></span> <span class="pill">Not released yet</span></h2>
 <p class="release-note">Merged to main, ships in the next release.<span id="changelog-updated"></span></p>
 <h3 id="added"><a class="anchor" href="#added"></a>Added</h3>
 <ul>
@@ -197,7 +197,10 @@ is marked &quot;Not released yet&quot; with a line saying its entries are merged
 to main and ship in the next release, plus the day the changelog last
 changed (read from GitHub when the page loads, and left out if GitHub
 does not answer). A version with no release page no longer shows
-stray brackets, as in &quot;[1.1.0]&quot;. Heading anchors are unchanged.</p>
+stray brackets, as in &quot;[1.1.0]&quot;. Heading anchors are unchanged. A
+version written up but never tagged is headed <code>X.Y.Z - Unreleased</code>
+and shows the same &quot;Not released yet&quot; mark in place of a date; 1.2.4
+is one, and its entry now says so instead of claiming a release.</p>
 </li>
 </ul>
 <h3 id="fixed"><a class="anchor" href="#fixed"></a>Fixed</h3>
@@ -232,15 +235,18 @@ stray brackets, as in &quot;[1.1.0]&quot;. Heading anchors are unchanged.</p>
 <li><p><strong>Opening a stranger's fork PR no longer runs its project config on the hub.</strong> Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (<code>POST /v1/pulls/&lt;o&gt;/&lt;r&gt;/&lt;n&gt;/open</code>) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying <code>.claude/settings.json</code> hooks or a <code>.mcp.json</code> server ran them on the hub, the machine that holds <code>~/.swe/secrets</code>, after one tap. The open now starts nothing, and makes no checkout, unless the PR's head branch lives in the repo itself, or its author is the repo's owner, an org member or a collaborator and the branch lives in the author's own fork (the head repo's owner is the author's login, ignoring case). A maintainer who reopens a contributor's branch as their own PR does not count, since the contributor can still push to it; neither does a deleted fork. Any other PR, or one the hub can't read, fails with a note pointing at <code>swe gh pr worktree</code> to review it by hand. <code>POST /v1/sessions</code> (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering <code>409 untrusted_checkout</code>; the hub also recognises a checkout spelled in another case on a case-insensitive disk. A satellite running an older swe would ignore the check, so the hub hands an unacknowledged launch whose folder path reads as a PR checkout only to a command stream the satellite opened with <code>checkout_gate=1</code>; otherwise the launch fails with a note to update swe there, even when it was queued before the satellite downgraded. The <code>checkout_gate</code> a satellite reports when it registers only lets <code>POST /v1/sessions</code> refuse such a launch at once. Both routes take <code>trust_checkout: true</code> as the owner's explicit word to go ahead anyway; no client sends it yet. <code>GET /v1/pulls/&lt;o&gt;/&lt;r&gt;/&lt;n&gt;</code> gains <code>checkout_trusted</code>, so a client can warn before it opens, and <code>cross_repository</code> and <code>head_owner</code>, which <code>swe gh pr view --json</code> now reports too.</p>
 </li>
 </ul>
-<h2 id="124---2026-11-15" class="release"><span><a class="anchor" href="#124---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.4">1.2.4</a></span> <time datetime="2026-11-15">15 Nov 2026</time></h2>
+<h2 id="124---unreleased" class="release"><span><a class="anchor" href="#124---unreleased"></a>1.2.4</span> <span class="pill">Not released yet</span></h2>
 <h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
 <ul>
-<li><strong>1.2.4 ships the builds 1.2.3 could not.</strong> The 1.2.3 tag has no
-wheel, DMG or appcast: its release run stopped at two test jobs
-(test stubs the Nix sandbox could not start, and Mac unit tests that
-blocked every test thread on a 3-core runner). Both are test fixes
-with no change to the product, and both checks now run on pull
-requests. Everything listed under 1.2.3 first ships in 1.2.4.</li>
+<li><strong>1.2.4 is not released yet, and 1.2.2 is the newest release you can
+install.</strong> 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
+could not, but no <code>v1.2.4</code> tag was pushed, so it has no wheel, DMG or
+appcast either. The 1.2.3 tag has none because its release run
+stopped at two test jobs (test stubs the Nix sandbox could not start,
+and Mac unit tests that blocked every test thread on a 3-core
+runner). Both are test fixes with no change to the product, and both
+checks now run on pull requests. Everything listed under 1.2.3 and
+under Unreleased first ships in the next release.</li>
 </ul>
 <h2 id="123---2026-11-15" class="release"><span><a class="anchor" href="#123---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.3">1.2.3</a></span> <time datetime="2026-11-15">15 Nov 2026</time></h2>
 <h3 id="added-1"><a class="anchor" href="#added-1"></a>Added</h3>
