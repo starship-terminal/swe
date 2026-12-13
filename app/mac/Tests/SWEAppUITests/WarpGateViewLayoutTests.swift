@@ -38,7 +38,7 @@ enum WarpGateSample {
     /// Hosted services warp-gate signs in to (G37): one signed in, one not.
     static let wispr = WarpGateService(
         id: "pd__wispr", title: "Wispr Flow", description: "Dictation history and custom words in Wispr Flow.",
-        category: "productivity", source: "builtin", state: "running", tools: 12, reads: "allow", writes: "ask",
+        category: "productivity", source: "builtin", state: "running", tools: 4, reads: "allow", writes: "ask",
         signedIn: true, signedInAt: 1765584000, kind: "hosted", auth: "oauth", developer: "Wispr",
         homepage: "https://wisprflow.ai", host: "api.wisprflow.ai")
     static let asana = WarpGateService(
