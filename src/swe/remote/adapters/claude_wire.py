@@ -564,7 +564,9 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
     A path argument is shown by :func:`display_path` against ``cwd``
     and ``home`` (both empty: as given); a command is never touched.
     Glob and Grep show their pattern, then the folder when it is not
-    the session's own (``Grep · TODO in src``)."""
+    the session's own (``Grep · TODO in src``). Past ``_SUMMARY_LIMIT``
+    a path loses its middle (its first folder and its file name stay)
+    and a search loses the end of its pattern (its folder stays)."""
     detail = ""
     is_path = False
     if isinstance(tool_input, dict):
@@ -575,10 +577,15 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
             if name == "Glob":
                 detail = display_path(detail, cwd, home)
             where = tool_input.get("path")
+            scope = ""
             if isinstance(where, str) and where.strip():
                 where = display_path(where.strip(), cwd, home)
                 if where != ".":
-                    detail = f"{detail} in {where}"
+                    scope = f" in {_middle(where, _SUMMARY_LIMIT // 2)}"
+            room = _SUMMARY_LIMIT - len(f"{name} · ") - len(scope)
+            if len(detail) > room and room > 1:
+                detail = detail[:room - 1] + "…"
+            detail += scope
         else:
             for key in _SUMMARY_KEYS:
                 value = tool_input.get(key)
@@ -598,10 +605,18 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
     if len(text) <= _SUMMARY_LIMIT:
         return text
     if is_path and len(name) < _SUMMARY_LIMIT // 2:
-        # A long path loses its middle, never its file name.
-        head = f"{name} · …"
-        return head + text[len(text) - (_SUMMARY_LIMIT - len(head)):]
+        return _middle(text, _SUMMARY_LIMIT)
     return text[:_SUMMARY_LIMIT - 1] + "…"
+
+
+def _middle(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters by its middle: a third from
+    the start (the tool and the first folders), the rest from the end
+    (the file name), so neither the file nor where it sits is lost."""
+    if len(text) <= limit:
+        return text
+    front = (limit - 1) // 3
+    return text[:front] + "…" + text[len(text) - (limit - 1 - front):]
 
 
 def _result_text(content: Any) -> str:
@@ -679,6 +694,9 @@ _SKIP = {"id": "deny", "label": "Skip", "kind": "deny"}
 # multiSelect one, a kind it has no control for).
 QUESTION_ELSEWHERE = ("This view can answer one single-choice question "
                       "only. Answer this one in the terminal, or skip it.")
+# Said under a question answered in words: no client sends words yet.
+QUESTION_IN_WORDS = ("This view cannot send a typed answer yet. Answer it "
+                     "in the terminal, or skip it.")
 
 _DENY_MESSAGE = "The user denied this tool use."
 # What the model reads when a person skips an AskUserQuestion call.
@@ -721,13 +739,16 @@ class Question:
 
     ``form`` is ``choice`` (one single-select question whose options all
     have labels: ``input.requested`` kind choice, one option per label,
-    then Skip), ``text`` (one question answered in words:
-    ``input.requested`` kind text, which a device can only skip today),
-    or ``elsewhere`` (anything else: several questions, a multiSelect
-    one, a kind with no control here; ``approval.requested`` kind
-    question whose only option is Skip, every question and its options
-    in the prompt). ``choices`` maps each offered option id to the label
-    as the model wrote it: the text the answer carries."""
+    then Skip), ``text`` (one question answered in words, with no
+    options: ``approval.requested`` kind question with Skip only and
+    ``QUESTION_IN_WORDS``, since no client sends words yet; an answer
+    that carries words is still taken), or ``elsewhere`` (anything else:
+    several questions, a multiSelect one, a kind with no control here;
+    the same skip-only approval, every question and its options in the
+    prompt). A skip-only request is an approval, not an
+    ``input.requested`` kind text, so a v1 client and the hub's inbox
+    show it and can skip it. ``choices`` maps each offered option id to
+    the label as the model wrote it: the text the answer carries."""
 
     form: str
     prompt: str
@@ -738,9 +759,7 @@ class Question:
         if self.form == "choice":
             return [{"id": oid, "label": _redact_secrets(label)}
                     for oid, label in self.choices.items()] + [dict(_SKIP)]
-        if self.form == "elsewhere":
-            return [dict(_SKIP)]
-        return None  # a text question: the client offers its own Skip
+        return [dict(_SKIP)]
 
 
 def question_request(tool_input: Any) -> Question:
@@ -764,8 +783,9 @@ def question_request(tool_input: Any) -> Question:
             return Question("choice", prompt, key,
                             {f"o{n}": label
                              for n, label in enumerate(labels, 1)})
-        if kind == "text" and labels == []:
-            return Question("text", text, key)
+        if kind == "text" and labels == [] \
+                and one.get("multiSelect") is not True:
+            return Question("text", f"{text}\n\n{QUESTION_IN_WORDS}", key)
     lines = []
     for n, q in enumerate(asked, 1):
         text = _str(q.get("question")).strip() or "(no question text)"
@@ -1342,16 +1362,16 @@ class StreamState:
     def _ask_question(self, rid: str, name: str, tool_input: Any,
                       call_id: str, fed: Fed) -> None:
         """An AskUserQuestion call: put to a device as a question with
-        its options (one single-select question), as a question to
-        answer in words (one text question), or shown whole with only
-        Skip (anything else); never as an Allow that answers nothing."""
+        its options (one single-select question), or shown whole with
+        only Skip (anything else, a question in words included); never
+        as an Allow that answers nothing."""
         asked = question_request(tool_input)
         self.pending[rid] = _Pending(rid, "question", name, tool_input, [],
                                      call_id, question=asked)
         if self.turn is None:
             self._open_turn(fed.events)
         prompt = _redact_secrets(asked.prompt)
-        if asked.form == "elsewhere":
+        if asked.form != "choice":
             self._out(fed.events, ev.approval_requested(
                 self.key, rid, "question", prompt, options=asked.options(),
                 call_id=call_id or None, turn_id=self._tid(),

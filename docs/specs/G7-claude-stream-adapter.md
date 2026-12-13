@@ -83,7 +83,7 @@ What the CLI prints:
 |---|---|
 | `control_response` | none; wakes the call waiting on that request id |
 | `control_request` `can_use_tool` | `approval.requested` (`kind` plan for ExitPlanMode, command for Bash, tool otherwise; `request_id` is the CLI's; options allow, always (only when a suggestion survives session scoping: a Write's lone `setMode` does not), deny; the prompt's path relative to the session's folder, see "Paths"), then `session.state` waiting |
-| `control_request` `can_use_tool` for AskUserQuestion | `input.requested` kind `choice` (one single-select question) or `text` (one free-text question), or `approval.requested` kind `question` with Skip only (anything else); then `session.state` waiting. See "AskUserQuestion" |
+| `control_request` `can_use_tool` for AskUserQuestion | `input.requested` kind `choice` (one single-select question), or `approval.requested` kind `question` with Skip only (anything else); then `session.state` waiting. See "AskUserQuestion" |
 | `control_cancel_request` | `approval.resolved` `source: harness` (nothing when a steer already retired it) |
 | `system` `session_state_changed` `running` | `turn.started` + `session.state` running when no turn is open (a turn the CLI started itself) |
 | `system` `session_state_changed` `requires_action` | `session.state` waiting |
@@ -342,8 +342,12 @@ without an answer (`ask_question_multi`).
 | The call asks | Event | Options | Answers the adapter sends |
 |---|---|---|---|
 | one question, single-select, every option labelled | `input.requested` kind `choice`; prompt the question, then each option's description | `o1`..`oN` (the labels, redacted), then `deny` "Skip" | the option's label as the model wrote it; typed words (`Answer.text`) as they are |
-| one question of kind `text` | `input.requested` kind `text` (the client's own Skip and "cannot send a typed answer yet") | none | typed words only |
+| one question of kind `text`, no options | `approval.requested` kind `question`; prompt the question and "This view cannot send a typed answer yet. Answer it in the terminal, or skip it." | `deny` "Skip" only | typed words (`Answer.text`), when a client can send them |
 | anything else: several questions, multiSelect, kind `number`, an unlabelled option | `approval.requested` kind `question`; prompt every question, its options, and "This view can answer one single-choice question only. Answer this one in the terminal, or skip it." | `deny` "Skip" only | none: only Skip |
+
+A skip-only question is an approval, not an `input.requested` kind
+`text`: `runtime.v1` has no frame for the latter, so a v1 client (and
+the hub's inbox) would not show it and could not skip it.
 
 Skip (decision `deny`, or option `deny`) denies with `QUESTION_SKIPPED`
 or the answer's own text. An allow with no option and no words, or an
@@ -364,7 +368,9 @@ message. It applies to `file_path`, `notebook_path` and `path`
 arguments; Glob and Grep show their pattern, then ` in <folder>` when
 the folder is not the session's (a Glob pattern that is an absolute
 path is shortened too); a Bash command is never touched. A summary over
-160 characters loses the middle of its path, never the file name. Only
+160 characters loses the middle of its path: a third from the start
+(the first folders) and the rest from the end (the file name) stay. A
+search too long loses the end of its pattern, never its folder. Only
 the text changes: `tool.started`'s `input` keeps the whole path, and
 that is what the client's Details shows. `tool_summary` takes `cwd` and
 `home`; every adapter's state (`SessionCore`, `StreamState`) is given

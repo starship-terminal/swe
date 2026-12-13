@@ -2050,8 +2050,8 @@ class TestQuestions(unittest.TestCase):
             with self.subTest(questions=questions):
                 st = self.state()
                 ev, = self.ask(st, questions)
-                self.assertEqual(ev["data"]["prompt"],
-                                 questions[0]["question"].strip())
+                self.assertTrue(ev["data"]["prompt"].startswith(
+                    questions[0]["question"].strip()))
                 answer = Answer(option_id="o1") if "options" in questions[0] \
                     else Answer(text="Ada")
                 reply, _ = st.answer("q1", answer)
@@ -2062,15 +2062,22 @@ class TestQuestions(unittest.TestCase):
     def test_a_text_question_is_answered_in_words_or_skipped(self):
         st = self.state()
         ev, = self.ask(st, [{"question": "Your name?", "kind": "text"}])
-        self.assertEqual(ev["type"], "input.requested")
-        self.assertEqual(ev["data"]["kind"], "text")
-        self.assertIsNone(ev["data"].get("options"),
-                          "the client offers its own Skip")
+        # An approval with Skip only, not input.requested kind text: a
+        # v1 client gets no frame for that, and could not skip it.
+        self.assertEqual(ev["type"], "approval.requested")
+        self.assertEqual(ev["data"]["kind"], "question")
+        self.assertEqual(ev["data"]["prompt"],
+                         f"Your name?\n\n{wire.QUESTION_IN_WORDS}")
+        self.assertEqual([o["id"] for o in ev["data"]["options"]], ["deny"])
         with self.assertRaises(ValueError):
             st.answer("q1", Answer(decision="allow"))
         reply, _ = st.answer("q1", Answer(text="Ada"))
         self.assertEqual(self.body(reply)["updatedInput"]["answers"],
                          {"Your name?": "Ada"})
+        st2 = self.state()
+        self.ask(st2, [{"question": "Your name?", "kind": "text"}])
+        reply, _ = st2.answer("q1", Answer(decision="deny"))
+        self.assertEqual(self.body(reply)["behavior"], "deny")
 
     def test_what_falls_back_to_skip_only(self):
         for questions in (
@@ -2080,6 +2087,7 @@ class TestQuestions(unittest.TestCase):
                   "max": 3}],
                 [{"question": "Which?", "options": [{"label": "A"}, {}]}],
                 [{"question": "Which?", "kind": "text", "options": [{}]}],
+                [{"question": "Which?", "kind": "text", "multiSelect": True}],
                 [{"question": "", "options": [{"label": "A"}]}],
                 self.ONE + self.ONE, [], "not a list"):
             with self.subTest(questions=questions):
@@ -2091,6 +2099,8 @@ class TestQuestions(unittest.TestCase):
                                  ["deny"])
                 self.assertTrue(ev["data"]["prompt"].endswith(
                     wire.QUESTION_ELSEWHERE))
+                with self.assertRaises(ValueError):
+                    st.answer("q1", Answer(text="words"))
                 self.assertEqual(events.validate(ev), [])
                 with self.assertRaises(ValueError):
                     st.answer("q1", Answer(decision="allow"))
@@ -2219,6 +2229,31 @@ class TestDisplayPath(unittest.TestCase):
             "Read", {"file_path": "/w/proj/calc.py"}),
             "Read · /w/proj/calc.py", "no folder given: as it was")
 
+    def test_long_summaries_keep_what_tells_them_apart(self):
+        deep = "a/" * 90
+        for first in ("alpha", "beta"):
+            with self.subTest(first=first):
+                shown = wire.tool_summary(
+                    "Edit", {"file_path": f"/w/proj/{first}/{deep}f.py"},
+                    cwd="/w/proj")
+                self.assertEqual(len(shown), 160)
+                self.assertTrue(shown.startswith(f"Edit · {first}/"))
+                self.assertTrue(shown.endswith("/a/f.py"))
+                self.assertIn("…", shown)
+        for where in ("/w/proj/src", "/w/proj/tests"):
+            with self.subTest(where=where):
+                shown = wire.tool_summary(
+                    "Grep", {"pattern": "x" * 300, "path": where},
+                    cwd="/w/proj")
+                self.assertLessEqual(len(shown), 160)
+                self.assertTrue(shown.endswith(
+                    f"… in {where.rsplit('/', 1)[1]}"))
+        far = wire.tool_summary("Glob", {"pattern": "*.py",
+                                         "path": "/x/" + "b/" * 80 + "c"})
+        self.assertLessEqual(len(far), 160)
+        self.assertTrue(far.startswith("Glob · *.py in /x/"))
+        self.assertTrue(far.endswith("/b/c"))
+
     def test_cards_and_approvals_show_short_paths(self):
         st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
                               cwd="/w/proj", home="/h")
@@ -2236,8 +2271,10 @@ class TestDisplayPath(unittest.TestCase):
                                     "tool_use_id": "tu1"}}).events
         started = [e for e in out if e["type"] == "tool.started"][0]["data"]
         asked = [e for e in out if e["type"] == "approval.requested"][0]
-        # Too long for a card: the middle goes, the file name stays.
-        self.assertTrue(started["summary"].startswith("Write · …deep/"))
+        # Too long for a card: the middle goes, the first folder and
+        # the file name stay.
+        self.assertTrue(started["summary"].startswith("Write · deep/deep/"))
+        self.assertIn("…", started["summary"])
         self.assertTrue(started["summary"].endswith("/deep/scratch.txt"))
         self.assertLessEqual(len(started["summary"]), 160)
         self.assertNotIn("/w/proj", started["summary"])
