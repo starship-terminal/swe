@@ -369,6 +369,7 @@ struct WarpGateBoardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             WarpGateStrip(phase: phase, status: status, connections: services?.connected,
+                          connectionsMode: services?.mode,
                           connectedSummary: services.map { $0.connectedSummary(enabled: status?.enabled ?? false) },
                           applying: applying, connecting: connecting, syncOwed: syncOwed, owedNote: owedNote,
                           harnessFailure: harnessFailure, harnessNotice: harnessNotice, actions: actions)
@@ -663,6 +664,8 @@ struct WarpGateStrip: View {
     /// One row per harness a hub sync writes to; nil until the services
     /// are read.
     var connections: [WarpGateConnection]?
+    /// The mode the services read reported, which the rows belong to.
+    var connectionsMode: String?
     /// "2 connected"; nil until the services are read.
     var connectedSummary: String?
     /// A change is being made and synced.
@@ -691,9 +694,13 @@ struct WarpGateStrip: View {
         }
     }
 
-    /// Whether harness files hold the one entry.
+    /// Whether harness files hold the one entry. The connection rows come
+    /// from the services read, so its mode decides, as it does for the
+    /// summary beside them; the status read's mode stands in before it.
     private var single: Bool {
-        (status?.enabled ?? false) && status?.mode == WarpGate.single
+        let enabled = status?.enabled ?? false
+        if connections != nil { return enabled && connectionsMode == WarpGate.single }
+        return enabled && status?.mode == WarpGate.single
     }
 
     var body: some View {

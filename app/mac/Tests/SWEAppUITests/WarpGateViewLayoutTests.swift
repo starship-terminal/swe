@@ -279,6 +279,9 @@ enum OffscreenRender {
                                                           WarpGateSample.wispr, WarpGateSample.asana],
                                                      off: [WarpGateSample.notes, WarpGateSample.figma],
                                                      connected: WarpGateSample.allConnected)),
+        // The status read said per_server, the services read, newer, says single.
+        BoardState(name: "modes-differ-between-reads", phase: .on,
+                   status: WarpGateSample.status(mode: WarpGate.perServer), services: WarpGateSample.services()),
         BoardState(name: "per-server-mode", phase: .on, status: WarpGateSample.status(mode: WarpGate.perServer),
                    services: WarpGateSample.services(mode: WarpGate.perServer)),
         BoardState(name: "own-copies-folded", phase: .on, status: WarpGateSample.status,
