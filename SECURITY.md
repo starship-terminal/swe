@@ -65,9 +65,12 @@ repo's owner is the author's login, ignoring case). A trusted author's PR
 whose branch sits in someone else's fork, or in a deleted fork, does not
 count: that fork's owner can still push. For any other PR, or one it
 can't read, the client must send `trust_checkout: true` as the owner's
-explicit word. Review such a PR by
-hand instead: `swe gh pr worktree <n> --repo=<owner/repo>` makes the
-checkout without starting anything. See
+explicit word. A satellite enforces the same rule on its own checkouts
+only once its swe has the check (it reports `checkout_gate` when it
+registers); for an older satellite the hub refuses any unacknowledged
+launch whose folder path reads as a PR checkout, so keep satellites
+updated. Review such a PR by hand instead: `swe gh pr worktree <n>
+--repo=<owner/repo>` makes the checkout without starting anything. See
 [docs/remote-control.md](docs/remote-control.md).
 
 `~/.config/swe` was the root before 0.2.7. A machine upgraded from it may still

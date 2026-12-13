@@ -35,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from swe.github import cli as ghcli
+from swe.github import manage
 from swe.github import pulls as gh_pulls
 from swe.github import shared as github_shared
 from swe.paths import atomic_write_text, read_json_dict, remote_dir_for
@@ -2894,9 +2895,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if not self._require_machine(device_id, mid, bind=True):
                 return
+            # checkout_gate is written on every register, true only when
+            # this register says so: upsert merges into the stored row,
+            # and a satellite downgraded to a build without the gate
+            # must not keep a true from its newer past.
             catalog_mod.upsert_machine(
                 self._state.home,
-                {**machine, "last_seen_at": time.time()},
+                {**machine, "last_seen_at": time.time(),
+                 "checkout_gate": machine.get("checkout_gate") is True},
             )
             # ``message_delta`` tells the satellite this hub publishes
             # its deltas live instead of journaling them; an older hub
@@ -3282,6 +3288,22 @@ class _Handler(BaseHTTPRequestHandler):
                 row, harness, cmd["provider"])
             if blocked:
                 self._send_error(422, "unsupported_provider", blocked)
+                return
+            # A satellite whose build has no PR-checkout gate would start
+            # the harness whatever the PR. The hub can't see its disk, so
+            # a cwd that reads as one of its PR checkouts is refused here
+            # unless the owner acknowledged it; a satellite that reports
+            # checkout_gate decides for itself.
+            if not cmd["trust_checkout"] \
+                    and not catalog_mod.reads_checkout_gate(row) \
+                    and manage.looks_like_pr_checkout(cwd):
+                name = str(row.get("name") or machine)
+                self._send_error(409, "untrusted_checkout", (
+                    f"Not started: {cwd} looks like a pull request "
+                    f"checkout, and the swe on {name} is too old to "
+                    "check whether the PR is safe to open. Update swe "
+                    f"on {name}, or launch again with the owner's "
+                    "acknowledgement (trust_checkout)."))
                 return
             launch_id = state.new_launch(
                 machine, harness, cwd,

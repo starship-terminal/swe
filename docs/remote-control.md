@@ -681,7 +681,7 @@ GET  /v1/ssh                         SSH console setup: user, port, listening, h
 POST /v1/ssh/key                     {public_key} ("" clears) → stored on the device, authorized_keys synced
 
 # satellite credentials only, each bound to one machine id
-POST /v1/agent/register              {machine} → binds the credential to machine.id (never the hub's own)
+POST /v1/agent/register              {machine} → binds the credential to machine.id (never the hub's own); machine.checkout_gate: true says the satellite gates PR-checkout launches
 GET  /v1/agent/commands?machine=     SSE stream of commands queued for that machine
 POST /v1/agent/events                {machine_id, events[]} the satellite's transcript events
 POST /v1/agent/catalog               {machine_id, rows[], slash?} the satellite's session rows
@@ -1007,10 +1007,27 @@ with `409
 untrusted_checkout` before any keeper, ACP or tmux launch, with a note
 naming the review-by-hand route. `trust_checkout: true` (a strict bool,
 false when absent) is the owner's word that the launch may go ahead
-anyway. Any other folder is launched without a `gh` read. A satellite
-runs the same check on its own `~/.swe/worktrees` when its `launch`
-command arrives (the hub passes `trust_checkout` along) and fails the
-launch with the same note.
+anyway. Any other folder is launched without a `gh` read. The hub
+finds a PR checkout by walking the folder's parents to the worktrees
+folder on disk (same device and inode) as well as by comparing real
+paths, so a spelling in another case on a case-insensitive disk still
+counts. A satellite runs the same check on its own `~/.swe/worktrees`
+when its `launch` command arrives (the hub passes `trust_checkout`
+along) and fails the launch with the same note. A satellite with the
+check says so when it registers (`checkout_gate: true` in the
+`machine` body of `POST /v1/agent/register`, stored on its machine
+row; every register rewrites it, so a downgraded satellite loses it).
+An older satellite would ignore `trust_checkout` and start the
+harness, so for one whose row lacks `checkout_gate` the hub refuses,
+with `409 untrusted_checkout` and nothing queued, an unacknowledged
+launch whose `cwd` reads as a PR checkout there: a
+`.swe/worktrees/<owner>__<repo>-pr<n>` run of path components, matched
+as text after `..` is folded and ignoring case, since the hub can't see
+that disk. Its note reads "Not started: <cwd> looks like a pull request
+checkout, and the swe on <machine> is too old to check whether the PR
+is safe to open. Update swe on <machine>, or launch again with the
+owner's acknowledgement (trust_checkout)." Every other launch to a
+satellite is forwarded as before.
 
 Optional `model` and `effort` ride every launch route — `POST
 /v1/sessions`, `POST /v1/issues/resolve`, `POST

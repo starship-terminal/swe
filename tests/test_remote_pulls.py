@@ -873,7 +873,8 @@ class TestSessionLaunchGate(_Base):
         from swe.remote import catalog as catalog_mod
 
         catalog_mod.upsert_machine(self.srv.home, {
-            "id": "sat", "name": "sat", "launchable": ["claude"]})
+            "id": "sat", "name": "sat", "launchable": ["claude"],
+            "checkout_gate": True})
         queued = []
         with patch.object(self.srv.state, "queue_command",
                           side_effect=lambda *a: queued.append(a) or 1):
@@ -886,6 +887,63 @@ class TestSessionLaunchGate(_Base):
                 self.assertEqual(status, 202, data)
         self.assertEqual([q[3]["trust_checkout"] for q in queued],
                          [False, True])
+
+    def test_an_old_satellite_gets_no_unacknowledged_pr_launch(self):
+        """A satellite that doesn't report ``checkout_gate`` would start
+        the harness whatever the PR: the hub refuses a cwd that reads as
+        one of its PR checkouts unless the owner acknowledged it. A gated
+        satellite, an acknowledged launch and any other folder are
+        forwarded as before."""
+        from swe.remote import catalog as catalog_mod
+
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": "old", "name": "old-mbp", "launchable": ["claude"]})
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": "new", "name": "new-mbp", "launchable": ["claude"],
+            "checkout_gate": True})
+        pr_cwd = "/Users/u/.swe/worktrees/o__r-pr5/pkg"
+        cases = [
+            ("old", pr_cwd, None, False),
+            ("old", pr_cwd, False, False),
+            ("old", "/home/u/.SWE/Worktrees/O__R-PR5", None, False),
+            ("old", "/home/u/x/../.swe/worktrees/o__r-pr5", None, False),
+            ("old", pr_cwd, True, True),
+            ("old", "/Users/u/src/app", None, True),
+            ("old", "/Users/u/.swe/worktrees/o__r-issue5", None, True),
+            ("new", pr_cwd, None, True),
+            ("new", pr_cwd, False, True),
+        ]
+        for machine, cwd, ack, forwarded in cases:
+            queued = []
+            body = {"harness": "claude", "prompt": "hi", "cwd": cwd,
+                    "machine": machine}
+            if ack is not None:
+                body["trust_checkout"] = ack
+            before = len(self.srv.state.launches)
+            with self.subTest(machine=machine, cwd=cwd, ack=ack), \
+                 patch.object(self.srv.state, "queue_command",
+                              side_effect=lambda *a: queued.append(a) or 1), \
+                 patch("swe.github.pulls.fetch") as fetch:
+                status, data = self.srv.request(
+                    "POST", "/v1/sessions", body=body, headers=self.hdr)
+                reply = json.loads(data)
+                fetch.assert_not_called()
+                if forwarded:
+                    self.assertEqual(status, 202, reply)
+                    self.assertEqual(len(queued), 1)
+                    self.assertIs(queued[0][3]["trust_checkout"], ack is True)
+                    continue
+                self.assertEqual((status, reply["error"]["code"]),
+                                 (409, "untrusted_checkout"), reply)
+                self.assertEqual(
+                    reply["error"]["message"],
+                    f"Not started: {cwd} looks like a pull request "
+                    "checkout, and the swe on old-mbp is too old to check "
+                    "whether the PR is safe to open. Update swe on "
+                    "old-mbp, or launch again with the owner's "
+                    "acknowledgement (trust_checkout).")
+                self.assertEqual(queued, [])
+                self.assertEqual(len(self.srv.state.launches), before)
 
 
 class TestCheckoutTrust(unittest.TestCase):

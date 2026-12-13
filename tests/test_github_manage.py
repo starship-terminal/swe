@@ -177,6 +177,44 @@ class TestPrCheckoutOf(_Base):
             with self.subTest(cwd=cwd):
                 self.assertIsNone(manage.pr_checkout_of(cwd, self.home))
 
+    def test_another_case_on_a_case_insensitive_disk_counts(self):
+        """macOS's default disk opens ``.SWE/Worktrees/O__R-PR5`` as the
+        same folder, and realpath keeps the case it was given: the
+        inode walk still finds the checkout."""
+        path = Path(manage.pr_worktree_path("o/r", 5, self.home))
+        (path / "pkg").mkdir(parents=True)
+        rel = path.relative_to(self.home)
+        upper = self.home / str(rel).upper() / "PKG"
+        if not upper.is_dir():
+            self.skipTest("this disk is case-sensitive")
+        self.assertEqual(manage.pr_checkout_of(str(upper), self.home),
+                         ("O/R", 5))
+
+
+class TestLooksLikePrCheckout(unittest.TestCase):
+    """The hub's string check on a satellite's ``cwd``: it can't stat
+    that disk, so it reads the path as text."""
+
+    def test_pr_checkout_paths(self):
+        for cwd in ("/Users/u/.swe/worktrees/o__r-pr5",
+                    "/Users/u/.swe/worktrees/o__r-pr5/",
+                    "/home/u/.swe/worktrees/acme-co__my__repo-pr12/src",
+                    "/home/u/.SWE/WORKTREES/O__R-PR5",
+                    "/home/u/x/../.swe/worktrees/o__r-pr5",
+                    "//home//u/.swe/worktrees/o__r-pr5"):
+            with self.subTest(cwd=cwd):
+                self.assertTrue(manage.looks_like_pr_checkout(cwd))
+
+    def test_other_paths(self):
+        for cwd in ("/", "/Users/u/src/app", "/Users/u/.swe/worktrees",
+                    "/Users/u/.swe/worktrees/o__r-issue5",
+                    "/Users/u/.swe/worktrees/o__r-pr5/../o__r-issue5",
+                    "/Users/u/worktrees/o__r-pr5",
+                    "/Users/u/.swe/data/o__r-pr5",
+                    "/Users/u/.swe/worktrees/o_x__r-pr5"):
+            with self.subTest(cwd=cwd):
+                self.assertFalse(manage.looks_like_pr_checkout(cwd))
+
 
 if __name__ == "__main__":
     unittest.main()

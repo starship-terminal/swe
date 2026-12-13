@@ -688,6 +688,23 @@ class TestAgentRoutes(unittest.TestCase):
         row = catalog_mod.load_machines(self.srv.home)[self.mid]
         self.assertEqual(row["name"], "mbp")
 
+    def test_register_stores_checkout_gate_only_while_reported(self):
+        """``checkout_gate`` lands on the machine row from the register
+        body, and a later register without it (a downgraded satellite)
+        writes false rather than keeping the old true."""
+        for body, want in (({"checkout_gate": True}, True), ({}, False),
+                           ({"checkout_gate": "yes"}, False),
+                           ({"checkout_gate": True}, True)):
+            with self.subTest(body=body):
+                status, _ = self.srv.request(
+                    "POST", "/v1/agent/register",
+                    {"machine": {"id": self.mid, "name": "mbp", **body}},
+                    headers=self.srv.sat_auth)
+                self.assertEqual(status, 200)
+                row = catalog_mod.load_machines(self.srv.home)[self.mid]
+                self.assertIs(row["checkout_gate"], want)
+                self.assertIs(catalog_mod.reads_checkout_gate(row), want)
+
     def test_register_requires_id(self):
         status, _ = self.srv.request(
             "POST", "/v1/agent/register", {"machine": {}},
@@ -1597,6 +1614,19 @@ class TestAgentEdges(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Provider visibility", note)
         ln.assert_not_called()
+
+    def test_register_body_reports_the_checkout_gate(self):
+        """The hub forwards an unacknowledged launch into a PR checkout
+        only to a satellite that says it gates one itself."""
+        ag = self._agent()
+        sent = []
+        with patch.object(agent_mod, "_post",
+                          side_effect=lambda hub, path, cred, body:
+                          sent.append((path, body)) or (200, {})):
+            self.assertTrue(ag._register())
+        path, body = sent[0]
+        self.assertEqual(path, "/v1/agent/register")
+        self.assertIs(body["machine"]["checkout_gate"], True)
 
     def test_execute_launch_gates_a_pr_checkout(self):
         """A satellite's own ``~/.swe/worktrees`` PR checkout starts no

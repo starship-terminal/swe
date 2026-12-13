@@ -354,29 +354,74 @@ def pr_worktree_path(repo: str, number, home: Path | None = None) -> str:
 
 # ``pr_worktree_path``'s folder name read back: a GitHub owner has no
 # "_", so the first "__" splits it from the repo name, and the greedy
-# name leaves the last "-pr<n>" for the number.
-_PR_FOLDER_RE = re.compile(r"([A-Za-z0-9-]+)__(.+)-pr([0-9]{1,9})")
+# name leaves the last "-pr<n>" for the number. Matched without regard
+# to case: on a case-insensitive disk (macOS's default) "O__R-PR5"
+# opens the same folder as "o__r-pr5".
+_PR_FOLDER_RE = re.compile(r"([A-Za-z0-9-]+)__(.+)-pr([0-9]{1,9})",
+                           re.IGNORECASE)
+
+
+def _pr_folder(name: str) -> tuple[str, int] | None:
+    match = _PR_FOLDER_RE.fullmatch(name)
+    if match is None:
+        return None
+    return f"{match.group(1)}/{match.group(2)}", int(match.group(3))
 
 
 def pr_checkout_of(cwd: str, home: Path | None = None
                    ) -> tuple[str, int] | None:
     """``(owner/repo, number)`` when ``cwd`` is a ``pr_worktree``
     checkout under the home's ``~/.swe/worktrees``, or a folder inside
-    one; else None. Paths are compared real, so a symlinked spelling
-    of the same folder still counts."""
-    root = os.path.realpath(str(worktrees_dir(home)))
+    one; else None.
+
+    Two checks, either enough: the real paths compared as text (a
+    symlinked spelling, or a folder not made yet), and the folder
+    found by walking ``cwd``'s parents to the one that IS the
+    worktrees folder on disk (same device and inode), which also
+    catches a spelling in another case on a case-insensitive disk."""
+    root_text = os.path.realpath(str(worktrees_dir(home)))
     here = os.path.realpath(cwd)
     try:
-        rel = os.path.relpath(here, root)
+        rel = os.path.relpath(here, root_text)
     except ValueError:
+        rel = ".."
+    if not (rel in (".", "..") or rel.startswith(".." + os.sep)
+            or os.path.isabs(rel)):
+        found = _pr_folder(rel.split(os.sep, 1)[0])
+        if found is not None:
+            return found
+    try:
+        root = os.stat(root_text)
+    except OSError:
         return None
-    if rel == "." or rel == ".." or rel.startswith(".." + os.sep) \
-            or os.path.isabs(rel):
-        return None
-    match = _PR_FOLDER_RE.fullmatch(rel.split(os.sep, 1)[0])
-    if match is None:
-        return None
-    return f"{match.group(1)}/{match.group(2)}", int(match.group(3))
+    child = here
+    while True:
+        parent = os.path.dirname(child)
+        if parent == child:
+            return None
+        try:
+            st = os.stat(parent)
+        except OSError:
+            child = parent
+            continue
+        if (st.st_dev, st.st_ino) == (root.st_dev, root.st_ino):
+            return _pr_folder(os.path.basename(child))
+        child = parent
+
+
+def looks_like_pr_checkout(cwd: str) -> bool:
+    """Whether ``cwd``, a path on ANOTHER machine's disk, reads as a
+    ``pr_worktree`` checkout there (or a folder inside one): a
+    ``.swe/worktrees/<owner>__<repo>-pr<n>`` run of components, matched
+    as text after ``..`` is folded, ignoring case. The hub can't stat a
+    satellite's disk, so this is only a string check: a symlink there
+    that leads into a checkout is not seen."""
+    parts = [p for p in os.path.normpath(str(cwd)).split("/") if p]
+    for i in range(len(parts) - 2):
+        if parts[i].lower() == ".swe" and parts[i + 1].lower() == "worktrees" \
+                and _pr_folder(parts[i + 2]) is not None:
+            return True
+    return False
 
 
 def pr_worktree(repo: str, number: str, home: Path | None = None) -> gh.GhResult:
