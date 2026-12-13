@@ -1891,6 +1891,23 @@ class TestAgentEdges(unittest.TestCase):
         self.assertEqual(calls[0][3]["machine_id"], ag.machine_id)
         self.assertEqual(calls[0][3]["loading_harnesses"], [])
 
+    def test_push_catalog_sends_rows_and_loading_from_one_read(self):
+        # A keeper launch's refresh can land between two reads; the push
+        # takes the pair from one (under the catalog lock).
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        pair = ([{"key": "codex:x"}], ["claude"])
+        ag.catalog.rows_and_loading = lambda: pair
+        ag.catalog.loading_harnesses = lambda: ["read apart"]
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["rows"], [{"key": "codex:x"}])
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["claude"])
+
     def test_push_catalog_names_harnesses_this_machine_hasnt_read(self):
         from swe.sessions import failures
         ag = self._agent()
@@ -1914,6 +1931,7 @@ class TestAgentEdges(unittest.TestCase):
         rows = [{"key": f"k{i}", "title": "t" * 100_000}
                 for i in range(60)]
         ag.catalog.refresh = lambda: rows
+        ag.catalog.rows_and_loading = lambda: (rows, [])
         ag._refresh_launchable = lambda: False
         sent = []
 
