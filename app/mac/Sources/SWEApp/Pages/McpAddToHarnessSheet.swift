@@ -25,11 +25,14 @@ struct McpAddToHarnessSheet: View {
     /// from the sheet leaves its list.
     private var board: McpHarnessBoard? {
         guard case .loaded(let everything) = app.mcp.state else { return nil }
+        return McpHarnessBoard.make(servers: everything.withoutGatewayEntry.servers, harness: harness, gateway: gateway)
+    }
+
+    private var gateway: McpGatewayFacts {
         let warp = app.warpGate
-        let facts = warp.phase == .loading
+        return warp.phase == .loading
             ? McpGatewayFacts.loading
             : McpGatewayFacts(status: warp.status, services: warp.services, phase: warp.phase, single: warp.isSingle)
-        return McpHarnessBoard.make(servers: everything.withoutGatewayEntry.servers, harness: harness, gateway: facts)
     }
 
     /// Catalogue entries not in the hub: what the gateway pane can install.
@@ -42,7 +45,7 @@ struct McpAddToHarnessSheet: View {
         defer { busy.remove(candidate.id) }
         do {
             let result = try await app.swe.mcpSetEnabled(true, server: candidate.server.name, in: [harness])
-            await app.mcp.load(swe: app.swe, for: app.swePath, health: app.mcp.hasHealth)
+            await app.mcp.reload(swe: app.swe, for: app.swePath)
             if !result.failedIn.isEmpty { errors[candidate.id] = "\(candidate.title) stayed out of \(HarnessMark(harness).name)." }
         } catch {
             errors[candidate.id] = error.localizedDescription
@@ -54,7 +57,8 @@ struct McpAddToHarnessSheet: View {
         switch app.mcp.state {
         case .idle, .loading: .loading
         case .failed(let message): .failed(message)
-        case .loaded: .loaded
+        case .loaded(let everything):
+            gateway.waits(for: everything.withoutGatewayEntry.servers) ? .loading : .loaded
         }
     }
 
@@ -63,7 +67,7 @@ struct McpAddToHarnessSheet: View {
             harness: harness, load: load, candidates: board?.candidates ?? [], catalogueCount: catalogueCount,
             query: $query, category: $category, busy: busy, errors: errors,
             add: { candidate in Task { await add(candidate) } },
-            retry: { Task { await app.mcp.load(swe: app.swe, for: app.swePath, health: app.mcp.hasHealth) } },
+            retry: { Task { await app.mcp.reload(swe: app.swe, for: app.swePath) } },
             showCatalogue: showCatalogue,
             openServer: { server in dismiss(); openServer(server) },
             done: { dismiss() })

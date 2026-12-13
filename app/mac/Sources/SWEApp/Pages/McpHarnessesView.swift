@@ -171,6 +171,11 @@ struct McpHarnessesPaneView: View {
         if let board {
             VStack(alignment: .leading, spacing: 16) {
                 header(board)
+                if let note = board.gatewayNote {
+                    Label(note, systemImage: "exclamationmark.triangle")
+                        .font(Theme.caption).foregroundStyle(Theme.warningText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if board.given.isEmpty {
                     EmptyCard(text: "No servers are given to \(HarnessMark(board.harness).name) yet.",
                               icon: "powerplug", actionTitle: "Add servers", action: actions.add)
@@ -323,7 +328,7 @@ struct McpHarnessRowView: View {
                             }
                             if let tag = row.tag { tagChip(tag) }
                         }
-                        Text(row.route.detail)
+                        Text(row.detail)
                             .font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
                     }
                     Spacer(minLength: 8)
@@ -355,7 +360,7 @@ struct McpHarnessRowView: View {
     }
 
     private var accessibilityTitle: String {
-        [row.title, row.route.detail, row.tag?.title].compactMap { $0 }.joined(separator: ", ")
+        [row.title, row.detail, row.tag?.title].compactMap { $0 }.joined(separator: ", ")
     }
 
     /// What `Check health` found, once it has run.
@@ -493,6 +498,9 @@ struct McpHarnessesView: View {
     @State private var busy: Set<String> = []
     @State private var error: String?
     @State private var addingTo: McpAddTarget?
+    /// When mcp.json last changed, as the last read saw it: a change the
+    /// pane's own switch made is read once, by the switch.
+    @State private var seenStamp: Date?
 
     private var model: McpModel { app.mcp }
 
@@ -523,7 +531,9 @@ struct McpHarnessesView: View {
         defer { busy.remove(row.id) }
         do {
             let result = try await app.swe.mcpSetEnabled(on, server: row.server.name, in: [harness])
-            await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+            // The write moved mcp.json: the watcher below need not read it again.
+            seenStamp = Self.hubStamp()
+            await model.reload(swe: app.swe, for: app.swePath)
             if !result.failedIn.isEmpty {
                 error = "\(HarnessMark(harness).name): \(row.title) stayed \(on ? "off" : "on")"
             }
@@ -548,7 +558,7 @@ struct McpHarnessesView: View {
                 open: open,
                 add: { addingTo = state.selected.map { McpAddTarget(harness: $0) } },
                 showGateway: showGateway,
-                retry: { Task { await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth) } }))
+                retry: { Task { await model.reload(swe: app.swe, for: app.swePath) } }))
             .onChange(of: state.selected) { old, _ in
                 // Not while the first read picks the harness.
                 guard old != nil else { return }
@@ -564,8 +574,12 @@ struct McpHarnessesView: View {
                 let swe = AppHome.url().appending(path: ".swe")
                 // Every change reloads, a switch's own included: a newer
                 // read wins over one still probing, so no change is lost.
+                seenStamp = Self.hubStamp()
                 for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" }) {
-                    await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    let stamp = Self.hubStamp()
+                    guard stamp != seenStamp else { continue }
+                    seenStamp = stamp
+                    await model.reload(swe: app.swe, for: app.swePath)
                     await app.warpGate.load(swe: app.swe)
                 }
             }
@@ -578,6 +592,12 @@ struct McpHarnessesView: View {
                     open(server)
                 })
             }
+    }
+
+    /// mcp.json's modification time, nil when there is none.
+    private static func hubStamp() -> Date? {
+        let url = AppHome.url().appending(path: ".swe/mcp.json")
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     /// Debug builds only: opens the Add servers sheet (`SWE_MCP_STATE=add`)
@@ -604,6 +624,9 @@ struct McpHarnessesView: View {
         case .loaded(let everything):
             // The gateway's own entry is the Warp-Gate view's to show.
             let servers = everything.withoutGatewayEntry.servers
+            // A server with no `given_to` cannot be placed before the
+            // gateway has answered: show the loading state, not a guess.
+            if facts.waits(for: servers) { return (.loading, [], nil, nil) }
             let rail = McpHarnessBoard.rail(harnesses: everything.harnesses, servers: servers,
                                             order: app.providers.rows.map(\.provider.id), gateway: facts)
             let selected = rail.contains { $0.harness == storedHarness } ? storedHarness : rail.first?.harness

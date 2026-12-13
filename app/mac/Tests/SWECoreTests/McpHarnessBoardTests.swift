@@ -212,6 +212,79 @@ import Testing
         #expect(McpHarnessBoard.make(servers: [loose], harness: "codex").candidates.isEmpty)
     }
 
+    @Test func aTurnedOffRowNamesNoRoute() {
+        let facts = gateway(shared: [service("gh", tools: 41)])
+        let off = server("gh", in: ["claude"], off: ["codex"], url: "http://127.0.0.1:8478/mcp/gh")
+        let local = server("local", in: ["claude"], off: ["codex"])
+        let board = McpHarnessBoard.make(servers: [off, local], harness: "codex", gateway: facts)
+        #expect(board.turnedOff.map(\.detail) == ["Remote", "Local"])
+        // A given row keeps its route.
+        #expect(McpHarnessBoard.make(servers: [off], harness: "claude", gateway: facts).given.map(\.detail)
+            == ["Through Warp-Gate · 41 tools"])
+    }
+
+    @Test func theSwitchOfATurnedOffServerAtAUrlIsLockedForAHarnessThatTakesCommandsOnly() {
+        let off = server("remote", in: [], off: ["claude-desktop"], url: "https://x.example/mcp")
+        let board = McpHarnessBoard.make(servers: [off, server("local", in: [], off: ["claude-desktop"])],
+                                         harness: "claude-desktop")
+        #expect(board.turnedOff.map(\.lock) == [nil, "Takes local servers only"])
+        // Any other harness switches it back on.
+        #expect(McpHarnessBoard.make(servers: [server("remote", in: [], off: ["codex"], url: "https://x.example/mcp")],
+                                     harness: "codex").turnedOff.map(\.lock) == [nil])
+    }
+
+    @Test func aHarnessGivenAServerAndTurnedOffForItIsGivenWithALockedSwitch() {
+        // Behind a gateway that cannot filter by harness it still reaches the server.
+        let both = server("a", in: [], off: ["codex"], givenTo: ["codex"])
+        let board = McpHarnessBoard.make(servers: [both], harness: "codex")
+        #expect(board.given.map(\.id) == ["a"])
+        #expect(board.turnedOff.isEmpty)
+        #expect(board.given.map(\.lock) == [McpHarnessBoard.singleLock])
+        #expect(board.candidates.isEmpty)
+        // Turned off and not given stays turned off.
+        let off = server("a", in: [], off: ["codex"], givenTo: ["claude"])
+        #expect(McpHarnessBoard.make(servers: [off], harness: "codex").turnedOff.map(\.id) == ["a"])
+    }
+
+    @Test func untilTheGatewayAnswersAServerWithoutGivenToCannotBePlaced() {
+        let plain = server("a", in: ["claude"])
+        let listed = server("b", in: ["claude"], givenTo: ["claude"])
+        #expect(McpGatewayFacts.loading.waits(for: [plain, listed]))
+        // The list's own answer needs no gateway.
+        #expect(!McpGatewayFacts.loading.waits(for: [listed]))
+        #expect(!McpGatewayFacts.none.waits(for: [plain]))
+        #expect(!gateway(shared: []).waits(for: [plain]))
+    }
+
+    @Test func whenTheGatewayCannotBeReadAddIsOffForTheServersItMayRun() {
+        let facts = McpGatewayFacts(phase: .failed("no answer"),
+                                    services: ["a": service("a")], connected: [])
+        let board = McpHarnessBoard.make(servers: [server("a", in: []), server("b", in: []),
+                                                   server("c", in: [], givenTo: [])],
+                                         harness: "claude", gateway: facts)
+        let reasons = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.unavailable) })
+        #expect(reasons["a"] == .some("Warp-Gate could not be read"))
+        #expect(reasons["b"] == .some(nil))
+        // With the list's own `given_to` the gateway is not asked.
+        #expect(reasons["c"] == .some(nil))
+        #expect(board.gatewayNote?.hasPrefix("Warp-Gate could not be read") == true)
+        let listed = McpHarnessBoard.make(servers: [server("c", in: [], givenTo: [])], harness: "claude", gateway: facts)
+        #expect(listed.gatewayNote == nil)
+    }
+
+    @MainActor @Test func aReloadKeepsTheLastHealthResultsAndNeverProbes() async throws {
+        let runner = ScriptedRunner([
+            (["mcp", "list", "--json"], .init(status: 0, stdout: try fixture("swe-mcp-list"), stderr: "")),
+            (["mcp", "status", "--json"], .init(status: 0, stdout: try fixture("swe-mcp-status"), stderr: ""))])
+        let model = McpModel()
+        await model.load(swe: SweClient(runner: runner), health: true)
+        await model.reload(swe: SweClient(runner: runner))
+        guard case .loaded(let inventory) = model.state else { Issue.record("not loaded"); return }
+        // Only the one `status` run probed; the reload asked for the plain list.
+        #expect(runner.calls.map { Array($0.prefix(2)) } == [["mcp", "status"], ["mcp", "list"]])
+        #expect(inventory.servers.contains { $0.health != nil })
+    }
+
     @Test func aTurnedOffRowCarriesNoTag() {
         let docs = server("docs", in: ["claude"], off: ["codex"], variants: [["claude"]])
         let board = McpHarnessBoard.make(servers: [docs], harness: "codex")
@@ -327,6 +400,31 @@ import Testing
         let local = McpHarnessBoard.make(servers: [server("l", in: [], off: ["claude-desktop"])],
                                          harness: "claude-desktop")
         #expect(local.candidates.map(\.unavailable) == [nil])
+    }
+
+    // MARK: Categories, as a real machine has them
+
+    /// `swe mcp list` carries no `type` for most hub servers while
+    /// `swe mcp gateway services` knows a category for the services that are
+    /// on: the sheet's tabs follow the second when the first is missing.
+    @Test func theSheetFilesUnderTheGatewaysCategoryWhenTheHubHasNoType() async throws {
+        let inventory = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-list-untyped"), stderr: ""))).mcpServers(health: false)
+        #expect(inventory.servers.allSatisfy { $0.type == nil })
+        let services = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-gateway-services"), stderr: ""))).gatewayServices()
+        let facts = McpGatewayFacts(status: nil, services: services, phase: .on, single: false)
+        let board = McpHarnessBoard.make(servers: inventory.servers, harness: "claude-desktop", gateway: facts)
+        let categories = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.category) })
+        #expect(categories == ["dv__linear": .dev, "pd__notion": .productivity, "fixture__notes": .research,
+                               "lonely": .other])
+        #expect(McpAddList.make(board.candidates, category: .dev).shown == 1)
+        #expect(McpAddList.make(board.candidates, category: .productivity).shown == 1)
+        #expect(McpAddList.make(board.candidates, category: .other).shown == 1)
+        // The hub's own type still comes first.
+        let typed = McpServer(name: "dv__linear", harnesses: [], inHub: true, type: "social")
+        #expect(McpHarnessBoard.category(of: typed, gateway: facts) == .social)
+        #expect(McpHarnessBoard.category(of: McpServer(name: "x", harnesses: [], inHub: true), gateway: .none) == .other)
     }
 
     // MARK: The switch and Add

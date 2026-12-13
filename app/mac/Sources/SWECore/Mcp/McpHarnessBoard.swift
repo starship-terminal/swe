@@ -47,6 +47,20 @@ public struct McpGatewayFacts: Equatable, Sendable {
     /// The gateway is switched on, answering or not.
     public var active: Bool { phase.switchOn }
 
+    /// The read of the gateway failed: which servers run behind it, and
+    /// which harnesses reach them, is not known.
+    public var unreadable: Bool {
+        if case .failed = phase { return true }
+        return false
+    }
+
+    /// The first read is still out. Until it ends, a server whose list row
+    /// has no `given_to` cannot be placed: a connected harness in `single`
+    /// mode may reach it through the gateway.
+    public func waits(for servers: [McpServer]) -> Bool {
+        phase == .loading && servers.contains { $0.givenTo == nil }
+    }
+
     /// Services that run behind the gateway.
     public var onCount: Int { services.values.count { $0.on } }
 
@@ -154,6 +168,13 @@ public struct McpHarnessRow: Identifiable, Equatable, Sendable {
     public let lock: String?
 
     public var isOn: Bool { state == .given }
+
+    /// The row's second line. A server turned off does not reach the
+    /// harness, so it says only where the hub's definition runs.
+    public var detail: String {
+        guard state == .turnedOff else { return route.detail }
+        return server.isRemote(from: McpServer.hubSource) ? "Remote" : "Local"
+    }
 }
 
 /// A server the Add servers sheet offers a harness.
@@ -224,6 +245,9 @@ public struct McpHarnessBoard: Equatable, Sendable {
     public let candidates: [McpAddCandidate]
     /// Its config takes servers started with a command only.
     public let takesLocalOnly: Bool
+    /// Said above the list when the gateway could not be read and some
+    /// server's place therefore rests on a guess.
+    public let gatewayNote: String?
 
     /// The harness header's "3 on · 2 turned off".
     public var summary: String {
@@ -242,6 +266,7 @@ public struct McpHarnessBoard: Equatable, Sendable {
 
     public static let singleLock = "Every connected harness reaches it until warp-gate filters by harness."
     public static let localOnlyReason = "Takes local servers only"
+    public static let gatewayUnreadReason = "Warp-Gate could not be read"
 
     // MARK: Rules
 
@@ -252,8 +277,11 @@ public struct McpHarnessBoard: Equatable, Sendable {
     public static func state(of server: McpServer, in harness: String,
                              gateway: McpGatewayFacts) -> McpGiven {
         if let givenTo = server.givenTo {
-            if server.disabledIn.contains(harness) { return .turnedOff }
-            return givenTo.contains(harness) ? .given : .notGiven
+            // `given_to` is what the harness reaches now, an off-list mark
+            // or not: behind a gateway that cannot filter by harness it
+            // still reaches a server it is turned off for.
+            if givenTo.contains(harness) { return .given }
+            return server.disabledIn.contains(harness) ? .turnedOff : .notGiven
         }
         // Before G39 nothing filters by harness: a connected harness
         // reaches a shared server through its one entry whatever its off
@@ -321,8 +349,28 @@ public struct McpHarnessBoard: Equatable, Sendable {
     /// Why a row's switch is locked, nil when it can be flipped.
     static func lock(of server: McpServer, in harness: String, state: McpGiven,
                      gateway: McpGatewayFacts) -> String? {
-        guard state == .given, server.givenTo == nil, reachesAlone(server, harness, gateway) else { return nil }
-        return singleLock
+        switch state {
+        case .given:
+            // Reached through the gateway, which cannot yet leave it out
+            // for this harness: turning it off would change nothing.
+            if server.disabledIn.contains(harness) { return singleLock }
+            if server.givenTo == nil, reachesAlone(server, harness, gateway) { return singleLock }
+            return nil
+        case .turnedOff:
+            // Sync would skip the entry the switch asks for.
+            return server.canBeOn(in: harness) ? nil : localOnlyReason
+        case .notGiven:
+            return nil
+        }
+    }
+
+    /// The category a server files under in the Add servers sheet: the
+    /// hub's own type, else the one warp-gate gives the service (the hub
+    /// entry usually carries none), else Other.
+    public static func category(of server: McpServer, gateway: McpGatewayFacts) -> WarpGateCategory {
+        if let type = server.type?.lowercased(), let known = WarpGateCategory(rawValue: type) { return known }
+        if let raw = gateway.services[server.name]?.category { return WarpGateCategory.of(raw) }
+        return .other
     }
 
     // MARK: Building
@@ -338,6 +386,17 @@ public struct McpHarnessBoard: Equatable, Sendable {
     public static func title(of server: McpServer, gateway: McpGatewayFacts) -> String {
         let title = gateway.services[server.name]?.title ?? ""
         return title.isEmpty ? server.name : title
+    }
+
+    /// Why Add is disabled for a hub server this harness does not hold.
+    static func unavailable(_ server: McpServer, in harness: String, gateway: McpGatewayFacts) -> String? {
+        if !server.canBeOn(in: harness) { return localOnlyReason }
+        // The gateway could not be read, so a service behind it may already
+        // reach this harness: adding would write a copy beside it.
+        if gateway.unreadable, server.givenTo == nil, gateway.services[server.name]?.on == true {
+            return gatewayUnreadReason
+        }
+        return nil
     }
 
     /// `servers` is the list without the gateway's own entry.
@@ -360,10 +419,10 @@ public struct McpHarnessBoard: Equatable, Sendable {
             if state != .given, server.inHub {
                 candidates.append(McpAddCandidate(
                     server: server, title: title, icon: gateway.services[server.name]?.icon,
-                    category: WarpGateCategory.of(server.typeTag),
+                    category: category(of: server, gateway: gateway),
                     wasTurnedOff: state == .turnedOff,
                     onGate: gateway.serves(server.name),
-                    unavailable: server.canBeOn(in: harness) ? nil : localOnlyReason))
+                    unavailable: unavailable(server, in: harness, gateway: gateway)))
             }
         }
         return McpHarnessBoard(
@@ -371,7 +430,10 @@ public struct McpHarnessBoard: Equatable, Sendable {
             given: byTitle(given, \.title, \.id),
             turnedOff: byTitle(off, \.title, \.id),
             candidates: byTitle(candidates, \.title, \.id),
-            takesLocalOnly: McpServer.localOnly.contains(harness))
+            takesLocalOnly: McpServer.localOnly.contains(harness),
+            gatewayNote: gateway.unreadable && servers.contains { $0.givenTo == nil }
+                ? "Warp-Gate could not be read, so servers it runs for \(HarnessMark(harness).name) may be missing here."
+                : nil)
     }
 
     /// The rail: every harness in the user's order, then any the order

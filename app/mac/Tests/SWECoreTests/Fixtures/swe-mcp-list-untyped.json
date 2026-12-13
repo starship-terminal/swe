@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "data": {
+    "harnesses": [
+      "claude",
+      "claude-desktop",
+      "codex"
+    ],
+    "servers": [
+      {
+        "name": "dv__linear",
+        "transport": "stdio",
+        "command": "run-dv__linear",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [
+          "claude",
+          "codex"
+        ],
+        "conflict": false,
+        "variants": [
+          [
+            "claude",
+            "codex"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": true,
+        "disabled_in": [],
+        "type": null
+      },
+      {
+        "name": "pd__notion",
+        "transport": "stdio",
+        "command": "run-pd__notion",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [
+          "claude"
+        ],
+        "conflict": false,
+        "variants": [
+          [
+            "claude"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": true,
+        "disabled_in": [
+          "codex"
+        ],
+        "type": null
+      },
+      {
+        "name": "fixture__notes",
+        "transport": "stdio",
+        "command": "run-fixture__notes",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "disabled_in": [],
+        "type": null
+      },
+      {
+        "name": "lonely",
+        "transport": "stdio",
+        "command": "run-lonely",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "disabled_in": [],
+        "type": null
+      }
+    ]
+  }
+}

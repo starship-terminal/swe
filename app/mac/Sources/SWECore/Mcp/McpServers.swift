@@ -237,6 +237,15 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
         givenTo = try container.decodeIfPresent([String].self, forKey: .givenTo)
     }
 
+    /// The same server with a probe's result.
+    public func withHealth(_ health: String?, detail: String?) -> McpServer {
+        McpServer(name: name, transport: transport, command: command, args: args, url: url,
+                  envKeys: envKeys, headerKeys: headerKeys, harnesses: harnesses, conflict: conflict,
+                  variants: variants, health: health, detail: detail, secretsMissing: secretsMissing,
+                  inHub: inHub, savedSummary: savedSummary, remoteIn: remoteIn, disabledIn: disabledIn,
+                  type: type, givenTo: givenTo)
+    }
+
     /// The server as it may be written to disk. No command line or URL:
     /// a short key in an argument or URL path slips past both swe's and
     /// the app's scrubbers, so only the program or the scheme and host
@@ -1393,6 +1402,12 @@ public func mcpTargetsSummary(_ targets: Set<String>, of harnesses: [String]) ->
     return "\(picked) of \(harnesses.count) \(harnesses.count == 1 ? "harness" : "harnesses")"
 }
 
+/// One server's result from the last Check health.
+struct McpHealthResult: Sendable {
+    let health: String?
+    let detail: String?
+}
+
 @MainActor
 @Observable
 public final class McpModel {
@@ -1436,6 +1451,31 @@ public final class McpModel {
         defer { if mine == generation { checkingHealth = false } }
         await loader.load(from: source, timeout: health ? .seconds(300) : nil) {
             try await swe.mcpServers(health: health)
+        }
+    }
+
+    /// Reads the list again without probing a server, and keeps the
+    /// results of the last Check health on screen. For what follows a
+    /// switch or a change made in a terminal: only the button probes.
+    public func reload(swe: SweClient, for source: String? = nil) async {
+        let kept: [String: McpHealthResult]
+        if case .loaded(let inventory) = state {
+            kept = Dictionary(inventory.servers.filter { $0.health != nil }
+                .map { ($0.name, McpHealthResult(health: $0.health, detail: $0.detail)) },
+                              uniquingKeysWith: { first, _ in first })
+        } else {
+            kept = [:]
+        }
+        generation += 1
+        let mine = generation
+        defer { if mine == generation { checkingHealth = false } }
+        await loader.load(from: source, timeout: nil) {
+            let inventory = try await swe.mcpServers(health: false)
+            guard !kept.isEmpty else { return inventory }
+            return McpInventory(harnesses: inventory.harnesses, servers: inventory.servers.map { server in
+                guard let old = kept[server.name] else { return server }
+                return server.withHealth(old.health, detail: old.detail)
+            })
         }
     }
 

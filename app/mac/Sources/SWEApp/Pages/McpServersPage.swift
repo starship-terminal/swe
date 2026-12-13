@@ -81,7 +81,7 @@ struct McpServersPage: View {
             if case .loaded(let inventory) = model.state {
                 ServerSheet(initial: server, harnesses: inventory.harnesses,
                             model: model) {
-                    await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                    await model.reload(swe: app.swe, for: app.swePath)
                     // A rename, a removal or a saved key shows on the
                     // Warp-Gate view's cards too.
                     await app.warpGate.load(swe: app.swe)
@@ -90,7 +90,7 @@ struct McpServersPage: View {
         }
         .cardSheet(isPresented: $adding) {
             McpAddServerSheet {
-                await model.load(swe: app.swe, for: app.swePath, health: model.hasHealth)
+                await model.reload(swe: app.swe, for: app.swePath)
                 await app.warpGate.load(swe: app.swe)
             }
         }
@@ -128,9 +128,8 @@ private struct TypeTag: View {
     }
 
     var body: some View {
-        Text(tag.uppercased())
-            .font(Theme.font(size: 9, weight: .semibold))
-            .tracking(0.6)
+        Text(WarpGateCategory.of(tag).title)
+            .font(Theme.font(size: 11, weight: .semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(tint.opacity(0.12), in: .rect(cornerRadius: 5))
