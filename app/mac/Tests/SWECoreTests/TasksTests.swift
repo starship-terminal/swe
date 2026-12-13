@@ -936,6 +936,58 @@ extension HubStubbed {
         #expect(HubStub.body(try #require(HubStub.requests.last)) == ["harness": "codex"])
     }
 
+    @Test func openPullSendsTrustCheckoutOnlyWhenAsked() async throws {
+        HubStub.requests = []
+        HubStub.handler = { req in
+            req.url?.path == "/v1/pulls/o/r/9/open"
+                ? (202, Data(#"{"launch_id": "l-2", "state": "pending"}"#.utf8))
+                : (404, Data())
+        }
+        // "Open anyway": a strict JSON true, which the hub requires.
+        _ = try await client().openPull(owner: "o", repo: "r", number: 9, harness: "codex",
+                                        trustCheckout: true)
+        let anyway = HubStub.bodyData(try #require(HubStub.requests.last))
+        let sent = try #require(try JSONSerialization.jsonObject(with: anyway) as? [String: Any])
+        #expect(sent["harness"] as? String == "codex")
+        #expect(sent["trust_checkout"] as? Bool == true)
+        #expect(String(decoding: anyway, as: UTF8.self).contains(#""trust_checkout":true"#))
+        // Without it the key is absent, not false.
+        _ = try await client().openPull(owner: "o", repo: "r", number: 9, harness: "codex",
+                                        trustCheckout: false)
+        let plainData = HubStub.bodyData(try #require(HubStub.requests.last))
+        let plain = try #require(try JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+        #expect(plain["trust_checkout"] == nil)
+    }
+
+    @Test func pullTrustReadsWhatTheConfirmNeeds() async throws {
+        HubStub.requests = []
+        HubStub.handler = { req in
+            switch req.url?.path {
+            case "/v1/pulls/o/r/9":
+                (200, Data(#"{"status": "ok", "pr": {"number": 9, "author": "octocat", "head_owner": "octocat", "cross_repository": true, "association": "NONE", "checkout_trusted": false}}"#.utf8))
+            case "/v1/pulls/o/r/10":
+                (200, Data(#"{"status": "ok", "pr": {"number": 10, "author": "me", "head_owner": "o", "cross_repository": false, "checkout_trusted": true}}"#.utf8))
+            case "/v1/pulls/o/r/11":
+                // gh couldn't read it: 200 with a null pr.
+                (200, Data(#"{"status": "not-found", "pr": null, "error": "no pull requests found"}"#.utf8))
+            case "/v1/pulls/o/r/12":
+                // A hub too old to say.
+                (200, Data(#"{"status": "ok", "pr": {"number": 12, "author": "octocat"}}"#.utf8))
+            default:
+                (404, Data())
+            }
+        }
+        let fork = try await client().pullTrust(owner: "o", repo: "r", number: 9)
+        #expect(fork == PrTrust.Source(author: "octocat", headOwner: "octocat", crossRepository: true, checkoutTrusted: false))
+        #expect(PrTrust.asks(fork))
+        #expect(HubStub.requests.last?.httpMethod == "GET")
+        // Past the hub's cache: a retry never repeats a stale answer.
+        #expect(HubStub.query(try #require(HubStub.requests.last)) == ["refresh": "1"])
+        #expect(!PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 10)))
+        #expect(PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 11)))
+        #expect(PrTrust.asks(try await client().pullTrust(owner: "o", repo: "r", number: 12)))
+    }
+
     @Test func foldersPassThePathAsAQuery() async throws {
         HubStub.requests = []
         HubStub.handler = { req in

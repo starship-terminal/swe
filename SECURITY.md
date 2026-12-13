@@ -65,7 +65,14 @@ repo's owner is the author's login, ignoring case). A trusted author's PR
 whose branch sits in someone else's fork, or in a deleted fork, does not
 count: that fork's owner can still push. For any other PR, or one it
 can't read, the client must send `trust_checkout: true` as the owner's
-explicit word. A satellite enforces the same rule on its own checkouts
+explicit word. The web app, the iPhone app and the Mac app's Tasks page
+send it only from a confirm that names the PR's author, the fork's
+owner, the harness and the machine, behind a button labelled "Open
+anyway"; nothing is checked out before that. The Mac app's Repositories
+page opens the checkout in your own terminal without the hub, so it
+applies the same rule itself (`swe gh pr view --json` reports
+`checkout_trusted`) and shows the same confirm before it makes the
+checkout. A satellite enforces the same rule on its own checkouts
 only once its swe has the check. The hub hands a satellite an
 unacknowledged launch whose folder path reads as a PR checkout only on
 a command stream the satellite opened saying it has the check

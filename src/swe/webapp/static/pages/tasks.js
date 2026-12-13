@@ -516,7 +516,8 @@
   function newPanel(t) {
     const x = page.session;
     if (page.action !== "new" || !x) return "";
-    const busy = !!x.phase;
+    // The trust confirm holds the picks still, as a launch in flight does.
+    const busy = !!x.phase || x.asking;
     let picker;
     if (x.harnesses === null) {
       picker = Sk.block("100%", 32);
@@ -541,10 +542,13 @@
       <div class="caption gh-muted">It runs under tmux in a worktree the hub prepares. The chat opens once the session shows up.</div>
       ${x.error ? `<div class="caption gh-danger-text" role="alert">${esc(x.error)}</div>` : ""}
       ${x.note ? `<div class="caption" role="status">${esc(x.note)}</div>` : ""}
-      <div class="gh-confirm-buttons">
+      ${x.asking
+        ? GhUI.trustConfirm("tk", t.repo, t.ref, x.trust && x.trust.pr,
+          picked && picked.display_name, page.data && page.data.machine)
+        : `<div class="gh-confirm-buttons">
         <button type="button" class="btn lg hairline gh-button" id="tk-new-cancel">${x.started ? "Close" : "Cancel"}</button>
         <button type="button" class="btn lg hairline gh-button gh-primary" id="tk-new-start"${x.harnesses && x.harnesses.length && !busy && !x.started ? "" : " disabled"}>${esc(x.phase || "Start")}</button>
-      </div></div>`;
+      </div>`}</div>`;
   }
 
   function linkPanel(t) {
@@ -641,10 +645,17 @@
 
   async function openNew(t) {
     const x = { harnesses: null, harness: null, model: ModelMenu.fresh(),
-      phase: null, error: null, note: null, started: false, prompt: "" };
+      phase: null, error: null, note: null, started: false, prompt: "",
+      // A pull task: whether the hub trusts the PR's checkout
+      // (GhUI.pullTrust), read while the panel fills in; ``asking`` is
+      // the confirm. An issue resolves on a branch of the repo itself.
+      trust: null, trustRead: null, asking: false };
     page.action = "new";
     page.link = null;
     page.session = x;
+    if (t.kind === "pull") {
+      x.trustRead = GhUI.pullTrust(t.repo, t.ref).then((trust) => { x.trust = trust; return trust; });
+    }
     paint();
     const prompt = document.getElementById("tk-prompt");
     if (prompt) prompt.focus();
@@ -657,13 +668,39 @@
     paint();
   }
 
-  async function startNew(t) {
+  /* Start (``confirmed`` false) on a pull task asks first when the hub
+   * doesn't trust the PR's checkout: a harness runs a checkout's hooks
+   * and MCP servers as it starts, and a fork's branch is whatever the
+   * fork's owner pushed. Only the confirm's Open anyway passes
+   * ``confirmed``, and only then does the open carry ``trust_checkout:
+   * true``. A trusted PR and an issue go straight through. */
+  async function startNew(t, confirmed) {
     const x = page.session;
     if (!x || x.phase || x.started || !x.harness) return;
+    // Start is off while the confirm is up, and the owner's word counts
+    // only from a confirm that is on screen.
+    if ((confirmed === true) !== !!x.asking) return;
     const alive = () => onTasks() && page.session === x;
     const say = (fields) => { Object.assign(x, fields); if (alive()) paint(); };
-    say({ phase: "Starting…", error: null, note: null });
+    if (t.kind === "pull" && confirmed !== true) {
+      let trust = x.trust;
+      if (!trust) {
+        say({ phase: "Checking the pull request…", error: null, note: null });
+        // No read in hand: the last launch failed, so read afresh.
+        trust = await (x.trustRead || GhUI.pullTrust(t.repo, t.ref, true));
+        if (!alive()) return;
+        x.trust = trust;
+      }
+      if (trust.asks) {
+        say({ phase: null, error: null, note: null, asking: true });
+        const cancel = document.getElementById("tk-trust-cancel");
+        if (cancel) cancel.focus();
+        return;
+      }
+    }
+    say({ phase: "Starting…", error: null, note: null, asking: false });
     const body = { harness: x.harness, prompt: x.prompt.trim() };
+    if (t.kind === "pull" && confirmed === true) body.trust_checkout = true;
     const h = pickedHarness(x);
     const model = ModelMenu.value(x.model);
     if (h && h.launch_model && model) body.model = model;
@@ -673,7 +710,12 @@
       : await GhUI.post("/v1/issues/resolve", { ...body, repo: t.repo, number: Number(t.ref) });
     if (!alive()) return;
     const id = launched.data && launched.data.launch_id;
+    // A pull launch that fails may be the hub's own trust check saying
+    // no (the open route settles that as a failed launch): the next
+    // Start reads the PR again instead of trusting the old answer.
+    const retrust = () => { if (t.kind === "pull") { x.trust = null; x.trustRead = null; } };
     if ((launched.status !== 202 && launched.status !== 200) || !id) {
+      retrust();
       return say({ phase: null, error: launched.status === 401
         ? CREDENTIAL_REFUSED
         : GhUI.failMessage(launched.status, launched.data) });
@@ -690,6 +732,7 @@
           note: "Started. SWE can't read this harness's sessions yet, so there's no chat to open. It keeps running under tmux on the hub." });
       }
       if (launch.state === "failed") {
+        retrust();
         return say({ phase: null, error: launch.note ? `The session didn't start: ${launch.note}` : "The session didn't start." });
       }
       if (polls === LAUNCH_POLLS) break;
@@ -789,7 +832,18 @@
     const cancelNew = document.getElementById("tk-new-cancel");
     if (cancelNew) cancelNew.onclick = () => { page.action = null; page.session = null; paint(); };
     const start = document.getElementById("tk-new-start");
-    if (start && t2) start.onclick = () => startNew(t2);
+    if (start && t2) start.onclick = () => startNew(t2, false);
+    // The trust confirm: Cancel goes back to the panel as it was; only
+    // Open anyway starts with the owner's word.
+    const trustCancel = document.getElementById("tk-trust-cancel");
+    if (trustCancel && page.session) trustCancel.onclick = () => {
+      page.session.asking = false;
+      paint();
+      const back = document.getElementById("tk-new-start");
+      if (back) back.focus();
+    };
+    const trustGo = document.getElementById("tk-trust-go");
+    if (trustGo && t2) trustGo.onclick = () => startNew(t2, true);
     const harness = document.getElementById("tk-harness");
     if (harness && page.session) harness.onchange = () => {
       const x = page.session;
