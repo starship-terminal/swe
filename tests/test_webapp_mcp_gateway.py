@@ -338,9 +338,19 @@ class TestAssumeFlags(GateHome, unittest.TestCase):
     def test_a_hub_that_breaks_after_the_status_read_is_still_unreadable(self):
         from swe.configuration import CorruptConfigurationError
 
-        with patch.object(gc, "current_settings",
-                          side_effect=CorruptConfigurationError("mcp.json: not JSON")):
+        real, calls = gc.current_settings, []
+
+        def second_read_breaks():
+            # gateway_status() reads the settings first; the page's own
+            # read of the sign-in marks is the second.
+            calls.append(1)
+            if len(calls) == 2:
+                raise CorruptConfigurationError("mcp.json: not JSON")
+            return real()
+
+        with patch.object(gc, "current_settings", side_effect=second_read_breaks):
             d = self.get()
+        self.assertEqual(len(calls), 2)
         self.assertEqual((d["state"], d["services"]), ("unreadable", []))
 
     def test_a_command_that_raises_is_a_failure_with_its_message(self):
