@@ -1,4 +1,4 @@
-# G37: The MCP servers page as two panes
+# G38: The MCP servers page as two panes
 
 The MCP servers page answers two questions that do not depend on each
 other:
@@ -20,7 +20,7 @@ sync so the two stay independent in every mode. It builds on
 [G25](G25-warp-gate-page.md) and changes two of its answers (see
 "Answers that change").
 
-Milestones G37 to G42 are in
+Milestones G38 to G43 are in
 [docs/roadmap/milestones.yaml](../roadmap/milestones.yaml). The gateway's
 own part is in the warp-gate repo, `docs/specs/G22-per-harness-and-per-session.md`
 ([starship-terminal/warp-gate](https://github.com/starship-terminal/warp-gate)),
@@ -88,13 +88,13 @@ G25's owner answers of 2026-11-20, changed by the owner on 2026-12-13:
 
 | Id | Then | Now |
 |---|---|---|
-| Q1 | One connected harness sees the same services as another. | A harness sees the services it is given. In `single` mode warp-gate filters by harness (warp-gate G22, swe G38). |
+| Q1 | One connected harness sees the same services as another. | A harness sees the services it is given. In `single` mode warp-gate filters by harness (warp-gate G22, swe G39). |
 | Q6 | The page opens on the last view used, and on Per harness the first time. | The page opens on the control pane the first time, then on the last view used. |
 
 "The Per harness view, unchanged, and still the default" (G25, "What
-stays the same") no longer holds: the grid is removed in G40.
+stays the same") no longer holds: the grid is removed in G41.
 
-## Sync in `single` mode (G38)
+## Sync in `single` mode (G39)
 
 Waits for warp-gate G22, which serves a per-harness endpoint.
 
@@ -122,12 +122,12 @@ Waits for warp-gate G22, which serves a per-harness endpoint.
 - The allow rules of G36 are worked out from the services a harness is
   given, not from every service.
 
-Until G38 ships, the control pane shows a shared server as given to
+Until G39 ships, the control pane shows a shared server as given to
 every connected harness in `single` mode, with its switch disabled and
 the reason on hover ("Every connected harness reaches it until
 warp-gate filters by harness").
 
-## Claude Desktop through the bridge (G39)
+## Claude Desktop through the bridge (G40)
 
 Claude Desktop's config takes commands only. warp-gate has
 `warp-gate bridge` (its G11): stdio in, the single endpoint out. In
@@ -144,7 +144,7 @@ and **Warp-Gate**, and Refresh. The choice is remembered per device.
 
 Mockups approved by the owner on 2026-12-13.
 
-### Control pane (G40)
+### Control pane (G41)
 
 | Region | Content |
 |---|---|
@@ -164,7 +164,7 @@ harness and not yet in the hub carries "Not in the hub yet".
 
 The switch runs `swe mcp enable` or `disable <name> --for=<harness>`,
 as the grid's cells do today. Nothing else about those commands changes
-in G40.
+in G41.
 
 **Add servers** opens a sheet titled "Add servers to <harness>":
 
@@ -192,7 +192,7 @@ What the grid did that moves or goes:
 | Server folders section | Kept under the control pane, unchanged |
 | Server sheet (definition, harness switches, tools, files, remove) | Kept, opened from a row |
 
-### Gateway pane (G41)
+### Gateway pane (G42)
 
 | Region | Content |
 |---|---|
@@ -243,11 +243,11 @@ shows G25's "not installed" state.
   `CatalogueRow`, `AccentSwitchStyle`, `HarnessMarkView`, the state
   arrows, `hoverTip`.
 
-### Web app (G42)
+### Web app (G43)
 
 The same two panes with the same regions and labels, at desktop and
 phone width. On a phone the rail becomes a menu above the list. The page
-data gains `given_to` per server once G38 has shipped; before that it
+data gains `given_to` per server once G39 has shipped; before that it
 derives it as the Mac does.
 
 ## Files
@@ -265,33 +265,41 @@ derives it as the Mac does.
 
 | Id | Title | Needs | Tier |
 |---|---|---|---|
-| G37 | This spec and the milestones | | standard |
-| G38 | Single-entry sync gives each harness its own services | G27, G36, warp-gate G22 | hard: it rewrites every harness config |
-| G39 | Claude Desktop through `warp-gate bridge` | G38 | hard: it is in the sync path |
-| G40 | Mac app: control pane | G37 | standard |
-| G41 | Mac app: gateway pane | G37 | standard |
-| G42 | Web app: both panes | G40, G41 | standard |
+| G38 | This spec and the milestones | | standard |
+| G39 | Single-entry sync gives each harness its own services | G27, G36, G37, warp-gate G22 | hard: it rewrites every harness config |
+| G40 | Claude Desktop through `warp-gate bridge` | G39 | hard: it is in the sync path |
+| G41 | Mac app: control pane | G38 | standard |
+| G42 | Mac app: gateway pane | G37, G38 | standard |
+| G43 | Web app: both panes | G41, G42 | standard |
 
-G40 and G41 share no file and run together. Neither waits for G38: both
-work on today's payloads, and G40 enables the shared rows' switches in
+G41 and G42 share no file and run together. Neither waits for G39: both
+work on today's payloads, and G41 enables the shared rows' switches in
 `single` mode once `given_to` is in the list.
+
+G37, the Warp-Gate sign-in (its spec is `docs/specs/G37-warp-gate-sign-in.md`,
+which arrives with that milestone), is in flight on the same Warp-Gate view files and on
+`gateway_commands.py`. G42 and G39 start once it is done. G42 keeps what
+G37 adds (the sign-in filter, the signed-in state on a card, and the
+sheet's Account, Tools and Information sections) and moves it into the
+new layout: a Remote row shows the sign-in state where a card did, and
+Connect starts G37's sign-in for an entry that needs one.
 
 In the warp-gate repo: G22 (the per-harness endpoint), G23 (one instance
 per session for a `stateful` entry) and G24 (a catalogue batch with
-Playwright as the first `stateful` entry). G41's "One per session" tag
+Playwright as the first `stateful` entry). G42's "One per session" tag
 shows once G23 reports it and needs no change here.
 
 ## Screens to capture
 
-- G40: a harness with servers on and some turned off; a harness with
+- G41: a harness with servers on and some turned off; a harness with
   none; a harness that takes local servers only; a row that differs from
   the hub; the Add servers sheet with results, with no match and with
   nothing left to add; loading; warp-gate not installed; a narrow window.
-- G41: both sections with services on; a catalogue entry installing and
+- G42: both sections with services on; a catalogue entry installing and
   one that failed; the strip with every harness through the gate, with
   one that cannot, and in `per_server` mode; not installed; not
   answering; search with no match.
-- G42: the same states in the web app at desktop and phone width, light
+- G43: the same states in the web app at desktop and phone width, light
   and dark.
 
 ## Not in this spec

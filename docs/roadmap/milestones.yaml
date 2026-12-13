@@ -578,31 +578,53 @@
   tier: implement-hard
   est_runtime: 180m
 
+- id: G37
+  title: "Warp-Gate sign-in: swe mcp gateway login and logout, and the Mac app's Account, Tools and Information sections"
+  status: doing
+  depends_on: [G26, G28, G36]
+  owns:
+    - "src/swe/mcp/gateway_commands.py"
+    - "tests/test_mcp_gateway_sign_in.py"
+    - "tests/fixtures/fake_warp_gate.py"
+    - "app/mac/Sources/SWECore/Mcp/WarpGateSignIn.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGate*.swift"
+    - "docs/specs/G37-warp-gate-sign-in.md"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_sign_in tests.test_mcp_gateway"
+    - "full suite against a throwaway HOME"
+    - "swift test --filter WarpGate in app/mac"
+    - "screens: sign-in filter, oauth catalogue card, on cards signed in and not, sheet signed in, mid sign-in, failed, stopped, tools dropdowns, information; normal and narrow, light and dark"
+  tier: implement-hard
+  est_runtime: 300m
+
 # --- MCP: the page as two panes ---
-# Spec: docs/specs/G37-mcp-two-panes.md
+# Spec: docs/specs/G38-mcp-two-panes.md
 # The control pane says which servers each harness is given; the gateway pane
 # says how each server runs. The gateway's part is warp-gate's G22 (the
 # per-harness endpoint), G23 (one instance per session) and G24 (a catalogue
 # batch). depends_on cannot name a milestone in another repo, so each
 # cross-repo wait is a comment on the milestone.
-# G38 and G39 both own cli.py, and G39 depends on G38, so they never overlap.
-# G40 and G41 share no file and run together.
+# G39 and G40 both own cli.py, and G40 depends on G39, so they never overlap.
+# G41 and G42 share no file and run together.
+# G37 (the Warp-Gate sign-in) owns gateway_commands.py and the McpWarpGate*.swift
+# files, so G39 and G42 depend on it and start only once it is done.
 
-- id: G37
+- id: G38
   title: Two-pane MCP page spec and milestones
   status: done
   depends_on: []
-  owns: ["docs/specs/G37-mcp-two-panes.md"]
+  owns: ["docs/specs/G38-mcp-two-panes.md"]
   questions: []
   verify: ["python3 scripts/docs_site.py --check", "python3 -m unittest tests.test_features_inventory tests.test_agent_rules"]
   tier: implement-standard
   est_runtime: 45m
 
-# G38 also waits for warp-gate G22 (the per-harness endpoint).
-- id: G38
+# G39 also waits for warp-gate G22 (the per-harness endpoint).
+- id: G39
   title: "Single-entry sync gives each harness its own services"
   status: todo
-  depends_on: [G27, G36, G37]
+  depends_on: [G27, G36, G37, G38]
   owns:
     - "src/swe/mcp/cli.py"
     - "src/swe/mcp/gateway.py"
@@ -623,10 +645,10 @@
   tier: implement-hard
   est_runtime: 180m
 
-- id: G39
+- id: G40
   title: "Claude Desktop through warp-gate bridge"
   status: todo
-  depends_on: [G38]
+  depends_on: [G39]
   owns:
     - "src/swe/mcp/cli.py"
     - "src/swe/mcp/gateway.py"
@@ -641,10 +663,10 @@
   tier: implement-hard
   est_runtime: 120m
 
-- id: G40
+- id: G41
   title: "Mac app: control pane (harness rail, given servers, Add servers sheet)"
   status: todo
-  depends_on: [G37]
+  depends_on: [G38]
   owns:
     - "app/mac/Sources/SWEApp/Pages/McpServersPage.swift"
     - "app/mac/Sources/SWEApp/Pages/McpHarnessesView.swift"
@@ -661,10 +683,10 @@
   tier: implement-standard
   est_runtime: 180m
 
-- id: G41
+- id: G42
   title: "Mac app: gateway pane (Local and Remote sections, icon buttons, harness strip)"
   status: todo
-  depends_on: [G37]
+  depends_on: [G37, G38]
   owns:
     - "app/mac/Sources/SWEApp/Pages/McpWarpGateView.swift"
     - "app/mac/Sources/SWEApp/Pages/McpWarpGateSheets.swift"
@@ -681,10 +703,10 @@
   tier: implement-standard
   est_runtime: 150m
 
-- id: G42
+- id: G43
   title: "Web app: both panes"
   status: todo
-  depends_on: [G40, G41]
+  depends_on: [G41, G42]
   owns:
     - "src/swe/webapp/static/pages/mcp.js"
     - "src/swe/webapp/static/pages/mcp.css"
@@ -701,6 +723,6 @@
   questions: []
   verify:
     - "full suite"
-    - "screens: the G40 and G41 states at desktop and phone width, light and dark"
+    - "screens: the G41 and G42 states at desktop and phone width, light and dark"
   tier: implement-standard
   est_runtime: 180m

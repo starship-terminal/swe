@@ -666,6 +666,10 @@ class WarpGateCommandsTest(unittest.TestCase):
         self.assertEqual(document["schema"], 1)
         got = document["data"]
         captured = json.loads((CAPTURED / "services-output.json").read_text())["data"]
+        # swe adds the host of a hub entry reached at a URL, and nothing else.
+        captured["services"] = [{**row, "host": "mcp.example.com"} if row["id"] == "web" else row
+                                for row in captured["services"]]
+        self.assertIn("web", [row["id"] for row in captured["services"]])
         self.assertEqual({k: v for k, v in got.items() if k != "connected"}, captured)
         self.assertEqual(got["connected"], [
             {"harness": "claude", "connected": True, "supported": True,
@@ -1056,7 +1060,8 @@ class WarpGateCommandsTest(unittest.TestCase):
                      ("so__hn", "--key=K")):
             code, out, err = self.run_cmd("add", *args, "--json")
             self.assertEqual((code, out), (1, ""), args)
-            self.assertIn("swe mcp gateway add <catalogue id> [--force] [--json]", err, args)
+            self.assertIn("swe mcp gateway add <catalogue id> [--force] [--no-sign-in] "
+                          "[--no-browser] [--json]", err, args)
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.hub.read_text(), before)
 
@@ -1088,7 +1093,12 @@ class WarpGateCommandsTest(unittest.TestCase):
             return real(cmd, **kwargs)
 
         with patch.object(gc.subprocess, "run", side_effect=run):
-            self.run_cmd("add", "so__hn", "--json")
+            # add --json is relayed (no deadline of swe's own; warp-gate
+            # bounds each build step), so a sign-in it runs shows its
+            # address as it happens: no subprocess.run for it.
+            code, out, _ = self.run_cmd("add", "so__hn", "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["data"]["id"], "so__hn")
             self.run_cmd("update", "pd__notion", "--json")
             # Without --json the output is warp-gate's own, as it comes:
             # a clone and a build take minutes.
@@ -1097,8 +1107,7 @@ class WarpGateCommandsTest(unittest.TestCase):
             self.reply("update", code=1)
             code, _, _ = self.run_cmd("update", "pd__notion")
             self.assertEqual(code, 1)
-        self.assertEqual(seen, [("add", 1800, True), ("update", 1800, True),
-                                ("add", 1800, False), ("update", 1800, False)])
+        self.assertEqual(seen, [("update", 1800, True), ("add", 1800, False), ("update", 1800, False)])
 
     # -- share --json -----------------------------------------------------
 
