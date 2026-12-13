@@ -2631,22 +2631,26 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                             mcp_permissions.needs_index(perm_hub, perm_shared),
                             mcp_permissions.kinds_from_gate))
                     perm_ledger = mcp_permissions.load_ledger()
-                    if not (added or updated or pruned or gateway_removed or gate_changed):
+                    # The entries the file holds now, read strictly. A file
+                    # that does not read (a half-made edit) is not an
+                    # empty one, and the entries this run holds for it
+                    # may be older than what it holds, or all "new" where
+                    # the first read gave nothing. Its rules and their
+                    # ledger records are left as they are, and the run
+                    # says so: nothing is recorded for a save that cannot
+                    # go through, and no record is dropped for a rule
+                    # still in the file.
+                    entries_now = _entries_now(target)
+                    if entries_now is None:
+                        perm_blocked = f"{target_cfg['path']} cannot be read"
+                    elif not (added or updated or pruned or gateway_removed or gate_changed):
                         # This run changes no entry here, so the file keeps
                         # the entries it holds now, another run's included
                         # (a service added and shared meanwhile): the rules
                         # are worked out for those, not for the entries read
                         # at the start. An entry format saves them back
-                        # with its rules. A file that does not read now (a
-                        # half-made edit) is not an empty one, and the
-                        # entries read at the start may be older than what
-                        # it holds: its rules and their ledger records are
-                        # left as they are, and the run says so.
-                        entries_now = _entries_now(target)
-                        if entries_now is None:
-                            perm_blocked = f"{target_cfg['path']} cannot be read"
-                        else:
-                            target_servers = entries_now
+                        # with its rules.
+                        target_servers = entries_now
                     perm_format.refresh(perm_path, target_servers)
                 held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
                                   if isinstance(e, dict)}

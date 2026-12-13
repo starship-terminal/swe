@@ -209,17 +209,19 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
 2. Read the ledger again. The copy from the run's start may lack a rule
    another run recorded since, and saving it would leave that rule in a
    file with no ledger naming it.
-3. When the run changes no entry of this harness, read the harness
-   file again and work from the entries it holds now. The run will not
+3. Read the harness file again, strictly. When the run changes no entry
+   of this harness, work from the entries it holds now. The run will not
    save that file, so the entries stay as another run left them (a
    service added and shared meanwhile), and a rule fitted to the entries
    read at the start could cover a tool of an entry it never saw
    (`mcp__pd__*` beside a new `pd__wispr`). A file that cannot be read
-   then (a half-made edit) is not taken for an empty one, and the
-   entries read at the start may be older than what it holds: this
-   harness's rules and their ledger records are left as they are, and
-   the run reports the file as `unwritable`, as for a rule file that
-   cannot be read.
+   then (a half-made edit, bytes that do not decode) is not taken for an
+   empty one, whether or not the run has entries to change: the entries
+   read at the start may be older than what it holds, or none at all
+   where the first read failed too. This harness's rules and their
+   ledger records are left as they are, and the run reports the rule
+   file as `unwritable`, as for a rule file that cannot be read. Nothing
+   is recorded for a save that will be refused.
 4. Codex only (it changes nothing after step 3's read, so it matters
    when the run does change an entry): drop from each entry
    the approval keys `config.toml` no longer holds for it. The run saves

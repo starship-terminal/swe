@@ -645,6 +645,35 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
         self.assertIn("still allowed without a prompt: mcp__api__*", said)
 
+    def test_a_file_that_does_not_read_from_the_start_gets_no_ledger_record(self):
+        # Codex's config does not read when the run starts, so the run
+        # sees no entries and plans to add api and approve it. The save
+        # refuses the file. Nothing may be recorded for that approval:
+        # the file already holds one, the user's own, which a later ask
+        # must leave alone.
+        from swe.configuration import CorruptConfigurationError
+
+        mine = (b'[mcp_servers.api]\nurl = "http://127.0.0.1:9100/mcp/api"\n'
+                b'default_tools_approval_mode = "approve"\n')
+        for broken in (b'# caf\xe9\n', b'\n[mcp_servers.broken\nx = \n'):
+            with self.subTest(broken=broken):
+                self.codex.parent.mkdir(exist_ok=True)
+                self.codex.write_bytes(mine + broken)
+                self.hub.write_text(json.dumps(hub(services={"api": {"writes": "allow"}})))
+                with self.assertRaises(CorruptConfigurationError):
+                    self.run_sync(targets=("codex",))
+                self.assertEqual(self.codex.read_bytes(), mine + broken)
+                ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+                if ledger.exists():
+                    self.assertNotIn("codex", self.ledger()["harnesses"])
+                # Readable again, and reads and writes ask.
+                self.codex.write_bytes(mine)
+                self.hub.write_text(json.dumps(hub(services={
+                    "api": {"reads": "ask", "writes": "ask"}})))
+                self.run_sync(targets=("codex",))
+                self.assertEqual(
+                    load_codex_servers(self.codex)["api"]["default_tools_approval_mode"], "approve")
+
     def test_entries_now_tells_a_file_it_cannot_read_from_an_empty_one(self):
         self.assertEqual(self.cli._entries_now("claude"), {})  # no file yet
         self.claude.write_text('{"mcpServers": {"a": {"command": "x"}}}')

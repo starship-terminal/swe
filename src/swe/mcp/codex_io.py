@@ -362,7 +362,10 @@ def save_codex_servers(servers: dict[str, dict], path: Path = CODEX_CONFIG) -> b
     be parsed: the merge would otherwise replace the whole block and wipe
     the entries the file really holds.
     """
-    text = path.read_text() if path.exists() else ""
+    try:
+        text = path.read_text() if path.exists() else ""
+    except (OSError, UnicodeError) as exc:
+        raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
     _, existing_region, _ = split_codex_toml(text)
     parse_codex_mcp_region(existing_region)  # raises CorruptConfigurationError
     final = apply_merges(text, servers)
