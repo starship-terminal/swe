@@ -107,6 +107,12 @@ enum McpHarnessesSample {
         // `gateway status` failed: so__hn is marked shared by its `/mcp/<name>`
         // URL, so its switch waits; the rest are placed by the list.
         State(name: "warp-gate-unreadable", gateway: McpHarnessesSample.unreadable, turnedOffOpen: true),
+        // More turned off than the fold shows: the opened group folds too.
+        State(name: "turned-off-folds", turnedOffOpen: true,
+              servers: McpHarnessesSample.servers + (1...24).map {
+                  McpServer(name: String(format: "extra-%02d", $0), command: "run-extra", harnesses: [], inHub: true,
+                            disabledIn: ["claude"])
+              }),
     ]
 
     private func pane(_ state: State, panel: CGSize) -> some View {
@@ -179,8 +185,9 @@ enum McpHarnessesSample {
 
     static let sheetStates: [SheetState] = [
         SheetState(name: "add-sheet-results"),
-        SheetState(name: "add-sheet-adding", errors: ["dv__linear": "Codex: dv__linear stayed out of Codex."],
-                   busy: ["pd__notion"]),
+        // Both are Add candidates for Codex, so the row shows its error and its progress.
+        SheetState(name: "add-sheet-adding", errors: ["so__hn": "Hacker News stayed out of Codex."],
+                   busy: ["lazyweb"]),
         SheetState(name: "add-sheet-no-match", query: "zzz"),
         SheetState(name: "add-sheet-read-failed", load: .failed("swe mcp list failed: no swe on PATH")),
         SheetState(name: "add-sheet-reading", load: .loading),

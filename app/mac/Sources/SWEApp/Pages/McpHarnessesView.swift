@@ -74,6 +74,8 @@ struct McpHarnessesPaneView: View {
     /// The page is too narrow for the rail beside the list.
     @State private var stacked = false
     @State private var showAllGiven = false
+    /// The opened "Turned off" group shows every row, apart from Given's.
+    @State private var showAllOff = false
 
     static let railWidth: CGFloat = 232
     /// Below this the rail sits over the list as wrapping buttons.
@@ -118,6 +120,7 @@ struct McpHarnessesPaneView: View {
     private func select(_ harness: String) {
         selected = harness
         showAllGiven = false
+        showAllOff = false
     }
 
     private var railList: some View {
@@ -218,8 +221,10 @@ struct McpHarnessesPaneView: View {
         }
     }
 
-    private func rowList(_ rows: [McpHarnessRow], harness: String, fold: Bool) -> some View {
-        let shown = fold ? RowFold.visible(rows, limit: Self.foldLimit, expanded: showAllGiven) : rows
+    /// The rows past `foldLimit` fold under an Expand row; `expanded` is the
+    /// list's own state.
+    private func rowList(_ rows: [McpHarnessRow], harness: String, expanded: Binding<Bool>) -> some View {
+        let shown = RowFold.visible(rows, limit: Self.foldLimit, expanded: expanded.wrappedValue)
         return VStack(spacing: 0) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { Divider().overlay(Theme.rowDivider) }
@@ -229,13 +234,13 @@ struct McpHarnessesPaneView: View {
                                   setOn: { actions.setOn(row, $0) })
                     .transition(.opacity)
             }
-            if fold, RowFold.hiddenCount(total: rows.count, limit: Self.foldLimit) > 0 {
+            if RowFold.hiddenCount(total: rows.count, limit: Self.foldLimit) > 0 {
                 Divider().overlay(Theme.rowDivider)
-                ExpandRow(isExpanded: showAllGiven,
+                ExpandRow(isExpanded: expanded.wrappedValue,
                           hidden: RowFold.hiddenCount(total: rows.count, limit: Self.foldLimit),
                           help: (expand: "Show every server", collapse: "Show only the first \(Self.foldLimit)"),
                           edge: .cardBottom) {
-                    withAnimation(motion) { showAllGiven.toggle() }
+                    withAnimation(motion) { expanded.wrappedValue.toggle() }
                 }
             }
         }
@@ -245,7 +250,7 @@ struct McpHarnessesPaneView: View {
     }
 
     private func givenCard(_ board: McpHarnessBoard) -> some View {
-        rowList(board.given, harness: board.harness, fold: true)
+        rowList(board.given, harness: board.harness, expanded: $showAllGiven)
     }
 
     private func turnedOffGroup(_ board: McpHarnessBoard) -> some View {
@@ -269,7 +274,7 @@ struct McpHarnessesPaneView: View {
             .accessibilityValue(turnedOffOpen ? "shown" : "folded")
             .accessibilityHint(turnedOffOpen ? "Folds the list" : "Shows the list")
             if turnedOffOpen {
-                rowList(board.turnedOff, harness: board.harness, fold: false)
+                rowList(board.turnedOff, harness: board.harness, expanded: $showAllOff)
                     .transition(.opacity)
             }
         }
@@ -523,11 +528,24 @@ struct McpHarnessesView: View {
         defer { writing -= 1 }
         let result: Result<T, any Error>
         do { result = .success(try await write()) } catch { result = .failure(error) }
-        await McpRereadAfterWrite.run(stamp: Self.hubStamp, record: { seenStamp = $0 }) {
+        let moved = await McpRereadAfterWrite.run(stamp: Self.hubStamp, record: { seenStamp = $0 }) {
             await model.reload(swe: app.swe, for: app.swePath)
             await app.warpGate.load(swe: app.swe)
         }
+        // A change from outside landed during the last read and its event
+        // was skipped while the write ran: follow it as the watcher would.
+        if moved { Task { await CommandActivity.background { await followChange() } } }
         return try result.get()
+    }
+
+    /// The watcher's read: the inventory and the gateway, when mcp.json's
+    /// time is not the one last read after.
+    private func followChange() async {
+        let stamp = Self.hubStamp()
+        guard stamp != seenStamp else { return }
+        seenStamp = stamp
+        await model.reload(swe: app.swe, for: app.swePath)
+        await app.warpGate.load(swe: app.swe)
     }
 
     /// The folders in the servers folder, by the hub server that runs from one.
@@ -597,11 +615,7 @@ struct McpHarnessesView: View {
                         // A change the pane's own write made is read by
                         // `ownWrite`; any later one has a newer time.
                         guard writing == 0 else { continue }
-                        let stamp = Self.hubStamp()
-                        guard stamp != seenStamp else { continue }
-                        seenStamp = stamp
-                        await model.reload(swe: app.swe, for: app.swePath)
-                        await app.warpGate.load(swe: app.swe)
+                        await followChange()
                     }
                 }
             }

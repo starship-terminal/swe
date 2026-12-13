@@ -260,6 +260,28 @@ import Testing
         }
     }
 
+    /// Before G39 a harness that put an entry back by hand after it was
+    /// turned off holds the entry and keeps the off mark: it is given, and
+    /// `disable` takes the entry out again.
+    @Test func anEntryPutBackUnderAnOldOffMarkIsGiven() {
+        let back = server("a", in: ["codex"], off: ["codex"])
+        let board = McpHarnessBoard.make(servers: [back], harness: "codex", gateway: gateway(shared: [service("a")]))
+        #expect(board.given.map(\.id) == ["a"])
+        #expect(board.given.map(\.lock) == [nil])
+        #expect(board.turnedOff.isEmpty)
+        #expect(board.candidates.isEmpty)
+        // Connected in `single` mode it still reaches the server through the one entry: locked.
+        let single = gateway(single: true, shared: [service("a")], connected: ["codex"])
+        #expect(McpHarnessBoard.make(servers: [back], harness: "codex", gateway: single).given.map(\.lock)
+            == [McpHarnessBoard.singleLock])
+        // With no entry held, the mark keeps it turned off.
+        #expect(McpHarnessBoard.make(servers: [server("a", in: [], off: ["codex"])], harness: "codex")
+            .turnedOff.map(\.id) == ["a"])
+        // A failed gateway read does not unsettle an entry the harness holds.
+        let failed = McpGatewayFacts(phase: .failed("x"), services: ["a": service("a")], list: .failed)
+        #expect(failed.unsettled(back, in: "codex") == nil)
+    }
+
     // MARK: A gateway not read yet, or not readable (the table on McpGatewayFacts)
 
     /// A shared server and a plain one, neither with `given_to`, that claude
@@ -399,14 +421,26 @@ import Testing
         #expect(clock.recorded == [Date(timeIntervalSince1970: 0)])
     }
 
+    @Test func aChangeOnlyDuringTheFirstReadLeavesNothingToFollow() async {
+        let clock = Clock()
+        let moved = await McpRereadAfterWrite.run(stamp: { clock.time }, record: { clock.recorded.append($0) }) {
+            clock.reads += 1
+            if clock.reads == 1 { clock.time += 1 }
+        }
+        #expect(clock.reads == 2)
+        #expect(!moved)
+    }
+
     @Test func aChangeDuringTheReadIsReadOnceMoreAndNoMore() async {
         let clock = Clock()
         // A terminal writes mcp.json during every read.
-        await McpRereadAfterWrite.run(stamp: { clock.time }, record: { clock.recorded.append($0) }) {
+        let moved = await McpRereadAfterWrite.run(stamp: { clock.time }, record: { clock.recorded.append($0) }) {
             clock.reads += 1
             clock.time += 1
         }
         #expect(clock.reads == 2)
+        // The change during the second read is left for the watcher's path.
+        #expect(moved)
         // The second read started after the time it recorded.
         #expect(clock.recorded == [Date(timeIntervalSince1970: 0), Date(timeIntervalSince1970: 1)])
     }

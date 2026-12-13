@@ -42,7 +42,7 @@ public enum McpGatewayRead: Sendable, Equatable {
 /// A server is marked shared when the last service list read (a stale one
 /// included) runs it, or when the list's `url` for it is swe's own
 /// `/mcp/<name>` entry. A server with `given_to`, or one the harness holds
-/// and has not turned off, never waits for the gateway.
+/// an entry for (an old off mark or not), never waits for the gateway.
 public struct McpGatewayFacts: Equatable, Sendable {
     public var phase: WarpGatePhase
     public var endpoint: String?
@@ -147,7 +147,7 @@ public struct McpGatewayFacts: Equatable, Sendable {
     /// table above.
     public func unsettled(_ server: McpServer, in harness: String) -> McpGatewayRead? {
         guard server.givenTo == nil else { return nil }
-        if server.harnesses.contains(harness), !server.disabledIn.contains(harness) { return nil }
+        if server.harnesses.contains(harness) { return nil }
         switch placement {
         case .read: return nil
         case .reading: return .reading
@@ -402,8 +402,10 @@ public struct McpHarnessBoard: Equatable, Sendable {
         // reaches a shared server through its one entry whatever its off
         // list says.
         if reachesAlone(server, harness, gateway) { return .given }
-        if server.disabledIn.contains(harness) { return .turnedOff }
+        // An entry the harness holds is given even under an old off mark
+        // (put back by hand): `disable` takes it out again.
         if server.harnesses.contains(harness) { return .given }
+        if server.disabledIn.contains(harness) { return .turnedOff }
         return .notGiven
     }
 
@@ -599,15 +601,19 @@ public struct McpHarnessBoard: Equatable, Sendable {
 /// `mcp.json`'s time and records it, so the watcher skips the events the
 /// write raised, then reads. A change from outside that lands during the
 /// read moves the time: the read runs once more, and no more than that.
+/// Returns whether the time moved again during that second read, which
+/// the caller then follows as the watcher would.
 public enum McpRereadAfterWrite {
+    @discardableResult
     public static func run(stamp: () -> Date?, record: (Date?) -> Void, reread: () async -> Void,
-                           isolation: isolated (any Actor)? = #isolation) async {
+                           isolation: isolated (any Actor)? = #isolation) async -> Bool {
         let before = stamp()
         record(before)
         await reread()
         let after = stamp()
-        guard after != before else { return }
+        guard after != before else { return false }
         record(after)
         await reread()
+        return stamp() != after
     }
 }
