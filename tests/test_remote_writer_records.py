@@ -230,17 +230,19 @@ class WriterRecordMatrix(unittest.TestCase):
                 return ("desktop", rest, trusted[desktop[0]]["name"])
             return ("terminal", set(holders) | set(others), None)
 
-        if argv:
-            return holder_message(argv)
-        blocking = [pid for pid in sorted(pids)
-                    if trusted.get(pid, {}).get("session") != OTHER]
-        if not blocking:
-            return None
+        # A process naming the session in its arguments always holds it;
+        # the folder's other processes are judged by their records.
+        blocking = [pid for pid in sorted(pids) if pid not in argv
+                    and trusted.get(pid, {}).get("session") != OTHER]
         this = [pid for pid in blocking
                 if trusted.get(pid, {}).get("session") == SID]
-        if this:
-            return holder_message(this, [p for p in blocking if p not in this])
-        return ("folder", set(blocking), None)
+        unknown = [pid for pid in blocking if pid not in this]
+        holders = list(argv) + this
+        if holders:
+            return holder_message(holders, unknown)
+        if not unknown:
+            return None
+        return ("folder", set(unknown), None)
 
     def test_every_combination_of_records_layouts_and_writers(self):
         names = list(STATES)
@@ -309,6 +311,30 @@ class WriterRecordMatrix(unittest.TestCase):
         self.assertEqual(got, DESKTOP.format(name=NAME) + " 2 claude processes "
                          f"running in {self.work} may have it open too; close "
                          "them as well (pids 61290, 61291).")
+
+    def test_an_argv_holder_and_a_bare_folder_process_are_both_named(self):
+        # 55855 runs `claude --resume SID`; bare 61290 also sits in the
+        # folder with no record. One refusal names both.
+        got = self.refusal(self.tmp / "a", [55855, 61290],
+                           {55855: "absent", 61290: "absent"},
+                           "default", [55855])
+        self.assertEqual(listed_pids(got), {55855, 61290})
+        self.assertTrue(got.startswith(
+            "claude still has this session open in a terminal (pid 55855)"), got)
+
+    def test_an_argv_holder_still_refuses_when_the_folder_check_fails(self):
+        handler = SimpleNamespace(_state=SimpleNamespace(home=self.tmp))
+        session = Session(timestamp=0, agent="Claude Code",
+                          path=str(self.work), session_id=SID,
+                          tool_name="claude")
+        with mock.patch.object(supervise, "_local_writer_pids",
+                               return_value=[4242]), \
+                mock.patch.object(
+                    supervise, "local_folder_writer_pids",
+                    side_effect=supervise.WriterCheckFailed("ps")):
+            got = hub_mod._Handler._writer_refusal(handler, session)
+        self.assertEqual(listed_pids(got), {4242})
+        self.assertEqual(kind_of(got), "terminal")
 
     def test_a_check_that_cannot_run_still_refuses(self):
         handler = SimpleNamespace(_state=SimpleNamespace(home=self.tmp))

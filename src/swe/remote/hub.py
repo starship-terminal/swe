@@ -4441,28 +4441,33 @@ class _Handler(BaseHTTPRequestHandler):
         home = self._state.home
         tool = session.tool_name
         writers = supervise._local_writer_pids(session)
-        if writers:
-            return _holder_refusal(
-                session, writers,
-                supervise.session_process_records(session, writers, home))
         try:
             folder_writers = supervise.local_folder_writer_pids(session, home)
         except supervise.WriterCheckFailed:
+            if writers:
+                return _holder_refusal(
+                    session, writers, supervise.session_process_records(
+                        session, writers, home))
             return (f"SWE could not check whether a {tool} "
                     f"process is still running in {session.path}. Close it "
                     "if it is, then try again.")
+        # A process that names the session in its arguments blocks
+        # whatever its record says; the folder's other processes are
+        # judged by theirs, and are named with it, so one refusal lists
+        # everything to close.
+        rest = [pid for pid in folder_writers if pid not in writers]
         records = supervise.session_process_records(
-            session, folder_writers, home)
-        blocking = [pid for pid in folder_writers
+            session, list(writers) + rest, home)
+        blocking = [pid for pid in rest
                     if pid not in records
                     or records[pid].session_id == session.session_id]
-        if not blocking:
-            return None
-        holders = [pid for pid in blocking if pid in records]
+        holders = list(writers) + [pid for pid in blocking if pid in records]
         if holders:
             return _holder_refusal(
                 session, holders, records,
                 [pid for pid in blocking if pid not in records])
+        if not blocking:
+            return None
         if len(blocking) == 1:
             return (f"A {tool} process running in {session.path} may have "
                     f"this session open; close it, then continue "
