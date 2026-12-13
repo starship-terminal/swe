@@ -841,6 +841,9 @@ class Change:
     unwritable: str | None = None
     note: str | None = None
     changed: bool = False
+    # The rule file could not be read, so whether it still holds the
+    # rules in ``removed`` is not known.
+    unverified: bool = False
 
     @property
     def stuck(self) -> list:
@@ -852,7 +855,7 @@ class Change:
         """This change with each rule as the harness file spells it."""
         return Change([fmt.display(r) for r in self.added],
                       [fmt.display(r) for r in self.removed], list(self.ours),
-                      self.unwritable, self.note, self.changed)
+                      self.unwritable, self.note, self.changed, self.unverified)
 
     def to_json(self, unindexed: list[str]) -> dict:
         return {"added": list(self.added), "removed": list(self.removed),
@@ -874,6 +877,7 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         # Unreadable now (a half-edited file, say): what sync wrote before
         # is still sync's to take out once it reads again.
         out.unwritable, out.note = str(path), str(exc)
+        out.unverified = True
         out.ours = sorted(set(ours_before))
         out.added = sorted(want)
         out.removed = sorted(set(ours_before) - want)

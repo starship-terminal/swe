@@ -2774,6 +2774,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     # far as the entries read at the start can tell.
                     perm_change.unwritable = str(perm_path)
                     perm_change.note = perm_blocked
+                    perm_change.unverified = perm_format.writes_servers()
                     perm_change.ours = sorted(set(perm_ledger.get(target, [])))
                     if perm_format.writes_servers():
                         # The rules are in the file that cannot be read, so
@@ -2932,7 +2933,7 @@ def rules_stuck_words(stuck: list[dict]) -> str:
     """One sentence per harness in ``rules_stuck``'s list."""
     return " ".join(
         f"{row['harness']}: could not take {', '.join(row['rules'])} out of {row['path']}, "
-        "so tools allowed there still run without a prompt." for row in stuck
+        "so tools it allows may still run without a prompt." for row in stuck
     ) + " Make the file writable and sync again, or take the rule out by hand."
 
 
@@ -2970,7 +2971,11 @@ def _permission_parts(change, unindexed: list[str], dry_run: bool) -> list[str]:
         todo += [] if stuck else [f"remove {r}" for r in change.removed]
         what = f"; by hand: {', '.join(todo)}" if todo else ""
         parts.append(f"allow rules left as they are: {change.note}{what}")
-        if stuck:
+        if stuck and change.unverified:
+            # The file could not be read: it may no longer hold the rule.
+            parts.append(f"may still be allowed without a prompt (not checked): "
+                         f"{', '.join(stuck)}")
+        elif stuck:
             parts.append(f"still allowed without a prompt: {', '.join(stuck)}")
     elif change.added or change.removed:
         said = []

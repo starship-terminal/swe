@@ -487,7 +487,7 @@ class SyncTest(unittest.TestCase):
                          {"added": ["mcp__api__get"], "removed": ["mcp__api__*"],
                           "unwritable": str(self.settings), "unindexed": []})
         self.assertIsNone(rows["codex"]["permissions"]["unwritable"])
-        self.assertIn("still run without a prompt", err)
+        self.assertIn("may still run without a prompt", err)
 
     def test_a_rule_that_could_not_be_added_is_no_failure(self):
         # Nothing of sync's is left behind: a tool that asks where it
@@ -512,6 +512,8 @@ class SyncTest(unittest.TestCase):
         code, said, _ = self.command()
         self.assertEqual(code, 1, said)
         self.assertIn("mcp__api__*", said)
+        # The file could not be read, so the rule is not said to be there.
+        self.assertIn("may still be allowed without a prompt (not checked): mcp__api__*", said)
 
     def test_each_harness_is_settled_under_the_ledgers_lock(self):
         import fcntl

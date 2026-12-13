@@ -532,7 +532,7 @@ above after the write.
   are part of the fingerprint. When apply's sync could not take a rule
   out (`unwritable` set and `removed` not empty), that harness is in
   `failed` and `error` names the rule and the file: the tools it allows
-  still run without a prompt. The sync goes on to the other harnesses,
+  may still run without a prompt. The sync goes on to the other harnesses,
   the row reads "Not updated" with "Still allowed without a prompt", and
   the strip offers Finish the sync until a run takes the rule out. A rule
   that could not be added fails nothing: the row says "Add by hand".
