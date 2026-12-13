@@ -857,8 +857,8 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str,
     relayed as it arrives, except argparse's refusal of a command or flag
     this warp-gate was built before, which is replaced by a plain line.
     After warp-gate exits, reading goes on while lines keep coming, and
-    stops once nothing came for 2 s since the later of its exit and the
-    last line (a process it started holds its output open), or 60 s after
+    stops once nothing came, and nothing was being written, for 2 s
+    since the later of its exit and the last line (a process it started holds its output open), or 60 s after
     its exit in all.
 
     A swe killed with SIGKILL cannot stop warp-gate: it runs in its own
@@ -1058,7 +1058,12 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen, stdout_mode: st
         stop_at = time.monotonic() + _DRAIN_MAX_S
         while any(reader.is_alive() for reader in readers):
             now = time.monotonic()
-            if now >= stop_at or now - activity[0] >= _DRAIN_S:
+            if now >= stop_at:
+                break
+            # Idle means nothing came and nothing is being written: a
+            # reader that pauses holds a write, and the lines after it
+            # are still owed.
+            if now - activity[0] >= _DRAIN_S and not writing.locked():
                 break
             for reader in readers:
                 reader.join(0.05)

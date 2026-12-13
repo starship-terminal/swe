@@ -503,6 +503,27 @@ class SignInSubprocessTest(unittest.TestCase):
         # Idle for 2 s after the last line, then done: not the holder's 20 s.
         self.assertLess(took, 15)
 
+    def test_a_reader_that_pauses_after_warp_gate_exits_still_gets_every_line(self):
+        # warp-gate writes more than a pipe holds and exits; the reader
+        # reads nothing for longer than the idle limit, then everything.
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"exec \"{sys.executable}\" -c '\n"
+            "import json, sys\n"
+            "for i in range(100):\n"
+            "    sys.stderr.write((\"line %04d \" % i) + \"x\" * 990 + \"\\n\")\n"
+            "sys.stderr.flush()\n"
+            "print(json.dumps({\"schema\": 1, \"data\": {\"state\": \"signed in\", \"service\": \"pd__wispr\"}}), flush=True)\n"
+            "' \"$@\"\n")
+        proc = subprocess.Popen([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr",
+                                 "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env())
+        self.addCleanup(self.stop, proc)
+        time.sleep(4)  # the reader pauses; warp-gate has long exited
+        out, err = proc.communicate(timeout=60)
+        lines = [line for line in err.splitlines() if line.startswith(b"line ")]
+        self.assertEqual(len(lines), 100, f"{len(lines)} of 100 stderr lines reached the reader")
+        self.assertEqual(json.loads(out)["data"]["state"], "signed in")
+
     def test_warp_gate_is_stopped_when_swes_stderr_closes(self):
         from swe.mcp import gateway_commands as gc
 
@@ -587,7 +608,9 @@ class SignInSubprocessTest(unittest.TestCase):
         # The app's Cancel can reach swe at any point while it starts: held
         # before the relay is in place (no warp-gate starts, see
         # test_a_stop_held_while_swe_started_means_warp_gate_never_starts),
-        # passed on after. Either way: stopped, and no traceback.
+        # passed on after. Either way: stopped, and no traceback of swe's.
+        # A stop passed on in warp-gate's first instants can still end it
+        # before its own code runs; what it says then is its own.
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
         # Without coverage's subprocess hook: its .pth line imports coverage
         # under a bare `except:`, which swallows a SIGINT that lands then,
@@ -601,7 +624,10 @@ class SignInSubprocessTest(unittest.TestCase):
         time.sleep(0.15)
         proc.send_signal(signal.SIGINT)
         out, err = proc.communicate(timeout=60)
-        self.assertNotIn("Traceback", err)
+        # swe's own modules, wherever it is installed (the fake's frames
+        # are tests/fixtures/fake_warp_gate.py and the standard library).
+        self.assertNotRegex(err, r'File "[^"]*/swe/(cli|early_stop|mcp/[^"/]*)\.py"',
+                            "a traceback of swe's own")
         self.assertEqual(proc.returncode, 130, err[-400:])
 
     def test_add_json_relays_the_sign_in_address_while_warp_gate_waits(self):

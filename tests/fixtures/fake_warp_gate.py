@@ -31,12 +31,19 @@ for this file on a throwaway PATH. It never touches launchd or a port.
   ``not signed in`` before step 1.
 """
 
-import json
-import os
-import pathlib
 import signal
-import sys
-import time
+
+# A stop that comes while the fake is still starting is held, and ends the
+# run once the sign-in's own handlers are in.
+_EARLY: list[int] = []
+for _signum in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(_signum, lambda signum, _frame: _EARLY.append(signum))
+
+import json  # noqa: E402
+import os  # noqa: E402
+import pathlib  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
 
 CAPTURED = pathlib.Path(__file__).resolve().parent / "warp_gate"
 KNOWN = ("services", "tools", "set", "mode", "install", "uninstall", "add", "update",
@@ -220,6 +227,8 @@ def sign_in(sub: str, sid: str, argv: list[str], manifest, work: pathlib.Path) -
         failed = False
         try:
             for n, (i, t) in enumerate(plan, 1):
+                if _EARLY:
+                    raise Stopped(f"stopped by {signal.Signals(_EARLY[0]).name}")
                 if failed:
                     step(n, i, t, "skipped", None)
                     continue
