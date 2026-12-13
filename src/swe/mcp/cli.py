@@ -2599,6 +2599,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_hub = load_json(MCP_SOURCE_FILE)
                     perm_enabled, perm_shared = _rule_inputs(perm_hub)
                     perm_ledger = mcp_permissions.load_ledger()
+                    if not (added or updated or pruned or gateway_removed or gate_changed):
+                        # This run changes no entry here, so the file keeps
+                        # the entries it holds now, another run's included
+                        # (a service added and shared meanwhile): the rules
+                        # are worked out for those, not for the entries read
+                        # at the start. An entry format saves them back
+                        # with its rules.
+                        target_servers = get_tool_servers(target)
                     perm_format.refresh(perm_path, target_servers)
                 held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
                                   if isinstance(e, dict)}

@@ -593,6 +593,24 @@ function gateModeLead(plan, on) {
 /* One harness's row: { text, skipped, changes }. A row that is skipped or
  * changes nothing is drawn muted. */
 function gateModeRow(row) {
+  const base = gateModeEntryRow(row);
+  // The allow rules the sync writes with the entries (G36).
+  const r = row.rules, words = [];
+  if (r && r.unwritable) {
+    words.push(`cannot write its allow rules in ${r.unwritable}${
+      r.removed.length ? ` (${gateJoin(r.removed)} would still be allowed without a prompt)` : ""}`);
+  } else if (r) {
+    if (r.added.length) words.push(`adds ${gatePlural(r.added.length, "allow rule", "allow rules")}`);
+    if (r.removed.length) words.push(`removes ${gatePlural(r.removed.length, "allow rule", "allow rules")}`);
+  }
+  if (!words.length) return base;
+  const changes = base.changes || !r.unwritable;
+  const text = base.text === "No change" ? gateCap(words.join(", "))
+    : `${base.text}${base.skipped ? "; " : ", "}${words.join(", ")}`;
+  return { text, skipped: base.skipped && !changes, changes };
+}
+
+function gateModeEntryRow(row) {
   const entries = (n) => gatePlural(n, "per-server entry", "per-server entries");
   if (row.local_only) return { text: "Skipped: takes local servers only", skipped: true, changes: false };
   // Its shared servers keep an entry each: skipped only with none to change.

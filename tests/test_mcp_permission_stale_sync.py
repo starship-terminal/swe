@@ -162,6 +162,56 @@ class StaleSyncTest(matrix.PermissionMatrixTest):
         self.assertEqual(runs, 672)
         self.assertEqual(broken[:40], [], f"{len(broken)} broken over {runs} combinations")
 
+    def test_an_older_sync_works_from_the_entries_the_file_holds_now(self):
+        # The older run changes no entry, so it saves no harness file and
+        # the newer run's entries stay. ``api__sub``, added and shared
+        # meanwhile, has no tool index: a whole-entry rule for ``api``
+        # would cover its tools too (``mcp__api__sub__<tool>``), so the
+        # newer sync drops it, and the older one must not put it back
+        # because the entries it read at its start held no ``api__sub``.
+        url = f"http://127.0.0.1:{matrix.PORT}/mcp/api__sub"
+        old = hub_state(api=("allow", "allow"))
+
+        def write(with_sub):
+            self.write_state("per_server", False, old, False)
+            if with_sub:
+                data = json.loads(self.hub.read_text())
+                data["mcpServers"]["api__sub"] = {"command": "node", "args": ["/srv/sub.js"],
+                                                  "shared": True}
+                self.hub.write_text(json.dumps(data))
+
+        def newer():
+            write(True)
+            self.sync()
+
+        for start, synced in itertools.product(("clean", "hand"), (False, True)):
+            def begin():
+                self.write_start(start, "per_server")
+                write(False)
+                if synced:
+                    self.sync()
+
+            begin()
+            if synced:
+                self.assertIn("mcp__api__*", self.json_rules(self.claude_rules))
+            newer()
+            alone = self.rule_view()
+            self.assertNotIn("mcp__api__*", alone["claude"])
+            for order in ORDERS:
+                case = f"start={start} synced={synced}, the newer sync {order}"
+                begin()
+                self.meet(order, newer)
+                for servers, rules in ((self.claude_servers, self.claude_rules),
+                                       (self.devin_servers, self.devin_rules)):
+                    held = json.loads(servers.read_text())["mcpServers"]
+                    if held.get("api__sub", {}).get("url") == url:
+                        self.assertNotIn("mcp__api__*", self.json_rules(rules), case)
+                for harness in HARNESSES[:2]:
+                    self.assertEqual(set(self.rule_view()[harness]) - set(matrix.HAND_JSON),
+                                     set(self.ledger_of(harness)) - set(matrix.HAND_JSON), case)
+                self.sync()
+                self.assertEqual(self.rule_view(), alone, case)
+
 
 if __name__ == "__main__":
     unittest.main()

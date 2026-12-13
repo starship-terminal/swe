@@ -205,24 +205,36 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
 2. Read the ledger again. The copy from the run's start may lack a rule
    another run recorded since, and saving it would leave that rule in a
    file with no ledger naming it.
-3. Codex only: give each entry the approval keys `config.toml` holds for
-   it now, in place of the ones read with the entry at the start. The
-   run saves that file whole, so a key another run took out would go
-   back in with the save.
-4. Work out the grants from that hub, change the rules, save the harness
-   file where an entry format changed it, and save the ledger.
+3. When the run changes no entry of this harness, read the harness
+   file again and work from the entries it holds now. The run will not
+   save that file, so the entries stay as another run left them (a
+   service added and shared meanwhile), and a rule fitted to the entries
+   read at the start could cover a tool of an entry it never saw
+   (`mcp__pd__*` beside a new `pd__wispr`).
+4. Codex only, when the run does change an entry: drop from each entry
+   the approval keys `config.toml` no longer holds for it. The run saves
+   that file whole, so a key another run took out would go back in with
+   the save. A key stays only when the entry carried it at the start and
+   the file still holds the same one: one given since is not carried
+   over, since it may belong to another server put under the name
+   meanwhile, which this run's save replaces.
+5. Work out the grants from that hub and those entries, change the
+   rules, save the harness file where the run or an entry format changed
+   it, and save the ledger.
 
-The lock is held from step 1 to the end of step 4, so two runs settle a
+The lock is held from step 1 to the end of step 5, so two runs settle a
 harness one after the other. The later one has read whatever hub the
 earlier one wrote its rules from, or a newer one, so the rules end as
 the newest hub wants them once that hub's own sync has run. A dry run
 takes no lock and reads nothing again: it writes nothing.
 
-The entries an older run writes still come from the hub it read at its
-start (a stale `/mcp/<name>` entry, a copy the newer run took out). The
-rules then follow those entries and the hub as it reads now, so no rule
-is left for a tool the hub asks about, and the next sync puts the
-entries right.
+The entries an older run writes, when it has any to write, still come
+from the hub and the harness file it read at its start (a stale
+`/mcp/<name>` entry, a copy the newer run took out), and its save
+replaces what the newer run wrote there. The rules then follow the
+entries that save leaves and the hub as it reads now, so no rule is left
+for a tool the hub asks about, and the next sync puts the entries right.
+The tool indexes are still the ones read at the run's start.
 
 ## When it runs
 
@@ -303,4 +315,7 @@ files, the older hub's rules already written or not, and the newer sync
 landing after the older run, between its two reads of the hub, after it
 has read everything and before it writes, or before it. After both,
 rules 1, 3 and 4 hold against the newer hub, and one more sync gives the
-rules the newer hub gives when synced alone.
+rules the newer hub gives when synced alone. A second test adds and
+shares a service whose name starts with another's (`api__sub` beside
+`api`) while the older run changes no entry: the whole-entry rule for
+`api` must not come back.

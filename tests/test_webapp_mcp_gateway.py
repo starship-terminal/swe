@@ -1714,6 +1714,30 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual(sheet[2], "Warp-Gate stops serving Notion. Nothing else in their configs changes.")
         self.assertNotIn("copy", sheet[3])
 
+    def test_a_mode_row_says_what_happens_to_the_allow_rules(self):
+        got = self.run_js("""
+          const row = (o) => gateModeRow({ entry: null, local_only: false, added: [], updated: [], removed: [], skipped: [], ...o });
+          const rules = (o) => ({ path: "~/.claude/settings.json", added: [], removed: [], unwritable: null, ...o });
+          process.stdout.write(JSON.stringify([
+            row({ entry: "added", removed: ["a"], rules: rules({ added: ["x", "y"], removed: ["z"] }) }),
+            row({ entry: "kept", rules: rules({ removed: ["z"] }) }),
+            row({ entry: null, rules: rules({ added: ["x"] }) }),
+            row({ entry: "off", rules: rules({ removed: ["z"] }) }),
+            row({ entry: "kept", rules: rules({ removed: ["mcp__api__*"], unwritable: "~/.claude/settings.json" }) }),
+            row({ entry: "kept", rules: rules() }), row({ entry: "kept", rules: null })]));""")
+        self.assertEqual(got, [
+            {"text": "Adds warp-gate, removes 1 per-server entry, adds 2 allow rules, removes 1 allow rule",
+             "skipped": False, "changes": True},
+            # the rules alone change: not a row that stays the same
+            {"text": "Already has warp-gate, removes 1 allow rule", "skipped": False, "changes": True},
+            {"text": "Adds 1 allow rule", "skipped": False, "changes": True},
+            {"text": "Skipped: disconnected; removes 1 allow rule", "skipped": False, "changes": True},
+            {"text": "Already has warp-gate, cannot write its allow rules in ~/.claude/settings.json "
+                     "(mcp__api__* would still be allowed without a prompt)",
+             "skipped": False, "changes": False},
+            {"text": "Already has warp-gate", "skipped": False, "changes": False},
+            {"text": "Already has warp-gate", "skipped": False, "changes": False}])
+
     def test_a_plan_row_says_what_happens_to_the_allow_rules(self):
         got = self.run_js("""
           const row = (rules, changes = false) => ({ harness: "claude", path: "~/.claude.json", entry: "kept",

@@ -526,7 +526,9 @@ above after the write.
   that file spells them, and the file's path again when sync could not
   write it (in a preview, could not read it).
   The sheet lists them ("Adds allow rules", "Removes allow rules"), and a
-  row whose rules alone change counts as a file that changes. The rules
+  row whose rules alone change counts as a file that changes. The mode
+  dialog's one-line rows say the same in words ("Adds warp-gate, removes 5
+  per-server entries, removes 1 allow rule"). The rules
   are part of the fingerprint. When apply's sync could not take a rule
   out (`unwritable` set and `removed` not empty), that harness is in
   `failed` and `error` names the rule and the file: the tools it allows

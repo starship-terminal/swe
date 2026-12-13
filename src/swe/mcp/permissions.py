@@ -325,10 +325,10 @@ class RuleFormat:
         return False
 
     def refresh(self, path: Path, servers: dict) -> None:
-        """Bring the rules ``servers`` holds to what the file holds now.
-        Only an entry format has any: a sync reads the harness file at
-        its start and saves it whole at its end, so a rule another run
-        took out in between would go back in with the save."""
+        """Drop from ``servers`` the rules the file no longer holds. Only
+        an entry format has any: a sync reads the harness file at its
+        start and saves it whole at its end, so a rule another run took
+        out in between would go back in with the save."""
 
     def display(self, rule: str) -> str:
         """A rule as the harness file spells it, for the report."""
@@ -568,10 +568,16 @@ class CodexApproval(RuleFormat):
         return True
 
     def refresh(self, path: Path, servers: dict) -> None:
-        """Each entry's approval keys as ``path`` holds them now, in place
-        of the ones read with the entry at the run's start. An entry the
-        file no longer holds has none. A file that does not parse is left
-        to the save, which refuses it."""
+        """Drop from each entry the approvals ``path`` no longer holds for
+        it: an approval stays only when the entry carried it at the run's
+        start and the file still holds the same one now.
+
+        One taken out since (by another sync, or by hand) does not go back
+        in with the save. One given since is not carried over either: it
+        may have been given for another server put under the name
+        meanwhile, which this run's save replaces. An entry the file no
+        longer holds keeps none. A file that does not parse is left to
+        the save, which refuses it."""
         from swe.mcp.codex_io import load_codex_servers
 
         try:
@@ -583,11 +589,25 @@ class CodexApproval(RuleFormat):
                 continue
             now = live.get(name)
             now = now if isinstance(now, dict) else {}
-            kept = {k: v for k, v in entry.items()
-                    if k not in (self.DEFAULT_KEY, self.TOOLS_KEY)}
-            for key in (self.DEFAULT_KEY, self.TOOLS_KEY):
-                if key in now:
-                    kept[key] = copy.deepcopy(now[key])
+            kept = copy.deepcopy(entry)
+            if self.DEFAULT_KEY in kept and kept[self.DEFAULT_KEY] != now.get(self.DEFAULT_KEY):
+                del kept[self.DEFAULT_KEY]
+            tools = kept.get(self.TOOLS_KEY)
+            if isinstance(tools, dict):
+                now_tools = now.get(self.TOOLS_KEY)
+                now_tools = now_tools if isinstance(now_tools, dict) else {}
+                for tool in list(tools):
+                    table, now_table = tools[tool], now_tools.get(tool)
+                    if not isinstance(table, dict) or self.TOOL_KEY not in table:
+                        continue
+                    if (isinstance(now_table, dict)
+                            and now_table.get(self.TOOL_KEY) == table[self.TOOL_KEY]):
+                        continue
+                    del table[self.TOOL_KEY]
+                    if not table:
+                        del tools[tool]
+                if not tools:
+                    del kept[self.TOOLS_KEY]
             servers[name] = kept
 
     def rules(self, plan: "Plan") -> set[str]:

@@ -551,6 +551,63 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(entry["tools"], {"get": {"approval_mode": "approve"}})
         self.assertEqual(self.ledger()["harnesses"]["codex"], ["api\tget"])
 
+    def test_an_older_run_keeps_the_ledger_for_an_entry_another_run_added(self):
+        # Codex holds api. An older run narrowed to api reads the file,
+        # then another run adds a shared docs and records its approval.
+        # The older run changes nothing: it must not drop that record,
+        # or the approval would read as the user's and never come out.
+        self.run_sync(targets=("codex",))
+        both = hub(services={"api": {"writes": "allow"}, "docs": {"writes": "allow"}}, servers={
+            "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
+            "docs": {"command": "node", "args": ["/srv/docs.js"], "shared": True}})
+        real = self.cli._gate_plan
+        landed = []
+
+        def newer(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.hub.write_text(json.dumps(both))
+                self.run_sync(targets=("codex",))
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", newer):
+            self.run_sync("--only=api", targets=("codex",))
+        self.assertEqual(landed, [True])
+        self.assertEqual(load_codex_servers(self.codex)["docs"]["default_tools_approval_mode"],
+                         "approve")
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api", "docs"])
+        # So a later ask still takes it out.
+        both["gateway"]["services"]["docs"] = {"writes": "ask", "reads": "ask"}
+        self.hub.write_text(json.dumps(both))
+        self.run_sync(targets=("codex",))
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["docs"])
+
+    def test_codex_refresh_keeps_only_what_both_reads_hold(self):
+        fmt = permissions.CodexApproval()
+        self.codex.parent.mkdir()
+        self.codex.write_text(
+            '[mcp_servers.api]\nurl = "http://127.0.0.1:9100/mcp/api"\n'
+            'default_tools_approval_mode = "approve"\n\n'
+            '[mcp_servers.api.tools.get]\napproval_mode = "approve"\n\n'
+            '[mcp_servers.api.tools.new]\napproval_mode = "approve"\n\n'
+            '[mcp_servers.mine]\ncommand = "theirs"\ndefault_tools_approval_mode = "approve"\n')
+        servers = {
+            # as read at the run's start: put was approved then and is not now
+            "api": {"url": "http://127.0.0.1:9100/mcp/api", "default_tools_approval_mode": "approve",
+                    "tools": {"get": {"approval_mode": "approve"},
+                              "put": {"approval_mode": "approve", "note": "kept"},
+                              "gone": {"approval_mode": "approve"}}},
+            # another server sat under the name then, with no approval
+            "mine": {"command": "mine"},
+            "left": {"command": "x", "default_tools_approval_mode": "approve"},
+        }
+        fmt.refresh(self.codex, servers)
+        self.assertEqual(servers, {
+            "api": {"url": "http://127.0.0.1:9100/mcp/api", "default_tools_approval_mode": "approve",
+                    "tools": {"get": {"approval_mode": "approve"}, "put": {"note": "kept"}}},
+            "mine": {"command": "mine"},
+            "left": {"command": "x"},
+        })
+
     def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
         def failing_saver(target):
             def save(servers, path):
