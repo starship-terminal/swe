@@ -1784,6 +1784,11 @@ public final class WarpGateModel {
             dismissed.remove(service)
         }
         await load(swe: swe)
+        // The list could not be read again: the run's declared state
+        // stands in for the row's word until a read that works.
+        if servicesError != nil, let confirmed = run.confirmedSignIn {
+            services = services?.withSignedIn(confirmed, for: service)
+        }
         return run.outcome
     }
 

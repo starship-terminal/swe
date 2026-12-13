@@ -354,6 +354,11 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// warp-gate's (and swe's) exit status for a stopped run.
     public static let stoppedStatus: Int32 = 130
 
+    /// A run that ended with no state line and nothing said.
+    public static func noResult(_ action: WarpGateSignInAction) -> String {
+        "The \(action == .login ? "sign-in" : "sign-out") ended without a result."
+    }
+
     public var ended: Bool { result != nil || failure != nil }
 
     public var outcome: Outcome {
@@ -376,6 +381,16 @@ public struct WarpGateSignInRun: Equatable, Sendable {
             return detail
         }
         return result?.lines.first { !$0.isEmpty }
+    }
+
+    /// Whether the service is signed in, as this run declared it; nil for
+    /// a run that settled nothing (stopped, failed, still running).
+    public var confirmedSignIn: Bool? {
+        switch outcome {
+        case .signedIn: true
+        case .signedOut: false
+        default: nil
+        }
     }
 
     /// The browser step is waiting for the answer: the box shows its
@@ -432,19 +447,22 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     /// what swe said, or a plain sentence when it said nothing.
     public mutating func end(status: Int32, stderr: String) {
         guard result == nil, failure == nil else { return }
-        // Stopped before warp-gate could say so (Cancel before it started,
-        // or as it started): exit 130, or any end after Cancel.
-        if status == Self.stoppedStatus || (cancelling && status != 0) {
+        // swe's own word for a run stopped before warp-gate started:
+        // exit 130 and nothing said.
+        let said = SweClient.plain(stderr)
+        if status == Self.stoppedStatus && said.isEmpty {
             result = WarpGateSignInResult(state: WarpGateSignInResult.stopped, service: service)
             return
         }
-        let said = SweClient.plain(stderr)
+        // Anything else with no state line (killed, crashed, refused)
+        // ended with no result: what swe said, else that plain fact. The
+        // service list read after it says where the sign-in stands.
         if status == 127, let missing = SweClient.envNotFoundName(stderr) {
             failure = SweError.notInstalled(missing).localizedDescription
         } else if !said.isEmpty {
             failure = said
         } else {
-            failure = "The \(action == .login ? "sign-in" : "sign-out") ended without saying how (exit status \(status))."
+            failure = Self.noResult(action)
         }
     }
 
@@ -452,6 +470,26 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     public mutating func fail(_ message: String) {
         guard result == nil, failure == nil else { return }
         failure = message
+    }
+}
+
+extension WarpGateServices {
+    /// The same list with one service's `signed_in` set.
+    func withSignedIn(_ signedIn: Bool, for id: String) -> WarpGateServices {
+        WarpGateServices(endpoint: endpoint, mode: mode, reachable: reachable,
+                         services: services.map { $0.id == id ? $0.withSignedIn(signedIn) : $0 },
+                         catalogue: catalogue, connected: connected)
+    }
+}
+
+extension WarpGateService {
+    func withSignedIn(_ signedIn: Bool) -> WarpGateService {
+        WarpGateService(id: id, title: title, description: description, category: category, source: source,
+                        on: on, gateable: gateable, whyNot: whyNot, state: state, error: error, tools: tools,
+                        toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
+                        calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir, icon: icon,
+                        reads: reads, writes: writes, signedIn: signedIn, signedInAt: signedInAt, kind: kind,
+                        auth: auth, developer: developer, homepage: homepage, host: host)
     }
 }
 

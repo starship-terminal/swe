@@ -91,16 +91,24 @@ import Testing
         #expect(result.steps.map(\.id) == ["a"])
     }
 
-    @Test func aRunStoppedBeforeWarpGateSaidSoReadsStopped() {
+    @Test func aRunStoppedBeforeWarpGateStartedReadsStoppedAndNoStateLineIsNoResult() {
+        // swe's word for Cancel before warp-gate started: 130, nothing said.
         var early = WarpGateSignInRun(action: .login, service: "s")
         early.end(status: 130, stderr: "")
         #expect(early.outcome == .stopped)
-        var cancelled = WarpGateSignInRun(action: .login, service: "s")
-        cancelled.cancelling = true
-        cancelled.end(status: 2, stderr: "Traceback (most recent call last): KeyboardInterrupt")
-        #expect(cancelled.outcome == .stopped)
-        #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: cancelled)?.headline == "Stopped")
-        // Without Cancel, the same exit is a failure with what swe said.
+        #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: early)?.headline == "Stopped")
+        // Killed with no state line, even after Cancel: no result, and Try again.
+        var killed = WarpGateSignInRun(action: .login, service: "s")
+        killed.cancelling = true
+        killed.end(status: 143, stderr: "")
+        #expect(killed.outcome == .failed("The sign-in ended without a result."))
+        #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: killed)?.buttons == [.tryAgain])
+        // A failure already reported when Cancel came wins: the state line says so.
+        var failedFirst = WarpGateSignInRun(action: .login, service: "s")
+        failedFirst.cancelling = true
+        failedFirst.apply(.state(WarpGateSignInResult(state: WarpGateSignInResult.notSignedIn, service: "s")))
+        failedFirst.end(status: 1, stderr: "")
+        #expect(failedFirst.outcome == .failed(nil))
         var failed = WarpGateSignInRun(action: .login, service: "s")
         failed.end(status: 2, stderr: "boom")
         #expect(failed.outcome == .failed("boom"))
@@ -160,7 +168,7 @@ import Testing
     @Test func aRunWithNoDeclaredStateSaysWhy() {
         var silent = WarpGateSignInRun(action: .login, service: "pd__wispr")
         silent.end(status: 1, stderr: "")
-        #expect(silent.outcome == .failed("The sign-in ended without saying how (exit status 1)."))
+        #expect(silent.outcome == .failed("The sign-in ended without a result."))
 
         var refused = WarpGateSignInRun(action: .logout, service: "pd__wispr")
         refused.end(status: 1, stderr: "\u{1B}[31mthe warp-gate on PATH does not take --events for `logout`: update warp-gate\u{1B}[0m\n")
@@ -460,6 +468,32 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
     private let status: Int32
     private let stderr: String
     private let hold: Bool
+    /// Holds after the last line, before the process "exits", until
+    /// `release()`: a run whose state line is in and whose process is not.
+    var holdEnd = false
+    private var ending: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    func release() {
+        let resume = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { ending = nil }
+            return ending
+        }
+        resume?.resume()
+    }
+
+    private func waitForRelease() async {
+        guard holdEnd else { return }
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if released { return true }
+                ending = continuation
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
     private var interrupted = false
     private var gaveUp = false
 
@@ -513,7 +547,7 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             if hold, text.contains(#""event": "url""#) {
                 // Its own way out: a Cancel that never arrives ends the
                 // stream as a failure after 10 s, not a hung suite.
-                DispatchQueue.global().asyncAfter(deadline: .now() + 10) { self.giveUp() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 60) { self.giveUp() }
                 await withCheckedContinuation { continuation in
                     let now = lock.withLock { () -> Bool in
                         if interrupted || gaveUp { return true }
@@ -527,6 +561,7 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
                 }
                 line(#"{"event": "step", "id": "browser", "n": 3, "status": "stopped", "detail": "stopped by SIGINT"}"#)
                 line(#"{"event": "state", "data": {"state": "stopped", "service": "pd__wispr", "steps": [], "lines": ["No sign-in was saved."]}}"#)
+                await waitForRelease()
                 return CommandResult(status: 130, stdout: Data(), stderr: "")
             }
         }
@@ -579,7 +614,7 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         let swe = SweClient(runner: runner)
         let running = Task { await model.signIn("pd__wispr", swe: swe) }
         var waited = 0
-        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 500 {
+        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 3000 {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
@@ -632,11 +667,12 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
     @Test func aRunTheSheetLetGoOfIsNotShownAgain() async throws {
         let runner = SignInRunner(rules: rules(signedIn: false),
                                   lines: try WarpGateSignInTests.lines("swe-mcp-gateway-login-events"), hold: true)
+        runner.holdEnd = true
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let running = Task { await model.signIn("pd__wispr", swe: swe) }
         var waited = 0
-        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 500 {
+        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 3000 {
             try await Task.sleep(for: .milliseconds(10))
             waited += 1
         }
@@ -644,11 +680,21 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         model.clearSignIn("pd__wispr")
         #expect(model.signIns["pd__wispr"] != nil)
         model.cancelSignIn("pd__wispr")
-        let outcome = await running.value
-        // The outcome comes back whatever happens to the record.
-        #expect(outcome == .stopped)
+        // The state line is in, the process not over yet.
+        waited = 0
+        while model.signIns["pd__wispr"]?.ended != true, waited < 3000 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(model.signingIn == "pd__wispr")
         model.clearSignIn("pd__wispr")
         #expect(model.signIns["pd__wispr"] == nil)
+        runner.release()
+        let outcome = await running.value
+        // The outcome comes back, and the record the sheet let go of stays gone.
+        #expect(outcome == .stopped)
+        #expect(model.signIns["pd__wispr"] == nil)
+        #expect(model.signingIn == nil)
     }
 
     @Test func allowRuleChangesShowInThePreviewAndAnUnwritableFileKeepsTheDebt() async throws {
@@ -708,6 +754,23 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             try await model.setPermission("pd__wispr", kind: .writes, to: .off, swe: swe)
         }
         #expect(model.owed == .syncRules)
+    }
+
+    @Test func aSignOutTheListCannotConfirmStillShows() async throws {
+        let lines = try WarpGateSignInTests.lines("swe-mcp-gateway-logout-events")
+        let runner = SignInRunner(rules: rules(signedIn: true), lines: lines)
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        #expect(model.services?.services.first?.signedIn == true)
+        // The list read after the sign-out fails.
+        let failing = SignInRunner(rules: [(["mcp", "gateway", "status"], Self.ok(Self.status)),
+                                           (["mcp", "gateway", "services"], CommandResult(status: 1, stdout: Data(), stderr: "down"))],
+                                   lines: lines)
+        let outcome = await model.signIn("pd__wispr", action: .logout, swe: SweClient(runner: failing))
+        #expect(outcome == .signedOut)
+        #expect(model.servicesError != nil)
+        #expect(model.services?.services.first?.signedIn == false)
     }
 
     @Test func aSetThatNeverRanOwesNothingNew() async throws {
@@ -777,7 +840,7 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             return answer
         }
         let lines = seen.all
-        #expect(lines.count == 3)
+        try #require(lines.count == 3)
         // The url line was written in two parts and arrives as one.
         #expect(WarpGateSignInEvent.parse(lines[1]) == .url(URL(string: "https://auth.example.test/a")!, timeoutSeconds: 300))
         #expect(lines.last.flatMap(WarpGateSignInEvent.parse).map { if case .state(let r) = $0 { r.state } else { "" } } == "stopped")

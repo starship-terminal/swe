@@ -112,7 +112,7 @@ struct McpWarpGateView: View {
         WarpGateBoardView(
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
-            applying: model.isWriting, syncOwed: model.syncOwed, owedNote: model.owed?.owedNote,
+            applying: model.isWriting, syncOwed: model.syncOwed, signingIn: model.signingIn != nil, owedNote: model.owed?.owedNote,
             reachedAtURL: reachedAtURL, addErrors: addErrors, query: $query, category: $category,
             signIn: $signIn,
             actions: WarpGateBoardView.Actions(
@@ -189,6 +189,8 @@ struct WarpGateBoardView: View {
     var applying = false
     /// A change's sync did not finish: the strip offers to finish it.
     var syncOwed = false
+    /// A sign-in runs: a catalogue entry that signs in waits for it.
+    var signingIn = false
     /// The strip's line for the sync owed; nil for the usual one.
     var owedNote: String?
     /// Hub servers reached at a URL: see `WarpGateBoard.make`.
@@ -372,10 +374,14 @@ struct WarpGateBoardView: View {
     private func catalogueRow(_ entry: WarpGateCatalogueEntry) -> some View {
         let add = entry.addable ? actions.add : nil
         let line = WarpGateCatalogueLine.of(entry)
+        // Adding one that signs in while another sign-in runs would leave
+        // it in the hub with no sign-in: it waits instead.
+        let waits = add != nil && line.signsIn && signingIn
         return CatalogueRow(logo: WarpGate.logoID(for: entry.id, icon: entry.icon),
                             letter: WarpGateIcon.letter(for: entry.title), name: entry.title,
                             detail: line.detail,
-                            note: add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil,
+                            note: waits ? "Another sign-in is running"
+                                : add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil,
                             working: "Adding", actionTitle: line.action) {
             await add?(entry)
         }

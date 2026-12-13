@@ -47,8 +47,14 @@ The Warp-Gate view, extended (no new page).
   each step with its state; the browser step shows its time left, "Open
   the page again" (the `url` event's address, never shown) and Cancel
   (SIGINT to swe; the run ends `stopped`). When it ends: the declared
-  state, and on failure the failed step's reason and Try again. The run
-  belongs to the model, so closing the sheet does not stop it.
+  state, and on failure the failed step's reason and Try again. After
+  Cancel the box shows whatever the last line declares (a failure
+  already reported wins over the stop). A run with no state line ends
+  "without a result" (or with what swe said), offers Try again, and the
+  service list read after it says where the sign-in stands; when that
+  read fails, the run's declared sign-in or sign-out stands in for the
+  row. The run belongs to the model, so closing the sheet does not stop
+  it, and a catalogue Sign in waits while another sign-in runs.
 - **Tools** is two rows, Reads and Writes, each open to its tool names,
   each with a dropdown (Always allow, Ask first, Off) bound to the
   service's `reads` or `writes` through `swe mcp gateway set`. While the
