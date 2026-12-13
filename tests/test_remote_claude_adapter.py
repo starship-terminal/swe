@@ -2285,6 +2285,27 @@ class TestDisplayPath(unittest.TestCase):
         self.assertTrue(far.startswith("Glob · *.py in /x/"))
         self.assertTrue(far.endswith("/b/c"))
 
+    def test_a_search_approval_shows_pattern_and_folder_apart(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/w/proj", home="/h")
+        st.start_events(ALL_CAPS, "sid")
+        st.begin_turn("go")
+        prompts = []
+        for n, tool_input in enumerate((
+                {"pattern": "a in b", "path": "/w/proj/c"},
+                {"pattern": "a", "path": "/w/proj/b in c"},
+                {"pattern": "TODO"})):
+            out = st.feed({"type": "control_request", "request_id": f"g{n}",
+                           "request": {"subtype": "can_use_tool",
+                                       "tool_name": "Grep",
+                                       "input": tool_input}}).events
+            prompts += [e["data"]["prompt"] for e in out
+                        if e["type"] == "approval.requested"]
+        self.assertEqual(prompts, [
+            "Allow Grep?\nPattern: a in b\nFolder: c",
+            "Allow Grep?\nPattern: a\nFolder: b in c",
+            "Allow Grep?\nPattern: TODO\nFolder: ."])
+
     def test_cards_and_approvals_show_short_paths(self):
         st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
                               cwd="/w/proj", home="/h")

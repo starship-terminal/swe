@@ -370,7 +370,9 @@ the folder is not the session's (a Glob pattern that is an absolute
 path is shortened too); a Bash command is never touched. A summary over
 160 characters loses the middle of its path: a third from the start
 (the first folders) and the rest from the end (the file name) stay. A
-search too long loses the end of its pattern, never its folder. Only
+search too long loses the end of its pattern, never its folder. A Glob
+or Grep approval shows `Pattern:` and `Folder:` on lines of their own,
+since " in " can sit inside either. Only
 the text changes: `tool.started`'s `input` keeps the whole path, and
 that is what the client's Details shows. `tool_summary` takes `cwd` and
 `home`; every adapter's state (`SessionCore`, `StreamState`) is given

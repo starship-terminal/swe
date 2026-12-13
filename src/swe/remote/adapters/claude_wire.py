@@ -1344,6 +1344,18 @@ class StreamState:
             label = _str(req.get("title")) or (
                 f"Allow {_str(req.get('display_name')) or name}?")
             detail = self.summary(name, tool_input)
+            if name in _SEARCH_TOOLS and isinstance(tool_input, dict):
+                # A search's pattern and folder on lines of their own:
+                # " in " can sit inside either, so one line could read
+                # the same for two different searches.
+                detail = "\n".join(
+                    f"{field}: {_middle(_redact_secrets(shown), 300)}"
+                    for field, shown in (
+                        ("Pattern", _str(tool_input.get("pattern"))),
+                        ("Folder", display_path(
+                            _str(tool_input.get("path")).strip(),
+                            self.cwds, self.home) or "."))
+                    if shown) or name
             prompt = label if detail == name else f"{label}\n{detail}"
             # Offered only when a session-scoped rule is left to save: a
             # setMode-only suggestion list would make "always" an
