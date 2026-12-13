@@ -46,10 +46,11 @@ import Testing
         {"id": "github:issue:o/r:7", "source": "github", "kind": "issue",
          "repo": "o/r", "ref": "7", "title": "A stale link",
          "url": "https://github.com/o/r/issues/7",
-         "state": "in_progress", "sessions": ["codex:gone"],
+         "state": "in_progress", "sessions": ["codex:gone", "claude:unread"],
          "launches": [], "agent_running": false, "linked": true,
          "last_active_at": 1767320000.0,
-         "session_rows": [{"key": "codex:gone", "gone": true}]}
+         "session_rows": [{"key": "codex:gone", "gone": true},
+                          {"key": "claude:unread", "loading": true}]}
       ],
       "repos": [{"name": "o/s", "status": "upstream-error",
                  "error": "GitHub is down"},
@@ -98,6 +99,7 @@ import Testing
         #expect(session.key == "claude@/w:abc")
         #expect(session.status == "active")
         #expect(session.gone == nil)
+        #expect(session.loading == nil)
         let launch = try #require(issue.launchRows?.first)
         #expect(launch.id == "l-1")
         #expect(launch.state == "pending")
@@ -106,6 +108,11 @@ import Testing
         // A linked key the catalog dropped stays listed, marked gone.
         let stale = try #require(body.tasks[3].sessionRows?.first)
         #expect(stale.gone == true)
+        #expect(stale.loading == nil)
+        // One whose harness the hub hasn't read yet is loading, not gone.
+        let unread = try #require(body.tasks[3].sessionRows?.last)
+        #expect(unread.loading == true)
+        #expect(unread.gone == nil)
 
         let pull = body.tasks[1]
         #expect(pull.kind == "pull")

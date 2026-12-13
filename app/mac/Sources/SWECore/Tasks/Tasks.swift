@@ -56,10 +56,13 @@ public struct HubTaskPr: Codable, Sendable, Equatable, Hashable {
 
 /// One linked session as the page payload joins it: the catalog row
 /// trimmed to what a row draws, or just `key` with `gone` when the
-/// catalog no longer lists it.
+/// catalog no longer lists it, or with `loading` while the hub hasn't
+/// read that harness yet (a restart, a parser that keeps failing): the
+/// session may well exist.
 public struct HubTaskSessionRow: Codable, Sendable, Equatable, Hashable {
     public var key: String
     public var gone: Bool?
+    public var loading: Bool?
     public var harness: String?
     public var agent: String?
     public var title: String?
@@ -73,12 +76,14 @@ public struct HubTaskSessionRow: Codable, Sendable, Equatable, Hashable {
     public var attachable: Bool?
     public var lastActiveAt: Double?
 
-    public init(key: String, gone: Bool? = nil, harness: String? = nil, agent: String? = nil,
+    public init(key: String, gone: Bool? = nil, loading: Bool? = nil,
+                harness: String? = nil, agent: String? = nil,
                 title: String? = nil, status: String? = nil, cwd: String? = nil,
                 machine: String? = nil, machineId: String? = nil, remote: Bool? = nil,
                 ownership: String? = nil, attachable: Bool? = nil, lastActiveAt: Double? = nil) {
         self.key = key
         self.gone = gone
+        self.loading = loading
         self.harness = harness
         self.agent = agent
         self.title = title

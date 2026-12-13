@@ -1365,6 +1365,36 @@ class TestLaunchModelMenu(unittest.TestCase):
         self.assertTrue(out["typedFolderKept"], "the flips redraw the model row only")
         self.assertEqual(out["typedFlipPost"], ["claude", "sonnet"])
 
+    def test_tasks_a_loading_session_opens_its_chat(self):
+        """A linked key the hub hasn't read yet is not gone: the row says
+        it is loading, links to its chat and keeps Unlink; a gone key
+        stays the key alone."""
+        out = self.run_flow("tasks.js", HARNESSES + r"""
+apiAnswers.push(
+  ["/v1/app/tasks", { status: 200, data: { machine: "hub", github: { status: "ok" },
+    tasks: [{ id: "github:issue:o/r:5", source: "github", kind: "issue", ref: "5",
+      title: "Fix the bug", repo: "o/r", state: "in_progress", status: "Open",
+      sessions: ["codex:old", "claude:unread"], launches: [],
+      session_rows: [{ key: "codex:old", gone: true },
+                     { key: "claude:unread", loading: true }],
+      launch_rows: [] }] } }]);
+(async () => {
+  location.hash = "#/tasks?task=github:issue:o/r:5";
+  PAGES.tasks();
+  await tick();
+  const html = panel.innerHTML;
+  process.stdout.write(JSON.stringify({
+    loading: html.includes("Loading: the hub is still reading its sessions."),
+    chat: html.includes('href="#/sessions?chat=claude%3Aunread"'),
+    unlink: html.includes('data-unlink="claude:unread"'),
+    goneOnce: html.split("No longer in the session catalog.").length - 1,
+    goneLink: html.includes("chat=codex%3Aold"),
+  }));
+})().catch((e) => { console.error(e); process.exit(1); });
+""")
+        self.assertEqual(out, {"loading": True, "chat": True, "unlink": True,
+                               "goneOnce": 1, "goneLink": False})
+
     def test_sessions_no_machine_note(self):
         """A hub that answers ``launchable: []`` is current, so the sheet
         says to install or turn a harness on; only a row without the

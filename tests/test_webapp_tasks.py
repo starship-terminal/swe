@@ -164,6 +164,48 @@ class TestSessionJoin(_Base):
         self.assertTrue(row["linked"])
         self.assertEqual(row["state"], "in_progress")
 
+    def test_a_session_whose_harness_is_unread_reads_loading(self):
+        # A hub that just restarted, or whose claude parser keeps
+        # failing, hasn't listed the key: the row may well exist.
+        tasks_mod.link(self.srv.home, ISSUE_REF,
+                       session_key="claude:elsewhere")
+        tasks_mod.link(self.srv.home, ISSUE_REF, session_key="codex:gone")
+        state = self.srv.state
+        with self._stubs(), patch.object(
+                state, "catalog_loading",
+                side_effect=lambda key: key.startswith("claude:")):
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual(row["session_rows"],
+                         [{"key": "claude:elsewhere", "loading": True},
+                          {"key": "codex:gone", "gone": True}])
+        self.assertTrue(row["linked"])
+
+    def test_loading_is_asked_before_the_rows_are_read(self):
+        # Asked after, a refresh landing in between would leave a row
+        # read before it and a loading answer read after it: gone.
+        tasks_mod.link(self.srv.home, ISSUE_REF,
+                       session_key="claude:elsewhere")
+        state = self.srv.state
+        calls = []
+        real_rows = state.catalog.rows
+
+        def rows():
+            calls.append("rows")
+            return real_rows()
+
+        def loading(key):
+            calls.append("loading")
+            return True
+        with self._stubs(), \
+             patch.object(state.catalog, "rows", side_effect=rows), \
+             patch.object(state, "catalog_loading", side_effect=loading):
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual(row["session_rows"],
+                         [{"key": "claude:elsewhere", "loading": True}])
+        # The join's own read is the last; every loading ask precedes it.
+        self.assertEqual(calls[-1], "rows")
+        self.assertNotIn("rows", calls[calls.index("loading"):-1])
+
     def test_sessions_stay_in_link_order(self):
         tasks_mod.link(self.srv.home, ISSUE_REF,
                        session_key="claude:elsewhere")
