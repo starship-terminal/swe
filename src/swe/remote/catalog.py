@@ -1131,6 +1131,13 @@ class Catalog:
         with self._meta_lock:
             return self.rows(), self.loading_harnesses(), set(self._held)
 
+    def row_held(self, key: str) -> tuple[dict | None, bool]:
+        """``row_for(key)`` and ``is_held(key)`` from one refresh: a write
+        is admitted on the row it acts on, never a row that a refresh
+        replaced between two reads."""
+        with self._meta_lock:
+            return self.row_for(key), key in self._held
+
     def is_held(self, key: str) -> bool:
         """Whether ``key`` is a satellite row the hub kept while the
         satellite can't read its harness: listed, but nothing on that

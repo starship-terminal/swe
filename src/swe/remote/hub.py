@@ -3128,24 +3128,26 @@ class _Handler(BaseHTTPRequestHandler):
             loading = body.get("loading_harnesses")
             loading = [str(h) for h in loading if isinstance(h, str)] \
                 if isinstance(loading, list) else None
-            # Ownership as merged (a row kept while its harness loads is
-            # observed) against the catalog's, read before the refresh
-            # below, so attach/detach done on the satellite, and a kept
-            # row's demotion, surface as events the clients react to.
+            # Ownership as the catalog publishes it, before this push is
+            # stored and after the refresh below: attach/detach done on
+            # the satellite, and a kept row's demotion to observed,
+            # surface as events the clients react to, and only once
+            # stored (a failed write publishes, and so emits, nothing).
+            old = {
+                str(r.get("key") or ""): r.get("ownership")
+                for r in self._state.catalog.rows()
+                if r.get("machine_id") == mid
+            }
             merged = catalog_mod.merge_remote_rows(
                 self._state.home, mid, rows, loading=loading)
-            before = {str(r.get("key") or ""): r.get("ownership")
-                      for r in merged}
-            old = {
-                k: (self._state.catalog.row_for(k) or {}).get("ownership")
-                for k in before
-            }
+            keys = {str(r.get("key") or "") for r in merged} | set(old)
             stored = "slash" in body and slash.save_satellite(
                 self._state.home, mid, body["slash"])
             self._state.catalog.refresh()
-            for hub_key, ownership in before.items():
+            for hub_key in sorted(keys):
+                hub_row = self._state.catalog.row_for(hub_key) or {}
+                ownership = hub_row.get("ownership")
                 if ownership and ownership != old.get(hub_key):
-                    hub_row = self._state.catalog.row_for(hub_key) or {}
                     self._state.emit(hub_key, _ownership_event(
                         hub_key, self._state.machine_id, ownership,
                         hub_row.get("tmux"), hub_row.get("mode"),
@@ -3240,8 +3242,17 @@ class _Handler(BaseHTTPRequestHandler):
             stem = path[len("/v1/sessions/"):]
             key_part, _, action = stem.rpartition("/")
             key = unquote(key_part)
-            row = self._known_row(key, write=True)
+            if self._known_row(key, write=True) is None:
+                return
+            # The row the write acts on and whether it is kept, from one
+            # refresh. Gone since the lookup above: a refresh replaced it
+            # just now, so ask again.
+            row, held = self._state.catalog.row_held(key)
             if row is None:
+                self._send_error(
+                    425, "catalog_loading",
+                    "the session list changed while this was read; try "
+                    "again shortly")
                 return
             # A satellite row the hub kept while that machine can't read
             # its harness: only the hub's own records about it (pin,
@@ -3249,7 +3260,7 @@ class _Handler(BaseHTTPRequestHandler):
             # for the satellite (a message, attach, fork, detach, ...)
             # waits for its next full read: 425, nothing stored, ask
             # again, as before the first read.
-            if self._state.catalog.is_held(key) and action not in {
+            if held and action not in {
                     *sessionmeta.ACTIONS, "read", "task"}:
                 self._send_error(
                     425, "catalog_loading",

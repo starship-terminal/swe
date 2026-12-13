@@ -735,6 +735,39 @@ class TestCatalogFailedReads(unittest.TestCase):
         self.assertNotIn(key, [i["key"] for i in self.cat.inbox(
             pending=self.srv.state.pending_approvals)])
 
+    def test_a_push_that_isnt_stored_emits_nothing(self):
+        auth = self.srv.satellite("sat1")
+        push = lambda rows, **kw: self.srv.request(  # noqa: E731
+            "POST", "/v1/agent/catalog",
+            {"machine_id": "sat1", "rows": rows, **kw}, headers=auth)
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        events = []
+        real_emit = self.srv.state.emit
+        self.srv.state.emit = lambda k, e: (events.append((k, e)),
+                                             real_emit(k, e))[1]
+        with patch.object(catalog_mod, "atomic_write_text",
+                          side_effect=OSError("disk full")):
+            push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        # The file still says attached, and so does the catalog: no
+        # handback reaches a client.
+        self.assertEqual(
+            (self.cat.row_for("claude:a@sat1") or {}).get("ownership"),
+            "attached")
+        self.assertEqual([e for _k, e in events
+                          if e.get("type") == "session.ownership"], [])
+
+    def test_a_write_reads_its_row_and_held_state_together(self):
+        got = []
+        with self.cat._meta_lock:
+            t = threading.Thread(
+                target=lambda: got.append(self.cat.row_held("claude:c1")))
+            t.start()
+            t.join(0.2)
+            self.assertTrue(t.is_alive(), "read the pair outside the lock")
+        t.join(2)
+        self.assertEqual(got, [(None, False)])
+
     def test_the_inbox_reads_held_keys_and_rows_together(self):
         got = []
         with self.cat._meta_lock:
