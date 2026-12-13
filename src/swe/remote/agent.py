@@ -156,8 +156,9 @@ def save_agent(home: Path | None, conf: dict) -> Path:
     path = agent_file_for(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(conf, indent=1), private=True)
-    # private=True floors a new file at 0600 but keeps an existing mode,
-    # so a restored or hand-written file must be tightened on every save.
+    # private=True only takes bits off an existing file's mode; this file
+    # is always exactly 0600, so a restored or hand-written 0400 is set
+    # back too.
     os.chmod(path, 0o600)
     return path
 
@@ -343,8 +344,7 @@ def _save_local(home: Path | None, conf: dict) -> Path:
     path = local_file_for(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(conf, indent=1), private=True)
-    # As for agent.json: an existing file keeps its mode through the
-    # atomic write, so it is tightened on every save.
+    # As for agent.json: always exactly 0600.
     os.chmod(path, 0o600)
     return path
 

@@ -355,7 +355,8 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertTrue(backups)
         for b in backups:
             self.assertEqual(os.stat(b).st_mode & 0o777, 0o600)
-        self.assertEqual(os.stat(_acct(home) / ".claude.json").st_mode & 0o777, 0o644)
+        # The written file holds resolved tokens: it ends private too.
+        self.assertEqual(os.stat(_acct(home) / ".claude.json").st_mode & 0o777, 0o600)
 
     def test_a_damaged_secrets_file_skips_with_a_note(self):
         home = _setup(self)

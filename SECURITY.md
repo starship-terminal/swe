@@ -47,8 +47,12 @@ of which hold credentials. The sensitive paths:
   the app before its first save, so git skips it whatever `~/.swe/.gitignore`
   says. The root `.gitignore` that `swe init` writes lists `secrets/` too.
 - Harness MCP configs written by `swe mcp sync` contain *resolved* tokens and
-  are mode 600 for that reason. Review `--dry-run` output before syncing in a
-  shared environment.
+  are mode 600 for that reason: every write takes the group and other bits
+  off (a stricter mode such as 400 is kept), and a sync that finds a config
+  up to date still tightens its mode. Review `--dry-run` output before
+  syncing in a shared environment.
+- `~/.swe/backups/` (mode 700) holds copies of files swe rewrote, harness MCP
+  configs included; a backed-up file has no group or other bits.
 
 The remote hub can start an agent in a pull request's checkout from a
 paired phone or the web app. A PR's head can come from anyone's fork and
