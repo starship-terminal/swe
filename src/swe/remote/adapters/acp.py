@@ -63,7 +63,7 @@ from swe.remote.adapters.base import (
 from swe.remote.adapters.claude_wire import version_ok
 from swe.remote.adapters.core import (
     ALL_CAPS, FIXTURE_SESSION, FIXTURE_T0, Fed, LineWriter, SessionCore,
-    Stalled, clip, count, jsonable, redact, text_of, tool_summary,
+    Stalled, clip, count, jsonable, redact, text_of,
 )
 
 __all__ = ["AcpAdapter", "AcpState", "PROVEN", "RECORDED", "replay"]
@@ -507,7 +507,7 @@ class AcpState(SessionCore):
         tool.announced = True
         self._end_streams(out)
         name = redact(tool.name)
-        summary = redact(tool.title)[:200] or tool_summary(
+        summary = redact(tool.title)[:200] or self.summary(
             name, tool.raw_input)
         same_turn = bool(tool.turn_id) and tool.turn_id == self.tid()
         self.out(out, ev.tool_started(
@@ -972,7 +972,8 @@ class AcpAdapter:
         self._spec = spec
         self._sink = sink
         self._state = AcpState(spec.session_key, clock=self._clock,
-                               caps=self._caps, run_id=self._run_id)
+                               caps=self._caps, run_id=self._run_id,
+                               cwd=spec.cwd, home=os.path.expanduser("~"))
         try:
             self._agent = _Agent(self, argv, spec.cwd,
                                  {**self._env, **dict(spec.env)},

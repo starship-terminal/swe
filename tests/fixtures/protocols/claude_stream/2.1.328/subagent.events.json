@@ -352,7 +352,7 @@
   "data": {
    "call_id": "toolu_02",
    "name": "Read",
-   "summary": "Read · /work/notes.txt",
+   "summary": "Read · notes.txt",
    "input": {
     "file_path": "/work/notes.txt",
     "limit": 1
@@ -590,7 +590,7 @@
   "data": {
    "call_id": "toolu_03",
    "name": "Read",
-   "summary": "Read · /work/notes.txt",
+   "summary": "Read · notes.txt",
    "input": {
     "file_path": "/work/notes.txt",
     "limit": 1

@@ -9,7 +9,7 @@ the keeper and the hub. The fixtures are real recordings of Claude Code
 | [`src/swe/remote/adapters/claude_wire.py`](../../src/swe/remote/adapters/claude_wire.py) | the only code that knows the wire: the spawn line, encoders, `decode`, `Handshake`, `StreamState` (CLI lines to v2 events), `replay` |
 | [`src/swe/remote/adapters/claude_stream.py`](../../src/swe/remote/adapters/claude_stream.py) | `ClaudeStreamAdapter` (`adapter_id = "claude_stream"`): the process, the reader threads, the locks and the bounded waits |
 | [`scripts/record_protocol.py`](../../scripts/record_protocol.py) | runs the real CLI through scripted scenarios, redacts, writes a fixture and its golden events |
-| [`tests/fixtures/protocols/claude_stream/2.1.328/`](../../tests/fixtures/protocols/claude_stream/2.1.328/) | one `<scenario>.jsonl` per scenario and its `<scenario>.events.json` |
+| [`tests/fixtures/protocols/claude_stream/2.1.328/`](../../tests/fixtures/protocols/claude_stream/2.1.328/) | one `<scenario>.jsonl` per scenario and its `<scenario>.events.json` (2.1.330 and 2.1.346 beside it hold later scenarios) |
 | [`tests/fakes/fake_claude.py`](../../tests/fakes/fake_claude.py) | a stdlib fake CLI speaking the recorded protocol, for the contract suite |
 | [`tests/test_remote_claude_adapter.py`](../../tests/test_remote_claude_adapter.py) | fixture replay, wire unit tests, the adapter over the fake |
 
@@ -68,9 +68,10 @@ What we write:
 | `send_turn` | `{"type": "user", "message": {"role": "user", "content": "@/a.png text"}, "parent_tool_use_id": null}` (attachments as `@path` refs) |
 | `steer` | the same line with `"priority": "now"`, into the open turn (see "Steer") |
 | `respond` allow / always / deny | `control_response` success `{"behavior": "allow", "updatedInput": <input>}`, plus `updatedPermissions` for always (the CLI's `permission_suggestions` with every `destination` set to `session` and `setMode` ones dropped); `{"behavior": "deny", "message": <text>}` |
+| `respond` to a question (AskUserQuestion) | an option or a typed answer: `{"behavior": "allow", "updatedInput": {<input>, "answers": {<question text>: <label or words>}}}`; Skip (`deny`): `{"behavior": "deny", "message": <QUESTION_SKIPPED>}`; a bare allow raises ValueError and the question stays open (see "AskUserQuestion") |
 | `interrupt` | `control_request` `interrupt`; answer `{"still_queued": []}` |
 | `set_option("model", m)` | `control_request` `set_model {model}` |
-| `set_option("permission_mode", m)` | `control_request` `set_permission_mode {mode}`; answer `{"mode": m}` |
+| `set_option("permission_mode", m)` | `control_request` `set_permission_mode {mode}`; answer `{"mode": m}`. `m` must be one of `PERMISSION_MODES` (plus `bypassPermissions` when the spawn line has `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions` or `--permission-mode=bypassPermissions`): `Caps.values` carries the set, so `check_option` refuses another before anything is sent. A mode the CLI itself declines raises `AdapterError` `refused` |
 | `set_option("plan_mode", true/false)` | `set_permission_mode` `plan`, then back to the mode before it (or `default`) |
 | `stop_task(id)` | `control_request` `stop_task {task_id}`; answer `{}` |
 | `close` | stdin EOF through the writer thread (the CLI drops pending prompts and exits 0), then terminate, then kill; a writer stuck on a full pipe skips the EOF and goes straight to terminate |
@@ -81,7 +82,8 @@ What the CLI prints:
 | CLI line | v2 events |
 |---|---|
 | `control_response` | none; wakes the call waiting on that request id |
-| `control_request` `can_use_tool` | `approval.requested` (`kind` plan for ExitPlanMode, command for Bash, tool otherwise; `request_id` is the CLI's; options allow, always (only when a suggestion survives session scoping: a Write's lone `setMode` does not), deny), then `session.state` waiting |
+| `control_request` `can_use_tool` | `approval.requested` (`kind` plan for ExitPlanMode, command for Bash, tool otherwise; `request_id` is the CLI's; options allow, always (only when a suggestion survives session scoping: a Write's lone `setMode` does not), deny; the prompt's path relative to the session's folder, see "Paths"), then `session.state` waiting |
+| `control_request` `can_use_tool` for AskUserQuestion | `input.requested` kind `choice` (one single-select question) or `text` (one free-text question), or `approval.requested` kind `question` with Skip only (anything else); then `session.state` waiting. See "AskUserQuestion" |
 | `control_cancel_request` | `approval.resolved` `source: harness` (nothing when a steer already retired it) |
 | `system` `session_state_changed` `running` | `turn.started` + `session.state` running when no turn is open (a turn the CLI started itself) |
 | `system` `session_state_changed` `requires_action` | `session.state` waiting |
@@ -95,7 +97,7 @@ What the CLI prints:
 | `stream_event` `content_block_delta` text / thinking | `message.delta` (`id` `<api message id>:<block index>`, `seq` from 1, `offset`), redacted before it goes out (see "Live text and redaction") |
 | `assistant` text block | `message.completed` assistant, same id as its deltas |
 | `assistant` thinking block | `thinking.completed` (`duration_s` from `thinking_duration_ms`) |
-| `assistant` tool_use block | `tool.started` (`summary` like `Bash · ls`, `input` redacted key-aware, `task_id` when a subagent made it) |
+| `assistant` tool_use block | `tool.started` (`summary` like `Bash · ls` or `Read · calc.py`, `input` redacted key-aware with the whole path, `task_id` when a subagent made it) |
 | `user` tool_result block | `tool.completed` (ok, error, or cancelled when `tool_use_result.interrupted` or when the call's approval was withdrawn; `output` cut at 8000 chars; `file_edits` from a Write or Edit result's `structuredPatch`) |
 | `result` | first, any stream a client has deltas of but no completion (a block the CLI abandoned) gets its last delta and its completion; then `usage.updated` (tokens, `cost_usd`, and `context_window` from the `modelUsage` entry of the active model only: the init message's `model`, or the resolved id a `set_model` answer names; no entry, no window); `error` when `is_error` and we did not interrupt; ends the turn itself only for a CLI that sends no state frames |
 | a subagent's lines (`parent_tool_use_id` set) | tool rows only, under the subagent's `task_id`; its text is not forwarded |
@@ -175,7 +177,8 @@ recorded on 2026-11-21, the rest on 2026-11-20.
 | Steer while a `can_use_tool` is open: the CLI withdraws it (`control_cancel_request`, 16 ms later), the call fails "Tool permission request aborted" and never runs | proven | `steer_approval` |
 | "Always allow": the CLI's suggestions sent back with every `destination` set to `session` (`setMode` ones dropped). The CLI took them, did not ask again for the same call in that session (its result says `reason_type: "rule"`), and wrote no settings file in the work folder or the throwaway `CLAUDE_CONFIG_DIR` (both checked before and after) | proven; offered only when a suggestion is left after scoping (an "always" answer otherwise counts as, and is recorded as, `allow`) | `always` |
 | `--effort` at start; effort mid-session | flag not recorded; no control request exists | |
-| AskUserQuestion answers | not recorded; it arrives as a plain tool approval | |
+| AskUserQuestion: an allow whose `updatedInput` adds `answers` (`{question text: label}`) is read back to the model ("Your questions have been answered: ..."); a label not among the options (the terminal's "Other") works the same; a deny's message reaches the model as the tool's error | proven (2.1.346) | `ask_question`, `ask_question_multi` |
+| `set_permission_mode` with an unknown mode, and with bypassPermissions in a CLI started without `--dangerously-skip-permissions`: both answered with an error (`invalid_mode`, `bypass_not_launched`); the error lists the six modes the CLI takes | proven (2.1.346) | `set_mode_refused` |
 | An interrupt while a `can_use_tool` is open | fake only | |
 | Conversation rollback | no wire form | |
 
@@ -291,9 +294,11 @@ closest correct thing and nothing in G3 was bent.
    first cuts what the turn was doing: the reply stops mid-sentence, a
    running tool call is killed, an open approval is withdrawn. The
    Steer control must say so (G13).
-8. **AskUserQuestion** comes through `can_use_tool`; answering it needs
-   `updatedInput` with the answers. It maps to a tool approval, not
-   `input.requested`, until a fixture shows the shape.
+8. **AskUserQuestion** comes through `can_use_tool`, and a device can
+   send one option or Skip, never several. So only one single-select
+   question becomes a question with its choices; several questions, a
+   multiSelect one or an unknown kind are shown whole with Skip as the
+   only answer (see "AskUserQuestion").
 9. **`transcript_position`** is derived (`<CLAUDE_CONFIG_DIR or
    $HOME/.claude>/projects/<cwd with non-alphanumerics as ->/<id>.jsonl`,
    the rule seen on disk, read from the environment the child was
@@ -312,6 +317,58 @@ closest correct thing and nothing in G3 was bent.
    cannot report `interrupt_send_now_v1`, so steer is on from `start`
    until the first init narrows it, and a steer in that window waits for
    the init.
+
+## AskUserQuestion
+
+Claude asks the person something with its AskUserQuestion tool. In ask
+mode the call arrives as a `can_use_tool` (with
+`requires_user_interaction: true`), and the answer is an allow whose
+`updatedInput` is the call's input plus `answers`, keyed by each
+question's text (`ask_question`, 2.1.346):
+
+```json
+{"behavior": "allow", "updatedInput": {"questions": [...],
+ "answers": {"Should I proceed?": "No"}}}
+```
+
+The CLI writes back "Your questions have been answered:
+"Should I proceed?"="No"" as the tool's result, and the model replied
+"No". A label that is none of the options ("Purple") is taken the same
+way. A raw recording (not committed, since the adapter never sends it)
+showed a multiSelect answer as the labels joined by ", " ("Red, Blue").
+A deny with a message is the tool's error, and the model goes on
+without an answer (`ask_question_multi`).
+
+| The call asks | Event | Options | Answers the adapter sends |
+|---|---|---|---|
+| one question, single-select, every option labelled | `input.requested` kind `choice`; prompt the question, then each option's description | `o1`..`oN` (the labels, redacted), then `deny` "Skip" | the option's label as the model wrote it; typed words (`Answer.text`) as they are |
+| one question of kind `text` | `input.requested` kind `text` (the client's own Skip and "cannot send a typed answer yet") | none | typed words only |
+| anything else: several questions, multiSelect, kind `number`, an unlabelled option | `approval.requested` kind `question`; prompt every question, its options, and "This view can answer one single-choice question only. Answer this one in the terminal, or skip it." | `deny` "Skip" only | none: only Skip |
+
+Skip (decision `deny`, or option `deny`) denies with `QUESTION_SKIPPED`
+or the answer's own text. An allow with no option and no words, or an
+option the question does not have, raises ValueError and leaves the
+question open, so it can still be answered or skipped: no answer ever
+allows the call without `answers`. A replay maps a recorded allow back
+to the option whose label it carries.
+
+## Paths
+
+A card or an approval on a phone shows about thirty characters, so a
+path is shown short (`claude_wire.display_path`): relative to the
+session's folder when it is inside it (`Read · calc.py`, `.` for the
+folder itself), else whole with the home folder as `~`. The folder is
+the one the session started in, its real path (`/tmp` is `/private/tmp`
+on a Mac, and the CLI reports the real one), and the `cwd` of each init
+message. It applies to `file_path`, `notebook_path` and `path`
+arguments; Glob and Grep show their pattern, then ` in <folder>` when
+the folder is not the session's (a Glob pattern that is an absolute
+path is shortened too); a Bash command is never touched. A summary over
+160 characters loses the middle of its path, never the file name. Only
+the text changes: `tool.started`'s `input` keeps the whole path, and
+that is what the client's Details shows. `tool_summary` takes `cwd` and
+`home`; every adapter's state (`SessionCore`, `StreamState`) is given
+them at start and calls it through `summary()`.
 
 ## Recording again for a new CLI version
 

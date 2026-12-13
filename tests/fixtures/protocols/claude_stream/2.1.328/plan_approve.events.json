@@ -375,7 +375,7 @@
   "data": {
    "call_id": "toolu_04",
    "name": "Read",
-   "summary": "Read · /work/notes.txt",
+   "summary": "Read · notes.txt",
    "input": {
     "file_path": "/work/notes.txt"
    }
@@ -566,7 +566,7 @@
   "data": {
    "call_id": "toolu_05",
    "name": "Edit",
-   "summary": "Edit · /work/notes.txt",
+   "summary": "Edit · notes.txt",
    "input": {
     "replace_all": false,
     "file_path": "/work/notes.txt",
@@ -595,7 +595,7 @@
   "data": {
    "request_id": "00000000-0000-4000-8000-000000000154",
    "kind": "tool",
-   "prompt": "Allow Edit?\nEdit · /work/notes.txt",
+   "prompt": "Allow Edit?\nEdit · notes.txt",
    "options": [
     {
      "id": "allow",
