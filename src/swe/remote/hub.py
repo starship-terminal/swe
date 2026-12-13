@@ -243,21 +243,44 @@ class SharedEvent(dict):
         self.frame = _NO_FRAME
 
 
-def _holder_refusal(session, pids: list[int], records: dict) -> str:
+def _pid_list(pids: list[int]) -> str:
+    return ("pid " if len(pids) == 1 else "pids ") + \
+        ", ".join(str(pid) for pid in pids)
+
+
+def _holder_refusal(session, pids: list[int], records: dict,
+                    others: list[int] = ()) -> str:
     """Continue in SWE's refusal for processes known to hold ``session``
     (``_Handler._writer_refusal``): the Claude desktop app, by the
     session's name there, when a trusted record says that is where it is
-    open; else a terminal, by pid."""
-    for pid in pids:
-        record = records.get(pid)
-        if record is not None and record.desktop \
-                and record.session_id == session.session_id:
-            where = f' as "{record.name}"' if record.name else ""
-            return (f"This session is open in the Claude desktop app{where}. "
-                    "Close or archive it there, then try again.")
-    listed = ", ".join(str(pid) for pid in pids)
-    return (f"{session.tool_name} still has this session open in a "
-            f"terminal (pid {listed}); quit it there, then continue here")
+    open; else a terminal, by pid. ``others`` are processes in the folder
+    that block too without a record to say so: they are named after it,
+    so closing what the message lists is enough."""
+    tool = session.tool_name
+    desktop = [pid for pid in pids
+               if (records.get(pid) is not None and records[pid].desktop
+                   and records[pid].session_id == session.session_id)]
+    terminals = [pid for pid in pids if pid not in desktop]
+    if desktop:
+        name = records[desktop[0]].name
+        where = f' as "{name}"' if name else ""
+        parts = [f"This session is open in the Claude desktop app{where}. "
+                 "Close or archive it there, then try again."]
+        if terminals:
+            parts.append(f"It is also open in a terminal "
+                         f"({_pid_list(terminals)}); quit it there too.")
+    else:
+        parts = [f"{tool} still has this session open in a terminal "
+                 f"({_pid_list(terminals)}); quit it there, then continue "
+                 "here" + ("." if others else "")]
+    if others:
+        many = len(others) > 1
+        parts.append(
+            f"{len(others) if many else 'A'} {tool} "
+            f"process{'es' if many else ''} running in {session.path} may "
+            f"have it open too; close {'them' if many else 'it'} as well "
+            f"({_pid_list(others)}).")
+    return " ".join(parts)
 
 
 def sse_frame(ev: dict) -> bytes | None:
@@ -4413,7 +4436,8 @@ class _Handler(BaseHTTPRequestHandler):
         a terminal, by pid). A process with no record, or one that fails
         any check (unreadable, malformed, a pid not its filename's, a
         ``procStart`` that is not the live process's), blocks as if no
-        records existed. The message lists only the pids that block."""
+        records existed. The message names every pid that blocks, and only
+        those: the holder first, then any blocking process with no record."""
         home = self._state.home
         tool = session.tool_name
         writers = supervise._local_writer_pids(session)
@@ -4436,7 +4460,9 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         holders = [pid for pid in blocking if pid in records]
         if holders:
-            return _holder_refusal(session, holders, records)
+            return _holder_refusal(
+                session, holders, records,
+                [pid for pid in blocking if pid not in records])
         if len(blocking) == 1:
             return (f"A {tool} process running in {session.path} may have "
                     f"this session open; close it, then continue "

@@ -1687,7 +1687,9 @@ class TestContinueInSwe(KeeperHubCase):
         self.assertEqual(
             out["error"]["message"],
             'This session is open in the Claude desktop app as "Software '
-            'license status". Close or archive it there, then try again.')
+            'license status". Close or archive it there, then try again. '
+            f"A claude process running in {self.work} may have it open "
+            "too; close it as well (pid 4503).")
         self.assertEqual(self.keepers, [])
 
     def test_refused_when_the_folder_cannot_be_checked(self):

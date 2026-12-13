@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -218,12 +219,16 @@ class WriterRecordMatrix(unittest.TestCase):
             trusted = {pid: STATES[states[pid]] for pid in pids
                        if STATES[states[pid]]["trusted"]}
 
-        def holder_message(holders):
-            for pid in holders:
-                info = trusted.get(pid)
-                if info and info["session"] == SID and info.get("desktop"):
-                    return ("desktop", set(), info["name"])
-            return ("terminal", set(holders), None)
+        def holder_message(holders, others=()):
+            # Every blocking pid is named, except a desktop-app holder,
+            # which is named by its session's title.
+            desktop = [pid for pid in holders
+                       if trusted.get(pid, {}).get("session") == SID
+                       and trusted[pid].get("desktop")]
+            if desktop:
+                rest = {p for p in holders if p not in desktop} | set(others)
+                return ("desktop", rest, trusted[desktop[0]]["name"])
+            return ("terminal", set(holders) | set(others), None)
 
         if argv:
             return holder_message(argv)
@@ -234,7 +239,7 @@ class WriterRecordMatrix(unittest.TestCase):
         this = [pid for pid in blocking
                 if trusted.get(pid, {}).get("session") == SID]
         if this:
-            return holder_message(this)
+            return holder_message(this, [p for p in blocking if p not in this])
         return ("folder", set(blocking), None)
 
     def test_every_combination_of_records_layouts_and_writers(self):
@@ -259,10 +264,9 @@ class WriterRecordMatrix(unittest.TestCase):
                         kind, want_pids, name = want
                         self.assertEqual(kind_of(got), kind, (label, got))
                         if kind == "desktop":
-                            self.assertEqual(
-                                got, DESKTOP.format(name=name) if name
-                                else DESKTOP_UNNAMED, label)
-                            continue
+                            self.assertTrue(got.startswith(
+                                DESKTOP.format(name=name) if name
+                                else DESKTOP_UNNAMED), (label, got))
                         self.assertEqual(listed_pids(got), want_pids,
                                          (label, got))
                         if kind == "folder":
@@ -288,6 +292,23 @@ class WriterRecordMatrix(unittest.TestCase):
         states[22936] = "other"
         self.assertIsNone(self.refusal(self.tmp / "kai2", pids, states,
                                        "default", []))
+
+    def test_a_holder_and_an_unrecorded_process_are_both_named(self):
+        # Seen in review: 55855 recorded for this session, 61290 with no
+        # record. Naming only 55855 sends the person into a second refusal.
+        got = self.refusal(self.tmp / "t", [55855, 61290],
+                           {55855: "this_terminal", 61290: "absent"},
+                           "default", [])
+        self.assertEqual(listed_pids(got), {55855, 61290})
+        self.assertTrue(got.startswith(
+            "claude still has this session open in a terminal (pid 55855)"), got)
+        self.assertIn("close it as well (pid 61290).", got)
+        got = self.refusal(self.tmp / "d", [55855, 61290, 61291],
+                           {55855: "this_desktop", 61290: "absent",
+                            61291: "malformed"}, "default", [])
+        self.assertEqual(got, DESKTOP.format(name=NAME) + " 2 claude processes "
+                         f"running in {self.work} may have it open too; close "
+                         "them as well (pids 61290, 61291).")
 
     def test_a_check_that_cannot_run_still_refuses(self):
         handler = SimpleNamespace(_state=SimpleNamespace(home=self.tmp))
@@ -319,6 +340,90 @@ class WriterRecordMatrix(unittest.TestCase):
             got = hub_mod._Handler._writer_refusal(handler, session)
         self.assertEqual(listed_pids(got), {41001})
         self.assertEqual(kind_of(got), "folder")
+
+
+class RecordFileTest(unittest.TestCase):
+    """Only a small regular file is read as a record; nothing hangs."""
+
+    def setUp(self):
+        self.config = temp_dir(self) / ".claude"
+        self.sessions = self.config / "sessions"
+        self.sessions.mkdir(parents=True)
+        self.pid = 41001
+        self.path = self.sessions / f"{self.pid}.json"
+        self.good = json.dumps(record_for(self.pid, "this_desktop"))
+        self.live = mock.patch.object(
+            supervise, "_start_times",
+            return_value={self.pid: BASE_START + self.pid})
+        self.live.start()
+        self.addCleanup(self.live.stop)
+
+    def records(self):
+        """``claude_process_records`` in a thread, failing if it hangs."""
+        out = []
+        worker = threading.Thread(target=lambda: out.append(
+            supervise.claude_process_records([self.pid], self.config)),
+            daemon=True)
+        worker.start()
+        worker.join(5)
+        self.assertFalse(worker.is_alive(), "the record read blocked")
+        return out[0]
+
+    def test_a_regular_file_is_read(self):
+        self.path.write_text(self.good)
+        self.assertEqual(self.records()[self.pid].name, NAME)
+
+    def test_a_fifo_is_no_record_and_does_not_block(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs here")
+        os.mkfifo(self.path)
+        self.assertEqual(self.records(), {})
+
+    def test_a_link_is_no_record_even_to_a_good_file(self):
+        real = self.sessions / "elsewhere.json"
+        real.write_text(self.good)
+        self.path.symlink_to(real)
+        self.assertEqual(self.records(), {})
+
+    def test_a_link_to_an_endless_device_is_no_record(self):
+        if not os.path.exists("/dev/zero"):
+            self.skipTest("no /dev/zero here")
+        self.path.symlink_to("/dev/zero")
+        self.assertEqual(self.records(), {})
+
+    def test_an_oversized_file_is_no_record(self):
+        padded = json.loads(self.good)
+        padded["pad"] = "x" * (supervise._RECORD_MAX_BYTES + 1)
+        self.path.write_text(json.dumps(padded))
+        self.assertEqual(self.records(), {})
+
+
+class RecordTitleTest(unittest.TestCase):
+    def test_controls_are_removed_and_the_title_is_capped(self):
+        title = supervise._record_title
+        self.assertEqual(title("Fix\x1b[31m the\x07 bug\x00"), "Fix[31m the bug")
+        self.assertEqual(title("a\u202eb\u2066c"), "abc")
+        self.assertEqual(title("  two\n\tlines  "), "two lines")
+        self.assertEqual(title("\ud800"), "")
+        self.assertEqual(title("\x1b\x1b"), "")
+        self.assertEqual(title(None), "")
+        self.assertEqual(title("\U0001F469\u200d\U0001F4BB work"),
+                         "\U0001F469\u200d\U0001F4BB work")
+        long = title("x" * 500)
+        self.assertEqual(len(long), supervise._TITLE_MAX_CHARS)
+        self.assertTrue(long.endswith("…"))
+
+    def test_the_refusal_quotes_the_cleaned_title(self):
+        session = Session(timestamp=0, agent="Claude Code", path="/w",
+                          session_id=SID, tool_name="claude")
+        record = supervise.ClaudeProcessRecord(
+            41001, SID, "claude-desktop",
+            supervise._record_title("\x1b]0;pwned\x07Chat"))
+        got = hub_mod._holder_refusal(session, [41001], {41001: record})
+        self.assertNotIn("\x1b", got)
+        self.assertNotIn("\x07", got)
+        self.assertTrue(got.startswith(
+            'This session is open in the Claude desktop app as "]0;pwnedChat".'))
 
 
 class ProcStartTest(unittest.TestCase):

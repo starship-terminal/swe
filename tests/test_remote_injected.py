@@ -85,6 +85,25 @@ class CleanTest(unittest.TestCase):
                        {"type": "image", "source": {}}], None, 3):
             self.assertIsNone(injected.typed_command(other), other)
 
+    PROSE = ("<command-args> shows up as a bubble in the SWE timeline, can you find why?",
+             "<command-name>/model</command-name> appears raw in the phone view, please fix",
+             "<command-args>x</command-args> is what I see")
+
+    def test_a_prompt_that_starts_with_a_command_tag_stays_as_typed(self):
+        # Only text made of nothing but command elements is a command
+        # record; a prompt that quotes one is the person talking.
+        for text in self.PROSE:
+            self.assertEqual(injected.clean(_m("user", text))["text"], text)
+            ev = protocol.event("message.appended", "codex:s", "m", _m("user", text))
+            self.assertIs(injected.clean_event(ev), ev)
+            self.assertIsNone(injected.typed_command(text), text)
+        blocks = [{"type": "text", "text": "<command-args>x</command-args> is what I see"}]
+        self.assertIsNone(injected.typed_command(blocks))
+        # Two commands' worth of tags around prose is prose too.
+        text = "<command-args>a</command-args> then <command-args>b</command-args>"
+        self.assertIsNone(injected.typed_command(text))
+        self.assertEqual(injected.clean(_m("user", text))["text"], text)
+
     def test_codex_instruction_injections_are_dropped(self):
         self.assertIsNone(injected.clean(_m("user", "# AGENTS.md instructions for /Users/k/proj\n\n<INSTRUCTIONS>\nrules\n</INSTRUCTIONS>")))
         self.assertIsNone(injected.clean(_m("user", '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>')))
@@ -167,6 +186,19 @@ class DecodeTest(unittest.TestCase):
         for line in FIXTURE.read_text().splitlines():
             out.extend(tail.decode_record("claude", json.loads(line)))
         self.assertEqual([(m["kind"], m["text"]) for m in out], self.WANT)
+
+    def test_a_prompt_that_starts_with_a_command_tag_is_decoded_as_typed(self):
+        # As on main: the reports cleanup still strips a whole
+        # <command-name> element out of prose, nothing more.
+        want = [CleanTest.PROSE[0], "appears raw in the phone view, please fix",
+                CleanTest.PROSE[2]]
+        for text, expected in zip(CleanTest.PROSE, want):
+            rec = {"type": "user", "message": {"role": "user", "content": text}}
+            self.assertEqual([m["text"] for m in tail.decode_record("claude", rec)], [expected])
+        rec = {"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "<command-args>x</command-args> is what I see"}]}}
+        self.assertEqual([m["text"] for m in tail.decode_record("claude", rec)],
+                         ["<command-args>x</command-args> is what I see"])
 
     def test_the_tailer_reads_the_same_timeline(self):
         src = tail.JsonlTailSource(FIXTURE, "claude")

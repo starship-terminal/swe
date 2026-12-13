@@ -126,10 +126,29 @@ def typed_command(content) -> str | None:
                 and isinstance(b.get("text"), str) for b in content):
             return None
         content = "\n".join(b["text"] for b in content)
-    if not isinstance(content, str) or \
-            not content.lstrip().startswith("<command-"):
+    if not isinstance(content, str) or not is_command_record(content):
         return None
     return command_line(content)
+
+
+# One command element whose body holds no other command tag, so a body
+# cannot run on into a later element.
+_COMMAND_ELEMENT = (
+    r"<(?P<t{n}>command-name|command-message|command-args)(?:\s[^>]*)?>"
+    r"(?:(?!</?command-(?:name|message|args)\b).)*"
+    r"</(?P=t{n})>"
+)
+_COMMAND_RECORD_RE = re.compile(
+    r"\s*" + _COMMAND_ELEMENT.format(n=0)
+    + r"(?:\s*" + _COMMAND_ELEMENT.format(n=1) + r")*\s*", re.S)
+
+
+def is_command_record(text: str) -> bool:
+    """Whether ``text`` is nothing but ``<command-name>``,
+    ``<command-message>`` and ``<command-args>`` elements and whitespace,
+    the way Claude Code writes a slash command. A prompt that merely
+    starts with one of those tags is the person talking, and stays."""
+    return _COMMAND_RECORD_RE.fullmatch(text) is not None
 
 
 def _rewrite(msg: dict, **changes) -> dict:
@@ -186,7 +205,7 @@ def clean(msg: dict) -> dict | None:
     # A slash command: show what was typed, or nothing when its name is
     # gone (a lone <command-args> left by a decoder that stripped the
     # rest: no line can be made of it).
-    if stripped.startswith("<command-"):
+    if is_command_record(text):
         line = command_line(text)
         return _rewrite(msg, text=line) if line else None
     out = _inner("local-command-stdout", text) if stripped.startswith("<local-command-stdout") else None

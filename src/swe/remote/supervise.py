@@ -53,9 +53,11 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import threading
 import time
+import unicodedata
 import weakref
 from pathlib import Path
 
@@ -1711,13 +1713,60 @@ def _start_times(pids: list[int]) -> dict[int, int]:
     return {pid: found[pid] for pid in pids if pid in found}
 
 
+# A process record is a few hundred bytes; anything far larger is not one.
+_RECORD_MAX_BYTES = 64 * 1024
+# The longest session title a refusal quotes, in characters.
+_TITLE_MAX_CHARS = 80
+
+
+def _read_record_file(path: Path) -> bytes | None:
+    """The bytes of ``path`` when it is a regular file of at most
+    ``_RECORD_MAX_BYTES``, else None. Opened without following a link and
+    without blocking, then checked on the open descriptor, so a FIFO, a
+    device, a link to ``/dev/zero`` or a file swapped in between the check
+    and the read never hangs the Continue handler: such a record is
+    simply untrusted, and its process blocks as with no record."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) \
+        | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _RECORD_MAX_BYTES:
+            return None
+        chunks, size = [], 0
+        while size <= _RECORD_MAX_BYTES:
+            chunk = os.read(fd, _RECORD_MAX_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > _RECORD_MAX_BYTES:
+            return None
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def _record_title(name) -> str:
-    """A record's ``name`` as one line a refusal can quote, or "" when it
-    cannot be: not a string, or text with no UTF-8 form (JSON lets a lone
-    surrogate through, and the reply could not be sent with it)."""
+    """A record's ``name`` as one short line a refusal can quote, or ""
+    when nothing usable is left. Whitespace runs become one space; control
+    and format characters (ESC and other terminal controls, bidi overrides)
+    and code points with no UTF-8 form (JSON lets a lone surrogate
+    through, and the reply could not be sent with it) are removed; the
+    rest is cut to ``_TITLE_MAX_CHARS``."""
     if not isinstance(name, str):
         return ""
-    line = " ".join(name.split())
+    kept = "".join(ch for ch in " ".join(name.split())
+                   if not unicodedata.category(ch).startswith("C")
+                   or ch == "\u200d")
+    line = " ".join(kept.split())
+    if len(line) > _TITLE_MAX_CHARS:
+        line = line[:_TITLE_MAX_CHARS - 1].rstrip() + "…"
     try:
         line.encode("utf-8")
     except UnicodeEncodeError:
@@ -1751,19 +1800,23 @@ def claude_process_records(
     it in UTC; ``entrypoint`` is ``claude-desktop`` for a session the
     Claude desktop app runs, and ``name`` is that session's title there.
     The format is undocumented and may change, so a record counts only
-    when every check holds: the file reads as a JSON object, its ``pid``
-    is the integer its filename names, it has a non-empty string
-    ``sessionId``, and its ``procStart`` parses and matches the live
-    process's start time (a file left by an earlier process that had the
-    same pid does not). Any other file, or none, is left out, and the
+    when every check holds: the file is a regular file of at most
+    ``_RECORD_MAX_BYTES`` (``_read_record_file``), it reads as a JSON
+    object, its ``pid`` is the integer its filename names, it has a
+    non-empty string ``sessionId``, and its ``procStart`` parses and is
+    within ``_START_SLACK_S`` (one second) of the live process's start
+    time (a file left by an earlier process that had the same pid is
+    not). Any other file, or none, is left out, and the
     caller treats that process as if no records existed.
     """
     candidates: dict[int, tuple[int, ClaudeProcessRecord]] = {}
     for pid in pids:
+        data = _read_record_file(Path(config_dir) / "sessions" / f"{pid}.json")
+        if data is None:
+            continue
         try:
-            raw = json.loads((Path(config_dir) / "sessions" / f"{pid}.json")
-                             .read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+            raw = json.loads(data.decode("utf-8"))
+        except (ValueError, RecursionError):
             continue
         if not isinstance(raw, dict):
             continue
