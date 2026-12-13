@@ -213,7 +213,9 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    the tool indexes. warp-gate owns a tool's kind and can change it (a
    read made a write) with the hub left as it is, so an index read at
    the run's start could put back a rule a newer sync took out for that
-   tool. A real run reads the indexes here only, once per harness.
+   tool. A real run reads the indexes here only, once per harness; a
+   service whose index could not be read for one harness is not asked
+   again in that run and gets no rule by name.
 2. Read the ledger again. The copy from the run's start may lack a rule
    another run recorded since, and saving it would leave that rule in a
    file with no ledger naming it.
@@ -234,7 +236,12 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    any harness file sync cannot read: `swe mcp sync` ends with the error
    and prints no `--json` document, the harnesses after it are not
    synced, and the ledger and the file are left as they were, so the
-   next run on a readable file settles the rules.
+   next run on a readable file settles the rules. A file that reads
+   here and stops reading before the save a moment later is refused by
+   the save in the same way. By then the rules were settled as for a
+   readable file, so a rule file of its own may already be changed and
+   a planned rule recorded: no record is lost, and a recorded rule the
+   file turns out not to hold is dropped by the next run.
 4. Codex only (it changes nothing after step 3's read, so it matters
    when the run does change an entry): drop from each entry
    the approval keys `config.toml` no longer holds for it. The run saves

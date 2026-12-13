@@ -795,6 +795,39 @@ class SyncTest(unittest.TestCase):
             permissions.read_ledger()
         self.assertEqual(permissions.load_ledger(), {})
 
+    def test_an_index_that_could_not_be_read_is_not_asked_for_again_in_the_run(self):
+        # One kind allow and the other ask, so the tools have to be named.
+        self.hub.write_text(json.dumps(hub()))
+        asked = []
+
+        def no_index(sid):
+            asked.append(sid)
+            return None
+        with patch.object(permissions, "kinds_from_gate", no_index):
+            said = self.run_sync(targets=("claude", "codex", "cursor"))
+        self.assertEqual(asked, ["api"])
+        self.assertEqual(said.count("no tool index for api"), 3)
+        self.assertFalse(self.settings.exists())
+
+    def test_a_rule_write_that_fails_is_a_rule_file_that_could_not_be_written(self):
+        # The file looked writable and the write itself failed.
+        self.run_sync(targets=("claude",))
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        real = permissions.atomic_write_text
+
+        def full_disk(path, *args, **kwargs):
+            if pathlib.Path(path) == self.settings:
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kwargs)
+        with patch.object(permissions, "atomic_write_text", full_disk):
+            code, said, _ = self.command(targets=("claude", "codex"))
+        self.assertEqual(code, 1, said)
+        self.assertIn("No space left on device", said)
+        self.assertIn("still allowed without a prompt: mcp__api__*", said)
+        self.assertEqual(self.ledger()["harnesses"]["claude"], ["mcp__api__*"])
+        # Codex, after it, was still settled.
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote

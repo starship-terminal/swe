@@ -2714,10 +2714,18 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_guard.enter_context(mcp_permissions.locked_ledger())
                     perm_hub = load_json(MCP_SOURCE_FILE)
                     perm_enabled, perm_shared = _rule_inputs(perm_hub)
+                    # A service whose index could not be read for an
+                    # earlier harness of this run is not asked again: no
+                    # index means no rule by name, which only prompts, and
+                    # a warp-gate that is slow to answer would otherwise
+                    # be waited on once per harness.
+                    perm_unread = {sid for sid, kinds in perm_kinds.items() if kinds is None}
                     perm_kinds.clear()
+                    perm_kinds.update(dict.fromkeys(perm_unread))
                     if perm_enabled:
                         perm_kinds.update(mcp_permissions.prefetch(
-                            mcp_permissions.needs_index(perm_hub, perm_shared),
+                            [sid for sid in mcp_permissions.needs_index(perm_hub, perm_shared)
+                             if sid not in perm_unread],
                             mcp_permissions.kinds_from_gate))
                     # Strictly: a ledger that cannot be read stops the run
                     # here, before this harness is written, as any file

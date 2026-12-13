@@ -893,7 +893,9 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         record(sorted(set(ours_before) | set(add)))
     try:
         out.changed = fmt.apply(path, servers, add, remove, out.ours)
-    except Unwritable as exc:
+    except (Unwritable, OSError) as exc:
+        # OSError: the write itself failed (a full disk) after the file
+        # looked writable. Nothing changed either way.
         out.unwritable, out.note = str(path), str(exc)
         out.ours = sorted(ours)
         return out
