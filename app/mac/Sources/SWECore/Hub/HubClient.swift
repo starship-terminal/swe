@@ -290,15 +290,33 @@ public struct HubClient: Sendable {
     /// `POST /v1/pulls/<o>/<r>/<n>/open`: detached PR worktree + launch,
     /// the resolve shape. Its `origin` links the adopted session to the
     /// pull's task row, as an issue resolve's does.
+    ///
+    /// `trustCheckout` is the owner's word that an agent may start in a
+    /// checkout the hub doesn't trust (`checkout_trusted` false): only
+    /// the confirm's "Open anyway" passes true, and the key is left out
+    /// otherwise, so a trusted PR's request is what it always was.
     public func openPull(owner: String, repo: String, number: Int, harness: String,
-                         prompt: String? = nil, model: String? = nil) async throws -> HubLaunchStatus {
+                         prompt: String? = nil, model: String? = nil,
+                         trustCheckout: Bool = false) async throws -> HubLaunchStatus {
         var body: [String: any Sendable] = ["harness": harness]
         if let prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["prompt"] = prompt
         }
         if let model = Self.launchToken(model) { body["model"] = model }
+        if trustCheckout { body["trust_checkout"] = true }
         let path = "/v1/pulls/\(Self.encodeKey(owner))/\(Self.encodeKey(repo))/\(number)/open"
         return try await send(request("POST", path, body: body))
+    }
+
+    /// `GET /v1/pulls/<o>/<r>/<n>`, for what the Open-in-session confirm
+    /// reads: the author, the head repo's owner, and `checkout_trusted`.
+    /// Nil is a PR `gh` couldn't read; `PrTrust.asks` treats it, and a
+    /// thrown error, as untrusted. Always `refresh=1`: Start decides
+    /// on what GitHub says now, not on the hub's minute-old copy, so a
+    /// retry after a refused launch never repeats a stale answer.
+    public func pullTrust(owner: String, repo: String, number: Int) async throws -> PrTrust.Source? {
+        let path = "/v1/pulls/\(Self.encodeKey(owner))/\(Self.encodeKey(repo))/\(number)"
+        return try await send(request("GET", path, query: ["refresh": "1"]), as: HubPullTrustReply.self).pr
     }
 
     /// `GET /v1/folders?path=`: subfolders of `path` (the hub user's home

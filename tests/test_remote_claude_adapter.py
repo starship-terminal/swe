@@ -458,7 +458,7 @@ class TestHelpers(unittest.TestCase):
 
     def test_summary_edits_redaction(self):
         self.assertEqual(wire.tool_summary("Bash", {"command": "ls\nrm x"}),
-                         "Bash · ls")
+                         "Bash · ls (+1 line)")
         self.assertEqual(wire.tool_summary("Task", None), "Task")
         self.assertTrue(wire.tool_summary(
             "Bash", {"command": "x" * 500}).endswith("…"))
@@ -787,10 +787,10 @@ class TestStreamState(unittest.TestCase):
         self.assertNotIn(key, text)
         titles = [e["data"]["title"] for e in out
                   if e["type"] == "task.updated"]
-        # The third: the exit ends the task still running (G20), title kept.
-        self.assertEqual(titles, ["Use [REDACTED]", "Still [REDACTED]",
-                                  "Still [REDACTED]"])
-        self.assertEqual(st.tasks["a"]["title"], "Still [REDACTED]")
+        # The second: the exit ends the task still running (G20), title
+        # kept; a progress line never renames it.
+        self.assertEqual(titles, ["Use [REDACTED]", "Use [REDACTED]"])
+        self.assertEqual(st.tasks["a"]["title"], "Use [REDACTED]")
 
     def test_turn_ids_differ_across_starts(self):
         ids = set()
@@ -915,13 +915,37 @@ class TestStreamState(unittest.TestCase):
             sys_("task_updated", task_id="a", patch={"status": "weird"}),
             sys_("task_updated", task_id="a", patch={"status": "failed"}),
             sys_("task_notification", task_id="a", status="failed"))
+        # A progress line names a step, never the task: the title stays.
         self.assertEqual([(e["data"]["status"], e["data"].get("title"))
                           for e in out],
-                         [("running", "Look"), ("running", "Looking"),
-                          ("failed", "Looking")])
+                         [("running", "Look"), ("failed", "Look")])
         self.assertEqual(out[0]["data"]["kind"], "background")
         self.assertTrue(out[0]["data"]["can_stop"])
-        self.assertFalse(out[2]["data"]["can_stop"])
+        self.assertFalse(out[1]["data"]["can_stop"])
+        self.assertEqual(st.tasks["a"]["title"], "Look")
+
+    def test_a_task_title_is_its_first_description(self):
+        st = self.state()
+        st.begin_turn("go")
+
+        def sys_(sub, **kw):
+            return {"type": "system", "subtype": sub, **kw}
+
+        out = self.feed(
+            st, sys_("task_started", task_id="a",
+                     description="Run sleep and echo"),
+            sys_("task_progress", task_id="a", description="Reading b5qj"),
+            sys_("task_progress", task_id="a",
+                 description="Running Wait until task finishes"),
+            sys_("task_started", task_id="b"),
+            sys_("task_progress", task_id="b", description="Reading x"),
+            sys_("task_progress", task_id="b", description="Reading y"),
+            sys_("task_notification", task_id="a", status="completed"))
+        titles = [(e["data"]["task_id"], e["data"].get("title"))
+                  for e in out if e["type"] == "task.updated"]
+        self.assertEqual(titles, [("a", "Run sleep and echo"), ("b", None),
+                                  ("b", "Reading x"),
+                                  ("a", "Run sleep and echo")])
 
     def test_streams_tools_and_results(self):
         st = self.state()
@@ -1880,6 +1904,679 @@ class TestAdapterSteer(_FakeCase):
                                      "1\nthe key is [REDACTED] and ",
                                      "ok, not using [REDACTED]"])
         _streams_close(self, sink.events)
+
+
+# ---------------------------------------------------------------------
+# AskUserQuestion (the ask_question recordings, 2.1.346)
+
+QUESTION_VERSION = "2.1.346"
+
+
+def _recorded(name: str) -> list:
+    return _load(FIXTURES / QUESTION_VERSION / f"{name}.jsonl")
+
+
+def _lines(lines: list, direction: str, pred) -> list:
+    return [line["msg"] for line in lines[1:]
+            if line.get("dir") == direction and pred(line.get("msg") or {})]
+
+
+def _asks(lines: list) -> list:
+    return _lines(lines, "in", lambda m: m.get("type") == "control_request"
+                  and (m.get("request") or {}).get("subtype")
+                  == "can_use_tool")
+
+
+def _replies(lines: list) -> list:
+    return _lines(lines, "out", lambda m: m.get("type") == "control_response")
+
+
+class TestQuestionFixtures(unittest.TestCase):
+    """What the recordings prove: the answer shape the CLI takes, and
+    what the adapter makes of each question."""
+
+    def of(self, evs, etype):
+        return [e for e in evs if e["type"] == etype]
+
+    def test_one_choice_question_is_a_question_with_its_options(self):
+        lines = _recorded("ask_question")
+        got = wire.replay(lines)
+        asked = self.of(got, "input.requested")
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(self.of(got, "approval.requested"), [],
+                         "never an Allow/Deny card")
+        first = asked[0]["data"]
+        self.assertEqual(first["kind"], "choice")
+        self.assertTrue(first["prompt"].startswith("Should I proceed?"))
+        self.assertEqual(first["options"], [
+            {"id": "o1", "label": "Yes"}, {"id": "o2", "label": "No"},
+            {"id": "deny", "label": "Skip", "kind": "deny"}])
+        resolved = [e["data"] for e in self.of(got, "approval.resolved")]
+        self.assertEqual([(r["decision"], r.get("option_id"), r.get("text"))
+                          for r in resolved],
+                         [("allow", "o2", None), ("allow", None, "Purple")])
+        self.assertEqual([e["data"]["status"] for e in
+                          self.of(got, "tool.completed")], ["ok", "ok"])
+        notes = lines[0]["notes"]
+        self.assertEqual((notes["reply_choice"], notes["reply_other"]),
+                         ("No", "Purple"), "the model read each answer")
+
+    def test_the_recorded_answer_is_what_the_adapter_sends(self):
+        lines = _recorded("ask_question")
+        for ask, reply, answer in zip(_asks(lines), _replies(lines),
+                                      (Answer(option_id="o2"),
+                                       Answer(text="Purple"))):
+            with self.subTest(answer=answer):
+                st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+                st.start_events(ALL_CAPS, "sid")
+                st.feed(ask)
+                sent, _out = st.answer(ask["request_id"], answer)
+                self.assertEqual(sent, reply)
+                body = sent["response"]["response"]
+                self.assertEqual(body["behavior"], "allow")
+                self.assertEqual(body["updatedInput"]["questions"],
+                                 ask["request"]["input"]["questions"])
+        # The tool result the CLI wrote back carries the answer.
+        results = _lines(lines, "in", lambda m: m.get("type") == "user"
+                         and "tool_use_result" in m)
+        self.assertEqual([r["tool_use_result"]["answers"] for r in results],
+                         [{"Should I proceed?": "No"},
+                          {"Which color?": "Purple"}])
+
+    def test_several_questions_can_only_be_skipped(self):
+        lines = _recorded("ask_question_multi")
+        got = wire.replay(lines)
+        self.assertEqual(self.of(got, "input.requested"), [])
+        asked = self.of(got, "approval.requested")[0]["data"]
+        self.assertEqual(asked["kind"], "question")
+        self.assertEqual(asked["options"],
+                         [{"id": "deny", "label": "Skip", "kind": "deny"}])
+        for text in ("Which colors do you like? (pick any number)",
+                     "Red · Green · Blue", "Which size?", "Small · Large",
+                     wire.QUESTION_ELSEWHERE):
+            self.assertIn(text, asked["prompt"])
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+        st.start_events(ALL_CAPS, "sid")
+        ask = _asks(lines)[0]
+        st.feed(ask)
+        for bare in (Answer(decision="allow"), Answer(decision="always"),
+                     Answer(text="Red"), Answer(option_id="o1")):
+            with self.assertRaises(ValueError):
+                st.answer(ask["request_id"], bare)
+        self.assertIn(ask["request_id"], st.pending, "still open")
+        sent, out = st.answer(ask["request_id"], Answer(option_id="deny"))
+        self.assertEqual(sent, _replies(lines)[0])
+        self.assertEqual(out[0]["data"]["decision"], "deny")
+        self.assertEqual(lines[0]["notes"]["reply"], "skipped")
+
+
+class TestQuestions(unittest.TestCase):
+    def state(self) -> wire.StreamState:
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+        st.start_events(ALL_CAPS, "sid")
+        st.begin_turn("go")
+        return st
+
+    def ask(self, st, questions, rid="q1"):
+        fed = st.feed({"type": "control_request", "request_id": rid,
+                       "request": {"subtype": "can_use_tool",
+                                   "tool_name": "AskUserQuestion",
+                                   "input": {"questions": questions},
+                                   "tool_use_id": "tq"}})
+        return [e for e in fed.events
+                if e["type"] in ("input.requested", "approval.requested")]
+
+    ONE = [{"question": "Proceed?", "options": [{"label": "Yes"},
+                                                {"label": "No"}]}]
+
+    def body(self, reply):
+        return reply["response"]["response"]
+
+    def test_choice_answers(self):
+        for answer, expect in (
+                (Answer(option_id="o1"), {"Proceed?": "Yes"}),
+                (Answer(option_id="o2", device="phone"), {"Proceed?": "No"}),
+                (Answer(text="  Maybe later "), {"Proceed?": "Maybe later"}),
+                (Answer(decision="allow", text="Maybe"), {"Proceed?": "Maybe"})):
+            with self.subTest(answer=answer):
+                st = self.state()
+                ev, = self.ask(st, self.ONE)
+                self.assertEqual(ev["type"], "input.requested")
+                self.assertEqual(ev["data"]["prompt"], "Proceed?")
+                reply, out = st.answer("q1", answer)
+                self.assertEqual(self.body(reply)["updatedInput"]["answers"],
+                                 expect)
+                self.assertEqual(out[0]["data"]["decision"], "allow")
+                self.assertEqual(out[-1]["data"], {"state": "running"})
+
+    def test_skip_denies_and_bad_answers_keep_it_open(self):
+        st = self.state()
+        self.ask(st, self.ONE)
+        for bad in (Answer(decision="allow"), Answer(decision="always"),
+                    Answer(option_id="o9"), Answer(text="   ")):
+            with self.assertRaises(ValueError):
+                st.answer("q1", bad)
+        self.assertIn("q1", st.pending)
+        reply, out = st.answer("q1", Answer(decision="deny"))
+        self.assertEqual(self.body(reply), {"behavior": "deny",
+                                            "message": wire.QUESTION_SKIPPED})
+        self.assertEqual(out[0]["data"]["decision"], "deny")
+        st2 = self.state()
+        self.ask(st2, self.ONE)
+        reply, _ = st2.answer("q1", Answer(decision="deny", text="not now"))
+        self.assertEqual(self.body(reply)["message"], "not now")
+
+    def test_the_answer_is_keyed_by_the_question_as_written(self):
+        for questions in (
+                [{"question": " Proceed? \n", "options": [{"label": "Yes"},
+                                                         {"label": "No"}]}],
+                [{"question": " Your name? ", "kind": "text"}]):
+            with self.subTest(questions=questions):
+                st = self.state()
+                ev, = self.ask(st, questions)
+                self.assertTrue(ev["data"]["prompt"].startswith(
+                    questions[0]["question"].strip()))
+                answer = Answer(option_id="o1") if "options" in questions[0] \
+                    else Answer(text="Ada")
+                reply, _ = st.answer("q1", answer)
+                updated = self.body(reply)["updatedInput"]
+                self.assertEqual(list(updated["answers"]),
+                                 [updated["questions"][0]["question"]])
+
+    def test_a_text_question_is_answered_in_words_or_skipped(self):
+        st = self.state()
+        ev, = self.ask(st, [{"question": "Your name?", "kind": "text"}])
+        # An approval with Skip only, not input.requested kind text: a
+        # v1 client gets no frame for that, and could not skip it.
+        self.assertEqual(ev["type"], "approval.requested")
+        self.assertEqual(ev["data"]["kind"], "question")
+        self.assertEqual(ev["data"]["prompt"],
+                         f"Your name?\n\n{wire.QUESTION_IN_WORDS}")
+        self.assertEqual([o["id"] for o in ev["data"]["options"]], ["deny"])
+        with self.assertRaises(ValueError):
+            st.answer("q1", Answer(decision="allow"))
+        reply, _ = st.answer("q1", Answer(text="Ada"))
+        self.assertEqual(self.body(reply)["updatedInput"]["answers"],
+                         {"Your name?": "Ada"})
+        st2 = self.state()
+        self.ask(st2, [{"question": "Your name?", "kind": "text"}])
+        reply, _ = st2.answer("q1", Answer(decision="deny"))
+        self.assertEqual(self.body(reply)["behavior"], "deny")
+
+    def test_what_falls_back_to_skip_only(self):
+        for questions in (
+                [{"question": "Which?", "multiSelect": True,
+                  "options": [{"label": "A"}, {"label": "B"}]}],
+                [{"question": "How many?", "kind": "number", "min": 1,
+                  "max": 3}],
+                [{"question": "Which?", "options": [{"label": "A"}, {}]}],
+                [{"question": "Which?", "kind": "text", "options": [{}]}],
+                [{"question": "Which?", "kind": "text", "multiSelect": True}],
+                [{"question": "", "options": [{"label": "A"}]}],
+                self.ONE + self.ONE, [], "not a list"):
+            with self.subTest(questions=questions):
+                st = self.state()
+                ev, = self.ask(st, questions)
+                self.assertEqual(ev["type"], "approval.requested")
+                self.assertEqual(ev["data"]["kind"], "question")
+                self.assertEqual([o["id"] for o in ev["data"]["options"]],
+                                 ["deny"])
+                self.assertTrue(ev["data"]["prompt"].endswith(
+                    wire.QUESTION_ELSEWHERE))
+                with self.assertRaises(ValueError):
+                    st.answer("q1", Answer(text="words"))
+                self.assertEqual(events.validate(ev), [])
+                with self.assertRaises(ValueError):
+                    st.answer("q1", Answer(decision="allow"))
+                reply, _ = st.answer("q1", Answer(decision="deny"))
+                self.assertEqual(self.body(reply)["behavior"], "deny")
+
+    def test_cancel_steer_and_interrupt_close_a_question(self):
+        st = self.state()
+        self.ask(st, self.ONE)
+        fed = st.feed({"type": "control_cancel_request", "request_id": "q1"})
+        self.assertEqual(fed.events[0]["data"]["source"], "harness")
+        self.ask(st, self.ONE, rid="q2")
+        out = st.steer("never mind")
+        self.assertIn("superseded", [e["data"].get("source") for e in out])
+        with self.assertRaises(UnknownRequest):
+            st.answer("q2", Answer(option_id="o1"))
+
+    def test_labels_are_redacted_but_answered_as_written(self):
+        key = "sk-ant-api03-" + "Q" * 30
+        st = self.state()
+        ev, = self.ask(st, [{"question": f"Use {key}?",
+                             "options": [{"label": f"Use {key}"},
+                                         {"label": "No"}]}])
+        self.assertNotIn(key, json.dumps(ev))
+        reply, out = st.answer("q1", Answer(option_id="o1"))
+        self.assertEqual(self.body(reply)["updatedInput"]["answers"],
+                         {f"Use {key}?": f"Use {key}"})
+        self.assertNotIn(key, json.dumps(out))
+
+
+class TestAdapterQuestions(_FakeCase):
+    def test_a_question_answered_through_the_adapter(self):
+        adapter, sink, _sid = self.started("question")
+        turn_id = adapter.send_turn(TurnInput("ask me"))
+        asked = self.wait(sink, "input.requested")
+        self.assertEqual([o["label"] for o in asked["data"]["options"]],
+                         ["Yes", "No", "Skip"])
+        self.assertEqual(sink.of("session.state")[-1]["data"]["state"],
+                         "waiting")
+        # What the hub sends for the second option: its id.
+        adapter.respond(asked["data"]["request_id"],
+                        Answer(option_id="o2", device="phone"))
+        self.wait_turn(sink, turn_id)
+        reply = [m for m in self.sent()
+                 if m.get("type") == "control_response"][0]
+        self.assertEqual(reply["response"]["response"]["updatedInput"]
+                         ["answers"], {"Should I proceed?": "No"})
+        said = sink.of("message.completed")[-1]["data"]["text"]
+        self.assertEqual(said, 'answered: {"Should I proceed?": "No"}')
+        self.assertEqual(sink.of("tool.completed")[0]["data"]["status"], "ok")
+
+    def test_several_questions_are_skipped_not_allowed(self):
+        adapter, sink, _sid = self.started("question")
+        turn_id = adapter.send_turn(TurnInput("ask several"))
+        asked = self.wait(sink, "approval.requested")
+        self.assertEqual(asked["data"]["kind"], "question")
+        rid = asked["data"]["request_id"]
+        with self.assertRaises(ValueError):
+            adapter.respond(rid, Answer(decision="allow"))
+        self.assertEqual([m for m in self.sent()
+                          if m.get("type") == "control_response"], [],
+                         "nothing was sent for the refused answer")
+        adapter.respond(rid, Answer(decision="deny"))
+        self.wait_turn(sink, turn_id)
+        self.assertEqual(sink.of("message.completed")[-1]["data"]["text"],
+                         "skipped")
+
+
+# ---------------------------------------------------------------------
+# Paths in cards and approvals
+
+
+class TestDisplayPath(unittest.TestCase):
+    def test_display_path(self):
+        show = wire.display_path
+        self.assertEqual(show("/w/proj/calc.py", "/w/proj", "/h"), "calc.py")
+        self.assertEqual(show("/w/proj/src/a.py", "/w/proj/"), "src/a.py")
+        self.assertEqual(show("/w/proj", "/w/proj"), ".")
+        self.assertEqual(show("/w/project2/a", "/w/proj"), "/w/project2/a")
+        self.assertEqual(show("/h/notes/a.md", "/w/proj", "/h"),
+                         "~/notes/a.md")
+        self.assertEqual(show("/h", "/w/proj", "/h"), "~")
+        self.assertEqual(show("/other/a", "/w/proj", "/h"), "/other/a")
+        self.assertEqual(show("rel/a.py", "/w/proj", "/h"), "rel/a.py")
+        self.assertEqual(show("/w/proj/a", ["/x", "/w/proj"]), "a")
+        self.assertEqual(show("/a/b", "/"), "/a/b", "/ is never a root")
+        self.assertEqual(show("/w/proj/a", ""), "/w/proj/a")
+        self.assertEqual(show("/w/proj/a", "relative"), "/w/proj/a")
+
+    def test_a_linked_folder_matches_its_real_path(self):
+        real = temp_dir(self) / "real"
+        real.mkdir()
+        link = temp_dir(self) / "link"
+        link.symlink_to(real)
+        resolved = os.path.realpath(real)
+        self.assertEqual(wire.display_path(f"{resolved}/a.txt", str(link)),
+                         "a.txt")
+
+    def test_summaries(self):
+        cwd, home = "/w/proj", "/h"
+        cases = (
+            ("Read", {"file_path": "/w/proj/calc.py"}, "Read · calc.py"),
+            ("Edit", {"file_path": "/w/proj/src/a.py", "old_string": "x"},
+             "Edit · src/a.py"),
+            ("Write", {"file_path": "/h/notes.txt"}, "Write · ~/notes.txt"),
+            ("NotebookEdit", {"notebook_path": "/w/proj/n.ipynb"},
+             "NotebookEdit · n.ipynb"),
+            ("Glob", {"pattern": "**/*.py"}, "Glob · **/*.py"),
+            ("Glob", {"pattern": "**/*.py", "path": "/w/proj"},
+             "Glob · **/*.py"),
+            ("Glob", {"pattern": "/w/proj/src/*.py"}, "Glob · src/*.py"),
+            ("Grep", {"pattern": "TODO", "path": "/w/proj/src"},
+             "Grep · TODO in src"),
+            ("Grep", {"pattern": "TODO", "path": "/etc"},
+             "Grep · TODO in /etc"),
+            ("LS", {"path": "/w/proj/src"}, "LS · src"),
+            ("Bash", {"command": "cat /w/proj/calc.py"},
+             "Bash · cat /w/proj/calc.py"),
+        )
+        for name, tool_input, expect in cases:
+            with self.subTest(name=name, tool_input=tool_input):
+                self.assertEqual(wire.tool_summary(name, tool_input,
+                                                   cwd=cwd, home=home),
+                                 expect)
+        self.assertEqual(wire.tool_summary(
+            "Read", {"file_path": "/w/proj/calc.py"}),
+            "Read · /w/proj/calc.py", "no folder given: as it was")
+
+    def test_long_summaries_keep_what_tells_them_apart(self):
+        deep = "a/" * 90
+        for first in ("alpha", "beta"):
+            with self.subTest(first=first):
+                shown = wire.tool_summary(
+                    "Edit", {"file_path": f"/w/proj/{first}/{deep}f.py"},
+                    cwd="/w/proj")
+                self.assertEqual(len(shown), 160)
+                self.assertTrue(shown.startswith(f"Edit · {first}/"))
+                self.assertTrue(shown.endswith("/a/f.py"))
+                self.assertIn("…", shown)
+        for where in ("/w/proj/src", "/w/proj/tests"):
+            with self.subTest(where=where):
+                shown = wire.tool_summary(
+                    "Grep", {"pattern": "x" * 300, "path": where},
+                    cwd="/w/proj")
+                self.assertLessEqual(len(shown), 160)
+                self.assertTrue(shown.endswith(
+                    f"… in {where.rsplit('/', 1)[1]}"))
+        for pad in range(40, 112):
+            with self.subTest(pad=pad):
+                secret = '"password": "hunter two pass"'
+                shown = wire.tool_summary("Grep", {
+                    "pattern": "x" * pad + f" {secret} tail",
+                    "path": f"/w/{secret}"}, cwd="/w/proj")
+                self.assertNotIn("hunter", shown)
+        far = wire.tool_summary("Glob", {"pattern": "*.py",
+                                         "path": "/x/" + "b/" * 80 + "c"})
+        self.assertLessEqual(len(far), 160)
+        self.assertTrue(far.startswith("Glob · *.py in /x/"))
+        self.assertTrue(far.endswith("/b/c"))
+
+    def test_a_cd_never_moves_the_folder_paths_are_shown_from(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/work/app", home="/h")
+        st.start_events(ALL_CAPS, "sid")
+        n = [0]
+
+        def prompts(*paths):
+            shown = []
+            for path in paths:
+                n[0] += 1
+                out = st.feed({"type": "control_request",
+                               "request_id": f"e{n[0]}",
+                               "request": {"subtype": "can_use_tool",
+                                           "tool_name": "Edit",
+                                           "input": {"file_path": path}}})
+                shown += [e["data"]["prompt"] for e in out.events
+                          if e["type"] == "approval.requested"]
+            return shown
+
+        def init(cwd):
+            st.feed({"type": "system", "subtype": "init", "cwd": cwd})
+
+        both = ("/work/app/.env", "/work/app/src/.env")
+        expect = ["Allow Edit?\nEdit · .env", "Allow Edit?\nEdit · src/.env"]
+        init("/work/app")  # the first init: the start folder
+        self.assertEqual(prompts(*both), expect)
+        init("/work/app/src")  # the agent ran `cd src`
+        self.assertEqual(prompts(*both), expect)
+        init("/work/app")  # and `cd ..`
+        self.assertEqual(prompts(*both), expect)
+        self.assertEqual(st.cwds, ["/work/app"])
+        self.assertEqual(st.summary("Grep", {"pattern": "k",
+                                             "path": "/work/app/src"}),
+                         "Grep · k in src")
+
+    def test_the_first_init_names_the_start_folder_only(self):
+        real = temp_dir(self) / "real"
+        real.mkdir()
+        link = temp_dir(self) / "link"
+        link.symlink_to(real)
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd=str(link))
+        st.start_events(ALL_CAPS, "sid")
+        st.feed({"type": "system", "subtype": "init",
+                 "cwd": os.path.realpath(real)})
+        self.assertEqual(st.cwds, [str(link), os.path.realpath(real)])
+        other = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                                 cwd="/work/app")
+        other.start_events(ALL_CAPS, "sid")
+        other.feed({"type": "system", "subtype": "init",
+                    "cwd": "/work/app/src"})
+        self.assertEqual(other.cwds, ["/work/app"])
+        bare = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+        bare.start_events(ALL_CAPS, "sid")
+        bare.feed({"type": "system", "subtype": "init", "cwd": "/w"})
+        bare.feed({"type": "system", "subtype": "init", "cwd": "/w/sub"})
+        self.assertEqual(bare.cwds, ["/w"], "a replay takes the first only")
+
+    def test_an_approval_shows_the_whole_value(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/work/app", home="/Users/kai")
+        st.start_events(ALL_CAPS, "sid")
+        cases = (
+            ("Bash", {"command": "echo hi\nrm -rf ~/x"},
+             "Allow Bash?\nBash · echo hi\nrm -rf ~/x",
+             "Bash · echo hi (+1 line)"),
+            ("Bash", {"command": "cat <<'EOF' > a.txt\none\ntwo\nEOF"},
+             "Allow Bash?\nBash · cat <<'EOF' > a.txt\none\ntwo\nEOF",
+             "Bash · cat <<'EOF' > a.txt (+3 lines)"),
+            ("Write",
+             {"file_path": "/work/app/a\n/../../../Users/kai/.zshrc"},
+             "Allow Write?\nWrite · a\\n/../../../Users/kai/.zshrc",
+             "Write · a\\n/../../../Users/kai/.zshrc"),
+        )
+        for n, (tool, tool_input, prompt, card) in enumerate(cases):
+            with self.subTest(tool_input=tool_input):
+                out = st.feed({"type": "control_request",
+                               "request_id": f"w{n}",
+                               "request": {"subtype": "can_use_tool",
+                                           "tool_name": tool,
+                                           "input": tool_input}}).events
+                asked = [e["data"]["prompt"] for e in out
+                         if e["type"] == "approval.requested"]
+                self.assertEqual(asked, [prompt])
+                self.assertEqual(st.summary(tool, tool_input), card)
+        for raw, shown in (("/w/a\tb", "a\\tb"), ("/w/a\x1bb", "a\\x1bb"),
+                           ("/w/a\u202eb", "a\\u202eb"),
+                           ("/w/a\\nb", "a\\\\nb")):
+            self.assertEqual(wire.tool_summary("Read", {"file_path": raw},
+                                               cwd="/w"), f"Read · {shown}")
+
+    def test_what_is_left_never_reads_as_absolute_or_home(self):
+        show = wire.display_path
+        self.assertEqual(show("/work/app//etc/passwd", "/work/app", "/h"),
+                         ".//etc/passwd")
+        self.assertEqual(show("/work/app/~/.ssh/authorized_keys",
+                              "/work/app", "/h"),
+                         "./~/.ssh/authorized_keys")
+        self.assertEqual(show("/work/app/", "/work/app"), "./")
+        self.assertEqual(show("/work/app/~x", "/work/app"), "./~x")
+        self.assertEqual(show("/work/app/a~", "/work/app"), "a~")
+
+    def test_a_search_approval_shows_pattern_and_folder_apart(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/w/proj", home="/h")
+        st.start_events(ALL_CAPS, "sid")
+        st.begin_turn("go")
+        prompts = []
+        for n, tool_input in enumerate((
+                {"pattern": "a in b", "path": "/w/proj/c"},
+                {"pattern": "a", "path": "/w/proj/b in c"},
+                {"pattern": "TODO"})):
+            out = st.feed({"type": "control_request", "request_id": f"g{n}",
+                           "request": {"subtype": "can_use_tool",
+                                       "tool_name": "Grep",
+                                       "input": tool_input}}).events
+            prompts += [e["data"]["prompt"] for e in out
+                        if e["type"] == "approval.requested"]
+        far = "/w/proj/" + "x/" * 200 + "y"
+        out = st.feed({"type": "control_request", "request_id": "g9",
+                       "request": {"subtype": "can_use_tool",
+                                   "tool_name": "Grep",
+                                   "input": {"pattern": "p" * 400,
+                                             "path": far}}}).events
+        prompts += [e["data"]["prompt"] for e in out
+                    if e["type"] == "approval.requested"]
+        self.assertEqual(prompts[-1], "Allow Grep?\nPattern: " + "p" * 400
+                         + "\nFolder: " + far[len("/w/proj/"):])
+        prompts.pop()
+        self.assertEqual(prompts, [
+            "Allow Grep?\nPattern: a in b\nFolder: c",
+            "Allow Grep?\nPattern: a\nFolder: b in c",
+            "Allow Grep?\nPattern: TODO\nFolder: ."])
+
+    def test_cards_and_approvals_show_short_paths(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/w/proj", home="/h")
+        st.start_events(ALL_CAPS, "sid")
+        st.begin_turn("go")
+        long = "/w/proj/" + "deep/" * 30 + "scratch.txt"
+        out = st.feed({"type": "assistant", "message": {
+            "id": "m1", "content": [{"type": "tool_use", "id": "tu1",
+                                     "name": "Write",
+                                     "input": {"file_path": long}}]}}).events
+        out += st.feed({"type": "control_request", "request_id": "p1",
+                        "request": {"subtype": "can_use_tool",
+                                    "tool_name": "Write",
+                                    "input": {"file_path": long},
+                                    "tool_use_id": "tu1"}}).events
+        started = [e for e in out if e["type"] == "tool.started"][0]["data"]
+        asked = [e for e in out if e["type"] == "approval.requested"][0]
+        # Too long for a card: the middle goes, the first folder and
+        # the file name stay.
+        self.assertTrue(started["summary"].startswith("Write · deep/deep/"))
+        self.assertIn("…", started["summary"])
+        self.assertTrue(started["summary"].endswith("/deep/scratch.txt"))
+        self.assertLessEqual(len(started["summary"]), 160)
+        self.assertNotIn("/w/proj", started["summary"])
+        self.assertEqual(started["input"]["file_path"], long,
+                         "the details keep the whole path")
+        # The approval names exactly what Allow allows: relative, uncut.
+        self.assertEqual(asked["data"]["prompt"],
+                         "Allow Write?\nWrite · " + "deep/" * 30
+                         + "scratch.txt")
+        short = st.summary("Write", {"file_path": "/w/proj/scratch.txt"})
+        self.assertEqual(short, "Write · scratch.txt")
+
+    def test_the_init_cwd_is_a_root_too(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+        st.start_events(ALL_CAPS, "sid")
+        st.feed({"type": "system", "subtype": "init", "cwd": "/w/proj"})
+        self.assertEqual(st.summary("Read", {"file_path": "/w/proj/a"}),
+                         "Read · a")
+
+    def test_every_adapter_core_takes_the_folder(self):
+        from swe.remote.adapters import codex_wire, opencode_wire
+        from swe.remote.adapters.acp import AcpState
+        for cls in (codex_wire.ThreadState, opencode_wire.ServeState,
+                    AcpState):
+            with self.subTest(cls=cls.__name__):
+                st = cls("k", cwd="/w/proj", home="/h")
+                self.assertEqual(st.summary("Read",
+                                            {"file_path": "/w/proj/a.py"}),
+                                 "Read · a.py")
+                self.assertEqual(st.summary("Read",
+                                            {"file_path": "/h/b.py"}),
+                                 "Read · ~/b.py")
+
+
+
+class TestAdapterPaths(_FakeCase):
+    def test_the_adapter_passes_its_folder(self):
+        adapter = self.adapter()
+        spec = self.spec()
+        adapter.start(spec, fake.ListSink())
+        self.assertIn(spec.cwd, adapter._state.cwds)
+        self.assertEqual(adapter._state.home, os.path.expanduser("~"))
+
+
+# ---------------------------------------------------------------------
+# set_option values
+
+
+class TestPermissionModeValues(_FakeCase):
+    def test_the_recorded_list_is_the_one_we_check(self):
+        lines = _recorded("set_mode_refused")
+        errors = _lines(lines, "in", lambda m: m.get("type")
+                        == "control_response" and (m.get("response") or {})
+                        .get("subtype") == "error")
+        listed = errors[0]["response"]["error"].split("must be one of ")[1]
+        self.assertEqual({m.strip() for m in listed.split(",")},
+                         wire.PERMISSION_MODES | {wire.BYPASS_MODE})
+        self.assertIn("--dangerously-skip-permissions",
+                      errors[1]["response"]["error"])
+        self.assertEqual(lines[0]["notes"],
+                         {"nonsense": "error", "bypassPermissions": "error",
+                          "acceptEdits": "success", "default": "success"})
+
+    def test_option_values(self):
+        plain = dict(wire.option_values(["claude"]))["permission_mode"]
+        self.assertEqual(plain, wire.PERMISSION_MODES)
+        for argv in (["claude", "--dangerously-skip-permissions"],
+                     ["claude", "--allow-dangerously-skip-permissions"],
+                     ["claude", "--permission-mode=bypassPermissions"],
+                     ["claude", "--permission-mode", "bypassPermissions"]):
+            self.assertIn(wire.BYPASS_MODE,
+                          dict(wire.option_values(argv))["permission_mode"])
+        for argv in (["claude", "--permission-mode", "default",
+                      "bypassPermissions"],
+                     ["claude", "bypassPermissions", "--permission-mode"]):
+            self.assertNotIn(wire.BYPASS_MODE, dict(
+                wire.option_values(argv))["permission_mode"])
+
+    def test_caps_carry_values_but_never_show_them(self):
+        from swe.remote.adapters.base import check_option
+        caps = Caps(options=frozenset({"permission_mode"}),
+                    values={"permission_mode": {"default", "plan"}})
+        self.assertEqual(caps.allowed_values("permission_mode"),
+                         frozenset({"default", "plan"}))
+        self.assertIsNone(caps.allowed_values("model"))
+        self.assertNotIn("values", caps.as_dict())
+        self.assertEqual(caps.narrowed(ALL_CAPS).values, caps.values)
+        self.assertEqual(ALL_CAPS.narrowed(caps).values, caps.values)
+        check_option(caps, "permission_mode", "plan")
+        with self.assertRaises(ValueError) as ctx:
+            check_option(caps, "permission_mode", "nonsense")
+        self.assertIn("default, plan", str(ctx.exception))
+        hash(caps)
+
+    def test_unknown_modes_are_refused_before_anything_is_sent(self):
+        adapter, sink, _sid = self.started()
+        for value in ("nonsense", "bypassPermissions"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    adapter.set_option("permission_mode", value)
+        self.assertEqual([m for m in self.sent()
+                          if (m.get("request") or {}).get("subtype")
+                          == "set_permission_mode"], [])
+        adapter.set_option("permission_mode", "acceptEdits")
+        self.assertEqual(sink.of("session.options")[-1]["data"]["options"]
+                         ["permission_mode"]["value"], "acceptEdits")
+
+    def test_bypass_when_launched_for_it(self):
+        resolved = registry.Resolved(
+            "claude", "claude_stream",
+            (sys.executable, str(FAKE), "--dangerously-skip-permissions"),
+            ALL_CAPS)
+        adapter = claude_stream.ClaudeStreamAdapter(
+            resolved, env=self.fake_env())
+        self.addCleanup(adapter.close, 0.5)
+        sink = fake.ListSink()
+        adapter.start(self.spec(), sink)
+        adapter.set_option("permission_mode", "bypassPermissions")
+        self.assertEqual(adapter._state.permission_mode, "bypassPermissions")
+
+    def test_a_mode_claude_declines_is_a_refusal(self):
+        # Allowed by the spawn line, declined by the CLI: the fake takes
+        # only --dangerously-skip-permissions, as 2.1.346 says.
+        resolved = registry.Resolved(
+            "claude", "claude_stream",
+            (sys.executable, str(FAKE),
+             "--allow-dangerously-skip-permissions"), ALL_CAPS)
+        adapter = claude_stream.ClaudeStreamAdapter(
+            resolved, env=self.fake_env())
+        self.addCleanup(adapter.close, 0.5)
+        sink = fake.ListSink()
+        adapter.start(self.spec(), sink)
+        with self.assertRaises(AdapterError) as ctx:
+            adapter.set_option("permission_mode", "bypassPermissions")
+        self.assertEqual(ctx.exception.code, "refused")
+        self.assertIn("dangerously-skip-permissions", str(ctx.exception))
+        self.assertEqual(adapter._state.permission_mode, "default")
 
 
 if __name__ == "__main__":

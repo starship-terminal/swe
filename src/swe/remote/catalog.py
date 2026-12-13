@@ -231,6 +231,16 @@ def reads_launch_provider(row: dict | None) -> bool:
     return isinstance((row or {}).get("providers_at_launch"), dict)
 
 
+def reads_checkout_gate(row: dict | None) -> bool:
+    """Whether a satellite's build refuses a launch into one of its own
+    PR checkouts unless the PR is trusted or the command carries
+    ``trust_checkout`` (``github/pulls.checkout_refusal``). The release
+    that does reports ``checkout_gate: true`` on its machine row; an
+    older agent ignores the field and starts the harness, so the hub
+    must not forward it such a launch unacknowledged."""
+    return (row or {}).get("checkout_gate") is True
+
+
 def provider_option_error(row: dict | None, harness: str,
                           provider: str | None) -> str:
     """The refusal note when a satellite's row says its launch of
@@ -364,7 +374,8 @@ def local_machine(home: Path | str | None = None) -> dict:
     ``recent_models`` lists each
     launchable harness's recently used models, newest first (at most
     5), and ``last_models`` is the head of each list, the picker's
-    default.
+    default. ``checkout_gate: true`` says this build gates a launch into
+    a PR checkout (``reads_checkout_gate``).
     """
     harnesses = detected_harnesses()
     launchable = launchable_harnesses()
@@ -375,6 +386,7 @@ def local_machine(home: Path | str | None = None) -> dict:
         "online": True,
         "last_seen_at": time.time(),
         "harnesses": harnesses,
+        "checkout_gate": True,
         **launch_fields(launchable, home),
     }
 

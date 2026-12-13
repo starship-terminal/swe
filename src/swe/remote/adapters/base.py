@@ -136,6 +136,13 @@ class Caps:
     # what its recordings prove; "" when nothing proves it or there is
     # no steer. Never read from harness.json.
     steer_effect: str = ""
+    # The values ``set_option`` may take for an option whose harness
+    # takes a closed set: ``(name, frozenset of values)`` pairs. An
+    # option not named here takes any token. Set by the adapter from
+    # what its harness was seen to take; never read from harness.json
+    # and not part of ``session.caps``: it only lets ``check_option``
+    # refuse a value before a receipt says it was accepted.
+    values: tuple = ()
 
     def __post_init__(self) -> None:
         opts = frozenset(self.options)
@@ -143,6 +150,9 @@ class Caps:
         if unknown:
             raise ValueError(f"unknown option names: {sorted(unknown)}")
         object.__setattr__(self, "options", opts)
+        values = tuple(sorted((str(name), frozenset(allowed))
+                              for name, allowed in dict(self.values).items()))
+        object.__setattr__(self, "values", values)
         if self.steer_effect and self.steer_effect not in STEER_EFFECTS:
             raise ValueError(f"unknown steer effect {self.steer_effect!r}")
 
@@ -158,6 +168,11 @@ class Caps:
             return self.plan_mode
         return name in self.options
 
+    def allowed_values(self, name: str) -> frozenset | None:
+        """The values ``set_option(name, ...)`` takes, or None when the
+        adapter named no closed set for it."""
+        return dict(self.values).get(name)
+
     def require(self, feature: str) -> None:
         """Raise :class:`Unsupported` unless ``feature`` is on."""
         if not self.supports(feature):
@@ -171,14 +186,16 @@ class Caps:
                        for f in FEATURES},
                     options=self.options & other.options,
                     steer_effect=(self.steer_effect or other.steer_effect)
-                    if steer else "")
+                    if steer else "",
+                    values=self.values or other.values)
 
     def as_dict(self) -> dict:
         """The JSON shape ``session.caps`` carries; ``steer_effect``
         only when known."""
         out: dict[str, Any] = {f.name: getattr(self, f.name)
                                for f in fields(self)
-                               if f.name not in ("options", "steer_effect")}
+                               if f.name not in ("options", "steer_effect",
+                                                 "values")}
         out["options"] = sorted(self.options)
         if self.steer_effect:
             out["steer_effect"] = self.steer_effect
@@ -394,7 +411,8 @@ def missing_methods(obj: object) -> list[str]:
 
 def check_option(caps: Caps, name: str, value: Any) -> None:
     """Validate one ``set_option`` call against ``caps``: raises
-    ValueError for an unknown name or a wrong value type and
+    ValueError for an unknown name, a wrong value type or a value
+    outside the option's closed set (``Caps.values``), and
     :class:`Unsupported` for a name ``caps`` does not allow."""
     if name not in OPTION_NAMES:
         raise ValueError(f"unknown option {name!r}")
@@ -406,3 +424,7 @@ def check_option(caps: Caps, name: str, value: Any) -> None:
         raise ValueError(f"{name} must be one short token")
     if not caps.can_set(name):
         raise Unsupported(name)
+    allowed = caps.allowed_values(name)
+    if allowed is not None and value not in allowed:
+        raise ValueError(f"{name} {value!r} is not one this agent can "
+                         f"take: {', '.join(sorted(allowed))}")

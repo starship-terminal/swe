@@ -35,6 +35,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from swe.github import cli as ghcli
+from swe.github import manage
+from swe.github import pulls as gh_pulls
 from swe.github import shared as github_shared
 from swe.paths import atomic_write_text, read_json_dict, remote_dir_for
 from swe.remote import (
@@ -223,6 +225,20 @@ def _sat_delta(mid: str, local_key: str, data) -> dict | None:
 
 
 _SAT_PREFIX = "_sat_"
+
+# The op a withheld PR-checkout launch goes out as (``command_frame``):
+# it carries nothing but the command id, and a satellite answers it as
+# an unknown op, which acks its seq and starts nothing.
+WITHHELD_OP = "launch_withheld"
+
+
+def old_satellite_note(cwd: str, name: str) -> str:
+    """Why a launch into what reads as a PR checkout on satellite
+    ``name`` was not started: that machine's swe has no checkout gate."""
+    return (f"Not started: {cwd} looks like a pull request checkout, "
+            f"and the swe on {name} is too old to check whether the PR "
+            f"is safe to open. Update swe on {name}, or launch again with "
+            "the owner's acknowledgement (trust_checkout).")
 _NO_FRAME = object()
 
 
@@ -241,6 +257,46 @@ class SharedEvent(dict):
     def __init__(self, event: dict) -> None:
         super().__init__(event)
         self.frame = _NO_FRAME
+
+
+def _pid_list(pids: list[int]) -> str:
+    return ("pid " if len(pids) == 1 else "pids ") + \
+        ", ".join(str(pid) for pid in pids)
+
+
+def _holder_refusal(session, pids: list[int], records: dict,
+                    others: list[int] = ()) -> str:
+    """Continue in SWE's refusal for processes known to hold ``session``
+    (``_Handler._writer_refusal``): the Claude desktop app, by the
+    session's name there, when a trusted record says that is where it is
+    open; else a terminal, by pid. ``others`` are processes in the folder
+    that block too without a record to say so: they are named after it,
+    so closing what the message lists is enough."""
+    tool = session.tool_name
+    desktop = [pid for pid in pids
+               if (records.get(pid) is not None and records[pid].desktop
+                   and records[pid].session_id == session.session_id)]
+    terminals = [pid for pid in pids if pid not in desktop]
+    if desktop:
+        name = records[desktop[0]].name
+        where = f' as "{name}"' if name else ""
+        parts = [f"This session is open in the Claude desktop app{where}. "
+                 "Close or archive it there, then try again."]
+        if terminals:
+            parts.append(f"It is also open in a terminal "
+                         f"({_pid_list(terminals)}); quit it there too.")
+    else:
+        parts = [f"{tool} still has this session open in a terminal "
+                 f"({_pid_list(terminals)}); quit it there, then continue "
+                 "here" + ("." if others else "")]
+    if others:
+        many = len(others) > 1
+        parts.append(
+            f"{len(others) if many else 'A'} {tool} "
+            f"process{'es' if many else ''} running in {session.path} may "
+            f"have it open too; close {'them' if many else 'it'} as well "
+            f"({_pid_list(others)}).")
+    return " ".join(parts)
 
 
 def sse_frame(ev: dict) -> bytes | None:
@@ -499,6 +555,12 @@ class HubState:
         # failed (the launch, or the satellite's command, said no).
         self.launches: dict[str, dict] = {}
         self._launch_lock = threading.Lock()
+        # machine -> {command_id: (decision, seq)}: what the first command
+        # stream to reach a gated PR-checkout launch decided for it,
+        # "delivered" or "withheld" (``command_frame``), so every later
+        # frame of that command follows it. Under ``_cmd_lock``, beside
+        # the ack floor it is pruned by.
+        self._sat_decisions: dict[str, dict[str, tuple[str, int]]] = {}
         # One id per hub process, in ``GET /v1/status`` and every
         # snapshot: a client that sees it change knows the hub
         # restarted (it then asks again about what it sent).
@@ -1168,6 +1230,85 @@ class HubState:
                 ),
             )
         return written
+
+    def command_frame(self, mid: str, ev: dict, gated: bool) -> dict:
+        """The frame a satellite's command stream sends for journal
+        event ``ev``: the one delivery check every queued command passes
+        (``_agent_stream`` is the only reader that hands ``_sat_<mid>``
+        to a satellite).
+
+        A ``launch`` without ``trust_checkout: true`` whose ``cwd``
+        reads as a PR checkout is checked; everything else goes as
+        journaled. The first command stream to reach such a launch
+        decides, once and under ``_cmd_lock``: ``delivered`` when the
+        request taking it said ``checkout_gate`` (``gated``), else
+        ``withheld``. Every later frame of that command, replayed or
+        live, on any stream (an agent upgrade can leave the old ungated
+        stream subscribed beside the new one), follows the record:
+
+        - withheld: every stream gets ``launch_withheld``; only the
+          deciding frame settles the launch ``failed`` (update note).
+        - delivered: a gated stream gets the launch again (the agent
+          dedupes a replay); an ungated stream gets ``launch_withheld``
+          and the launch record is left alone, so the gated satellite's
+          ``session.launched`` can still settle it started.
+
+        So an ungated request never receives the launch itself, and a
+        satellite without the gate can't start the harness whatever
+        the PR. The stored machine row is not consulted; a stale
+        ``checkout_gate`` there decides nothing.
+
+        Decisions are kept per machine while the command can replay:
+        one at or under the satellite's ack floor (``_sat_acked``, the
+        contiguous done floor the agent reports, which also bounds
+        ``MAX_SAT_PENDING``) is done there and a reconnect replays only
+        what lies above it, so it is dropped. Other machines' launches
+        never evict it.
+
+        ``launch_withheld`` carries only the command id: the journal is
+        append-only and the satellite's done cursor is contiguous, so a
+        seq it never sees would stall its floor. An older satellite
+        answers that op with "unknown op", which acks the seq and
+        starts nothing."""
+        if ev.get("type") != "command":
+            return ev
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        if data.get("op") != "launch" or data.get("trust_checkout") is True:
+            return ev
+        cwd = str(data.get("cwd") or "")
+        if not manage.looks_like_pr_checkout(cwd):
+            return ev
+        cid = str(data.get("command_id") or "")
+        seq = ev.get("seq") if isinstance(ev.get("seq"), int) else 0
+        with self._cmd_lock:
+            decisions = self._sat_decisions.setdefault(mid, {})
+            floor = self._sat_acked.get(mid, 0)
+            for done in [c for c, (_d, s) in decisions.items()
+                         if 0 < s <= floor and c != cid]:
+                del decisions[done]
+            recorded = decisions.get(cid)
+            # A frame at or under the floor with no record: the
+            # satellite already finished that seq and its decision was
+            # dropped. Nothing new is decided or settled; an ungated
+            # stream still never gets the launch.
+            done_here = recorded is None and 0 < seq <= floor
+            first = recorded is None and not done_here
+            if recorded is not None:
+                decision = recorded[0]
+            elif gated:
+                decision = "delivered"
+            else:
+                decision = "withheld"
+            if first:
+                decisions[cid] = (decision, seq)
+        if decision == "delivered" and gated:
+            return ev
+        lid = str(data.get("launch_id") or "")
+        if decision == "withheld" and first and lid:
+            row = catalog_mod.load_machines(self.home).get(mid) or {}
+            self.settle_launch(lid, state="failed", note=old_satellite_note(
+                cwd, str(row.get("name") or mid)))
+        return {**ev, "data": {"op": WITHHELD_OP, "command_id": cid}}
 
     def _log_loop_error(self, step: str) -> None:
         """From an ``except`` in a background loop: print the traceback
@@ -2222,7 +2363,11 @@ class _Handler(BaseHTTPRequestHandler):
         after_seq: int,
         device_id: str | None = None,
         subscribe_key: str | None = None,
+        frame_of=None,
     ) -> None:
+        """``frame_of``, when given, maps every journal event to the
+        frame sent for it, replayed and live alike (a satellite's
+        command stream: ``HubState.command_frame``)."""
         journal_key = key if key is not None else GLOBAL_KEY
         # Subscribe BEFORE replay: an event appended between read_since
         # and subscribe would be lost from both. Queued events are then
@@ -2261,6 +2406,8 @@ class _Handler(BaseHTTPRequestHandler):
                     # nothing where v1 has none (the cursor still moves).
                     frame = self._state.runtime.v1(journal_key, ev) \
                         if key is not None else ev
+                    if frame is not None and frame_of is not None:
+                        frame = frame_of(frame)
                     if frame is not None:
                         self._sse_write(frame)
                     if isinstance(ev.get("seq"), int):
@@ -2302,7 +2449,8 @@ class _Handler(BaseHTTPRequestHandler):
                 ):
                     continue  # already delivered by the replay pass
                 try:
-                    self._sse_write(ev)
+                    self._sse_write(
+                        frame_of(ev) if frame_of is not None else ev)
                     if isinstance(ev.get("seq"), int):
                         replayed = max(replayed, ev["seq"])
                 except (
@@ -2314,9 +2462,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._state.bus.unsubscribe(q)
 
     def _agent_stream(
-        self, mid: str, after_seq: int, device_id: str | None = None
+        self, mid: str, after_seq: int, device_id: str | None = None,
+        gated: bool = False,
     ) -> None:
-        """Command SSE for one satellite; presence = this stream's lifetime."""
+        """Command SSE for one satellite; presence = this stream's lifetime.
+
+        Every frame, replayed or live, passes ``HubState.command_frame``
+        with ``gated`` (the request's ``checkout_gate=1``): this is the
+        only route that hands a satellite its queued commands."""
         state = self._state
         # The seq the satellite acknowledges: new queues past
         # MAX_SAT_PENDING over this floor are refused. A restarted
@@ -2337,6 +2490,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HubState.sat_journal_key(mid), after_seq,
                 device_id=device_id,
                 subscribe_key=HubState.sat_journal_key(mid),
+                frame_of=lambda ev: state.command_frame(mid, ev, gated),
             )
         finally:
             state.sat_disconnected(mid)
@@ -2692,7 +2846,11 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._require_machine(device_id, mid):
                 return
             after = self._sse_after(args)
-            self._agent_stream(mid, after, device_id=device_id)
+            # The satellite says on this very request whether its build
+            # gates a PR-checkout launch (an older one sends nothing).
+            gated = (args.get("checkout_gate") or [""])[0] == "1"
+            self._agent_stream(mid, after, device_id=device_id,
+                               gated=gated)
             return
 
         if path.startswith("/v1/agent/attachments/"):
@@ -2893,9 +3051,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if not self._require_machine(device_id, mid, bind=True):
                 return
+            # checkout_gate is written on every register, true only when
+            # this register says so: upsert merges into the stored row,
+            # and a satellite downgraded to a build without the gate
+            # must not keep a true from its newer past.
             catalog_mod.upsert_machine(
                 self._state.home,
-                {**machine, "last_seen_at": time.time()},
+                {**machine, "last_seen_at": time.time(),
+                 "checkout_gate": machine.get("checkout_gate") is True},
             )
             # ``message_delta`` tells the satellite this hub publishes
             # its deltas live instead of journaling them; an older hub
@@ -3282,6 +3445,23 @@ class _Handler(BaseHTTPRequestHandler):
             if blocked:
                 self._send_error(422, "unsupported_provider", blocked)
                 return
+            # Early feedback only. A satellite whose build has no
+            # PR-checkout gate would start the harness whatever the PR,
+            # and the hub can't see its disk, so a cwd that reads as one
+            # of its PR checkouts is refused now unless the owner
+            # acknowledged it. What protects the satellite is the
+            # delivery check (HubState.command_frame), which reads the
+            # flag on the very request that takes the command: the row's
+            # checkout_gate can be stale (a downgrade whose registry
+            # write failed, a launch queued before a downgrade), and a
+            # stale true here only skips this early answer.
+            if not cmd["trust_checkout"] \
+                    and not catalog_mod.reads_checkout_gate(row) \
+                    and manage.looks_like_pr_checkout(cwd):
+                self._send_error(409, "untrusted_checkout",
+                                 old_satellite_note(
+                                     cwd, str(row.get("name") or machine)))
+                return
             launch_id = state.new_launch(
                 machine, harness, cwd,
                 model=cmd["model"] or "", effort=cmd["effort"] or "",
@@ -3291,6 +3471,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "model": cmd["model"] or "", "effort": cmd["effort"] or "",
                 "yolo": cmd["yolo"],
                 "provider": cmd["provider"] or "",
+                "trust_checkout": cmd["trust_checkout"],
                 "launch_id": launch_id,
             })
             if queued is None:
@@ -3308,6 +3489,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_error(422, "bad_cwd",
                              f"no such folder on this machine: {cwd}")
             return
+        # A PR checkout (the web app's Open in session makes one, then
+        # launches here) starts nothing, by keeper, ACP or tmux, unless
+        # the PR is trusted or the client sent the owner's word: a
+        # fork's head can carry hooks or an MCP server a harness runs as
+        # it starts. Any other folder skips this without a gh read.
+        if not cmd["trust_checkout"]:
+            refused = gh_pulls.checkout_refusal(cwd, state.home)
+            if refused:
+                self._send_error(409, "untrusted_checkout", refused)
+                return
         rows = state.catalog.tail_rows()
         # Failures a phone can act on answer now; launch_new itself
         # runs after the reply, since priming the pane can take 30 s and
@@ -4377,29 +4568,65 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _writer_refusal(self, session) -> str | None:
         """The message to refuse Continue in SWE with while another
-        process may still write ``session``, or None. Two checks: a
-        process of the harness that names the session's id, and any
-        process of the harness running in the session's folder (a plain
-        ``claude`` typed in a terminal names nothing). A check that
-        cannot run refuses too."""
+        process may still write ``session``, or None.
+
+        Two checks. First, a process of the harness that names the
+        session's id in its arguments: it always blocks. Second, any
+        process of the harness running in the session's folder, since a
+        plain ``claude`` typed in a terminal names nothing. A check that
+        cannot run refuses too.
+
+        For Claude Code, the per-process records it keeps under
+        ``<config dir>/sessions/<pid>.json``
+        (``supervise.claude_process_records`` has the format) narrow the
+        folder check: a process whose trusted record names another
+        session does not block, so several desktop-app sessions open in
+        one repo no longer block each other. A process whose trusted
+        record names this session blocks, and the message says where it
+        is open (the Claude desktop app, by the session's name there, or
+        a terminal, by pid). A process with no record, or one that fails
+        any check (unreadable, malformed, a pid not its filename's, a
+        ``procStart`` that is not the live process's), blocks as if no
+        records existed. The message names every pid that blocks, and only
+        those: the holder first, then any blocking process with no record."""
+        home = self._state.home
+        tool = session.tool_name
         writers = supervise._local_writer_pids(session)
-        if writers:
-            pids = ", ".join(str(pid) for pid in writers)
-            return (f"{session.tool_name} still has this session open in a "
-                    f"terminal (pid {pids}); quit it there, then continue "
-                    "here")
         try:
-            folder_writers = supervise.local_folder_writer_pids(
-                session, self._state.home)
+            folder_writers = supervise.local_folder_writer_pids(session, home)
         except supervise.WriterCheckFailed:
-            return (f"SWE could not check whether a {session.tool_name} "
+            if writers:
+                return _holder_refusal(
+                    session, writers, supervise.session_process_records(
+                        session, writers, home))
+            return (f"SWE could not check whether a {tool} "
                     f"process is still running in {session.path}. Close it "
                     "if it is, then try again.")
-        if folder_writers:
-            pids = ", ".join(str(pid) for pid in folder_writers)
-            return (f"A {session.tool_name} process is still running in "
-                    f"{session.path} (pid {pids}). Close it, then continue.")
-        return None
+        # A process that names the session in its arguments blocks
+        # whatever its record says; the folder's other processes are
+        # judged by theirs, and are named with it, so one refusal lists
+        # everything to close.
+        rest = [pid for pid in folder_writers if pid not in writers]
+        records = supervise.session_process_records(
+            session, list(writers) + rest, home)
+        blocking = [pid for pid in rest
+                    if pid not in records
+                    or records[pid].session_id == session.session_id]
+        holders = list(writers) + [pid for pid in blocking if pid in records]
+        if holders:
+            return _holder_refusal(
+                session, holders, records,
+                [pid for pid in blocking if pid not in records])
+        if not blocking:
+            return None
+        if len(blocking) == 1:
+            return (f"A {tool} process running in {session.path} may have "
+                    f"this session open; close it, then continue "
+                    f"(pid {blocking[0]}).")
+        pids = ", ".join(str(pid) for pid in blocking)
+        return (f"{len(blocking)} {tool} processes running in {session.path} "
+                f"may have this session open; close them, then continue "
+                f"(pids {pids}).")
 
     def _writers_or_refuse(self, session) -> None:
         message = self._writer_refusal(session)

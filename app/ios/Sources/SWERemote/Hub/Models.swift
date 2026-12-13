@@ -739,6 +739,19 @@ struct PullDetail: Decodable {
     let worktree: String?
     /// The review/fix brief the Open-in-session sheet prefills.
     let suggestedPrompt: String?
+    /// The login whose repo holds the head branch; "" when `gh` gave
+    /// none (a deleted fork).
+    let headOwner: String?
+    /// True for a fork's head branch, false for one in the repo itself,
+    /// nil when `gh` gave none.
+    let crossRepository: Bool?
+    /// The author's `author_association` (OWNER, MEMBER, COLLABORATOR,
+    /// CONTRIBUTOR, NONE, ...); "" when the hub couldn't read it.
+    let association: String?
+    /// Whether the hub starts an agent in this PR's checkout without
+    /// the owner's word. Anything but true (false, or a hub too old to
+    /// say) makes Open in session ask first; see `PullTrust`.
+    let checkoutTrusted: Bool?
 }
 
 /// One `statusCheckRollup` entry, folded to `checks`' state words.

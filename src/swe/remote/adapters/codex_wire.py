@@ -43,7 +43,7 @@ from swe.remote.adapters import options as opts
 from swe.remote.adapters.base import Answer, Caps
 from swe.remote.adapters.core import (
     ALL_CAPS, FIXTURE_SESSION, FIXTURE_T0, Ack, Fed, SessionCore, clip,
-    count, jsonable, redact, text_of, tool_summary,
+    count, jsonable, redact, text_of,
 )
 from swe.remote.adapters.claude_wire import parse_version, version_ok
 
@@ -914,7 +914,7 @@ class ThreadState(SessionCore):
             self._changes[item["id"]] = [
                 c["path"] for c in tool_input["changes"] if c["path"]]
         self.out(out, ev.tool_started(
-            self.key, item["id"], name, summary=tool_summary(name, tool_input),
+            self.key, item["id"], name, summary=self.summary(name, tool_input),
             input=jsonable(redact(tool_input)), turn_id=self.tid(),
             ts=self.now()))
         return True

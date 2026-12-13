@@ -59,7 +59,66 @@ RAW_PR = {
     "updatedAt": "2026-01-02T00:00:00Z",
     "mergedAt": None,
     "autoMergeRequest": None,
+    # A same-repo head branch: the checkout is trusted whoever wrote it.
+    "isCrossRepository": False,
+    "headRepositoryOwner": {"id": "x", "login": "o"},
 }
+
+# The open gate's three inputs, as the matrices below walk them: every
+# association GitHub sends a PR (and "" for a failed read), by
+# cross_repository true, false and unknown (gh said nothing), by whose
+# repo holds the head branch: the author's (also in another case), a
+# different user's, a blank owner (a deleted fork) or no key at all (a
+# row cached before head_owner was read).
+ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "NONE", "")
+CROSS = (True, False, None)
+HEADS = ("same", "case", "other", "blank", "missing")
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+_HEAD_LOGINS = {"same": "octocat", "case": "OctoCat", "other": "mallory",
+                "blank": None, "missing": None}
+
+
+def _gate_pr(association, cross, head="same"):
+    """A shaped PR with ``association`` whose head is a fork (``cross``
+    true), the base repo (false) or unknown (None: gh gave no field),
+    held in the repo ``head`` names (see HEADS)."""
+    raw = {k: v for k, v in RAW_PR.items()
+           if k not in ("isCrossRepository", "headRepositoryOwner")}
+    if cross is not None:
+        raw["isCrossRepository"] = cross
+    login = _HEAD_LOGINS[head]
+    raw["headRepositoryOwner"] = {"login": login} if login else None
+    pr = gh_pulls.shape({**raw, "authorAssociation": association}, "o/r")
+    if head == "missing":
+        del pr["head_owner"]
+        pr["checkout_trusted"] = gh_pulls.checkout_trusted(pr)
+    return pr
+
+
+def _allowed(association, cross, head):
+    """The rule, written out once for the matrices to check against."""
+    return cross is False or (association in TRUSTED
+                              and head in ("same", "case"))
+
+
+def _assert_refusal_note(test, note, association, cross, head):
+    """The note names the case: a trusted author's branch in another
+    (or an unknown) fork, or an author who isn't trusted."""
+    test.assertTrue(note.startswith("Not started: o/r#5 "), note)
+    test.assertIn("`swe gh pr worktree 5 --repo=o/r`", note)
+    test.assertIn("from a terminal", note)
+    lives = "lives" if cross else "may live"
+    if association in TRUSTED and head == "other":
+        test.assertIn(f"is octocat's, but its branch {lives} in mallory's "
+                      "fork, and mallory can still push to it", note)
+    elif association in TRUSTED:
+        test.assertIn(f"is octocat's, but its branch {lives} in a fork "
+                      "whose owner swe can't tell", note)
+    else:
+        test.assertIn("comes from a fork" if cross
+                      else "may come from a fork", note)
+        test.assertIn("couldn't confirm octocat" if association == ""
+                      else "octocat is not the repo's owner", note)
 
 
 def _row(number, author="octocat", title=None):
@@ -219,6 +278,8 @@ class TestDetail(_Base):
         self.assertEqual(pr["review_requests"], ["octocat"])
         self.assertTrue(pr["worktree"].endswith("o__r-pr5"))
         self.assertEqual(pr["association"], "OWNER")
+        self.assertIs(pr["cross_repository"], False)
+        self.assertIs(pr["checkout_trusted"], True)
         self.assertTrue(pr["suggested_prompt"].startswith(
             "Review https://github.com/o/r/pull/5"))
         self.assertIn("> What broke and why this fixes it.",
@@ -239,6 +300,30 @@ class TestDetail(_Base):
         self.assertNotIn("Fix the thing", prompt)
         self.assertIn("by octocat, are not included", prompt)
         self.assertIn("fetched_at", body)
+
+    def test_checkout_trusted_tells_a_client_to_warn_first(self):
+        """``checkout_trusted`` is the one flag a client reads before an
+        open: false for a stranger's fork, a trusted author's branch in
+        someone else's fork, or when nothing says where the head lives.
+        (A gh reply always yields a ``head_owner`` key; the missing-key
+        case is a cached page row, tested below.)"""
+        for association, cross, head in (
+                (a, c, h) for a in ASSOCIATIONS for c in CROSS
+                for h in HEADS if h != "missing"):
+            login = _HEAD_LOGINS[head]
+            raw = {**RAW_PR, "isCrossRepository": cross,
+                   "headRepositoryOwner": {"login": login} if login else None}
+            with self.subTest(association=association, cross=cross,
+                              head=head), \
+                 self._stubs(view=gh.GhResult("ok", data=raw),
+                             association=association):
+                G.CACHE.clear()
+                status, body = self._get("/v1/pulls/o/r/5")
+                self.assertEqual(status, 200, body)
+                self.assertIs(body["pr"]["cross_repository"], cross)
+                self.assertEqual(body["pr"]["head_owner"], login or "")
+                self.assertIs(body["pr"]["checkout_trusted"],
+                              _allowed(association, cross, head))
 
     def test_not_pinned_and_bad_path(self):
         with self._stubs():
@@ -292,6 +377,7 @@ class TestDetail(_Base):
         self.assertEqual(body["pr"]["title"], "Fix the thing")
         self.assertTrue(body["pr"]["worktree"].endswith("o__r-pr5"))
         self.assertEqual(body["pr"]["association"], "COLLABORATOR")
+        self.assertIs(body["pr"]["checkout_trusted"], True)
         self.assertTrue(body["pr"]["suggested_prompt"].startswith(
             "Review https://github.com/o/r/pull/5"))
         self.assertIn("> Title: Fix the thing",
@@ -304,6 +390,50 @@ class TestDetail(_Base):
             _status, again = self._get("/v1/pulls/o/r/5")
         self.assertEqual(self.calls, [])
         self.assertEqual(again["pr"]["association"], "COLLABORATOR")
+
+    def test_a_page_populated_fork_by_a_stranger_is_not_trusted(self):
+        key = ("pr", G.home_key(self.srv.home), "o/r", "5")
+        G.CACHE.get(key, lambda: {
+            "repo": "o/r", "status": "ok",
+            "pr": ghcli._pr_detail({**RAW_PR, "isCrossRepository": True},
+                                   "o/r")})
+        with self._stubs(association="NONE"):
+            status, body = self._get("/v1/pulls/o/r/5")
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["pr"]["cross_repository"], True)
+        self.assertIs(body["pr"]["checkout_trusted"], False)
+
+    def test_a_cached_row_without_head_owner_fails_closed(self):
+        """A Repositories-page row cached before ``head_owner`` (or
+        ``cross_repository``) was read: an OWNER's fork PR comes out
+        untrusted, and only a known same-repo head is trusted."""
+        def row(drop, cross):
+            pr = ghcli._pr_detail({**RAW_PR, "isCrossRepository": cross,
+                                   "headRepositoryOwner":
+                                       {"login": "octocat"}}, "o/r")
+            for k in drop:
+                pr.pop(k, None)
+            return pr
+
+        cases = [
+            (("head_owner",), True, False),
+            (("head_owner",), None, False),
+            (("head_owner", "cross_repository"), True, False),
+            (("head_owner",), False, True),
+            ((), True, True),  # the control: the same row, key kept
+        ]
+        for drop, cross, want in cases:
+            with self.subTest(drop=drop, cross=cross):
+                G.CACHE.clear()
+                key = ("pr", G.home_key(self.srv.home), "o/r", "5")
+                G.CACHE.get(key, lambda: {"repo": "o/r", "status": "ok",
+                                          "pr": row(drop, cross)})
+                with self._stubs(view=gh.GhResult(
+                        "upstream-error", error="must not be read"),
+                        association="OWNER"):
+                    status, body = self._get("/v1/pulls/o/r/5")
+                self.assertEqual(status, 200, body)
+                self.assertIs(body["pr"]["checkout_trusted"], want)
 
 
 class TestDropRepo(_Base):
@@ -480,22 +610,94 @@ class TestOpen(_Base):
         ln.assert_called_once()
 
     def test_client_prompt_wins_and_the_pr_title_still_names(self):
-        missing = gh.GhResult("upstream-error", error="down")
-        with self._stubs(fetched=missing) as (_wt, ln):
+        with self._stubs() as (_wt, ln):
             _s, body = self._open({"harness": "claude",
                                    "prompt": "Review it."})
         self.assertEqual(ln.call_args[0][3], "Review it.")
+        self.assertEqual(self._view(body["launch_id"])["title"],
+                         "o/r#5 Fix the thing")
+        # An unreadable PR still opens on a client prompt, but only
+        # with the owner's word: nothing says where its head comes from.
+        missing = gh.GhResult("upstream-error", error="down")
+        with self._stubs(fetched=missing) as (_wt, ln):
+            _s, body = self._open({"harness": "claude",
+                                   "prompt": "Review it.",
+                                   "trust_checkout": True})
+        self.assertEqual(ln.call_args[0][3], "Review it.")
         self.assertEqual(self._view(body["launch_id"])["title"], "o/r#5")
 
+    def test_the_open_gate_matrix(self):
+        """association x cross_repository x head owner x trust_checkout:
+        a refused open settles failed with a note before the worktree
+        exists, so neither the checkout nor a harness ever starts."""
+        acks = (("absent", {}), ("false", {"trust_checkout": False}),
+                ("true", {"trust_checkout": True}))
+        for association, cross, head, (ack_name, ack) in (
+                (a, c, h, k) for a in ASSOCIATIONS for c in CROSS
+                for h in HEADS for k in acks):
+            pr = _gate_pr(association, cross, head)
+            allowed = (_allowed(association, cross, head)
+                       or ack_name == "true")
+            with self.subTest(association=association, cross=cross,
+                              head=head, ack=ack_name):
+                with self._stubs(fetched=gh.GhResult(
+                        "ok", data=pr)) as (wt, ln):
+                    status, body = self._open({"harness": "claude", **ack})
+                self.assertEqual(status, 202, body)
+                view = self._view(body["launch_id"])
+                if allowed:
+                    wt.assert_called_once()
+                    ln.assert_called_once()
+                    self.assertEqual(view["state"], "pending")
+                    continue
+                wt.assert_not_called()
+                ln.assert_not_called()
+                self.assertEqual(view["state"], "failed")
+                self.assertFalse(view.get("cwd"))
+                _assert_refusal_note(self, view["note"], association,
+                                     cross, head)
+
+    def test_an_unreadable_pr_needs_the_owners_word(self):
+        """A PR read that fails leaves nothing to trust: with a client
+        prompt the open still waits for ``trust_checkout: true``."""
+        missing = gh.GhResult("upstream-error", error="GitHub is down")
+        for ack_name, ack in (("absent", {}),
+                              ("false", {"trust_checkout": False}),
+                              ("true", {"trust_checkout": True})):
+            with self.subTest(ack=ack_name):
+                with self._stubs(fetched=missing) as (wt, ln):
+                    _s, body = self._open({"harness": "claude",
+                                           "prompt": "Review it.", **ack})
+                view = self._view(body["launch_id"])
+                if ack_name == "true":
+                    ln.assert_called_once()
+                    self.assertEqual(view["state"], "pending")
+                    continue
+                wt.assert_not_called()
+                ln.assert_not_called()
+                self.assertEqual(view["state"], "failed")
+                self.assertTrue(view["note"].startswith(
+                    "Not started: swe couldn't read o/r#5 (GitHub is down)"),
+                    view["note"])
+
     def test_unreadable_pr_without_a_prompt_fails(self):
+        # Without the owner's word the gate answers, with the review
+        # note; with it there is still no PR and no prompt to start on.
         missing = gh.GhResult("not-found", error="no such PR")
-        with self._stubs(fetched=missing) as (wt, ln):
-            _s, body = self._open({"harness": "claude"})
-        view = self._view(body["launch_id"])
-        self.assertEqual(view["state"], "failed")
-        self.assertIn("Couldn't read o/r#5", view["note"])
-        wt.assert_not_called()
-        ln.assert_not_called()
+        for ack, want in (
+                ({}, "Not started: swe couldn't read o/r#5 (no such PR)"),
+                ({"trust_checkout": True}, "Couldn't read o/r#5: no such PR")):
+            with self.subTest(ack=ack):
+                with self._stubs(fetched=missing) as (wt, ln):
+                    _s, body = self._open({"harness": "claude", **ack})
+                view = self._view(body["launch_id"])
+                self.assertEqual(view["state"], "failed")
+                self.assertTrue(view["note"].startswith(want), view["note"])
+                if not ack:
+                    self.assertIn("swe gh pr worktree 5 --repo=o/r",
+                                  view["note"])
+                wt.assert_not_called()
+                ln.assert_not_called()
 
     def test_worktree_failure_fails_the_launch(self):
         fail = lambda *a, **k: gh.GhResult(  # noqa: E731
@@ -531,6 +733,12 @@ class TestOpen(_Base):
             ("/v1/pulls/o/r/5/open",
              {"harness": "claude",
               "prompt": "p" * (protocol.MAX_LAUNCH_PROMPT + 1)}, {},
+             "bad_command"),
+            ("/v1/pulls/o/r/5/open",
+             {"harness": "claude", "trust_checkout": "yes"}, {},
+             "bad_command"),
+            ("/v1/pulls/o/r/5/open",
+             {"harness": "claude", "trust_checkout": 1}, {},
              "bad_command"),
             ("/v1/pulls/other/repo/5/open", {"harness": "claude"}, {},
              "not_pinned"),
@@ -572,6 +780,245 @@ class TestOpen(_Base):
         status, _ = self.srv.request(
             "POST", "/v1/pulls/o/r/5/open", body={"harness": "claude"})
         self.assertEqual(status, 401)
+
+
+class TestSessionLaunchGate(_Base):
+    """``POST /v1/sessions`` into a PR checkout: the web app's Open in
+    session makes the checkout (``/v1/app/repositories/worktree``) and
+    launches there through this route, so it takes the open's gate."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = manage.pr_worktree_path("o/r", 5, self.srv.home)
+        Path(self.tree, "pkg").mkdir(parents=True)
+
+    def _launch(self, body, fetched=None):
+        with patch("swe.remote.catalog.launch_command",
+                   return_value="claude"), \
+             patch("swe.remote.catalog.launchable_harnesses",
+                   return_value=[]), \
+             patch("swe.remote.catalog.untracked", return_value=[]), \
+             patch("swe.remote.catalog.known_session_ids",
+                   return_value=[]), \
+             patch("swe.remote.supervise.tmux_bin",
+                   return_value="/usr/bin/tmux"), \
+             patch("swe.remote.supervise.fork_blocker",
+                   return_value=None), \
+             patch("swe.github.pulls.fetch", return_value=fetched) as fetch, \
+             patch("swe.remote.supervise.launch_new",
+                   return_value=(True, "launched", "qv-t")) as ln:
+            status, data = self.srv.request(
+                "POST", "/v1/sessions",
+                body={"harness": "claude", "prompt": "hi", **body},
+                headers=self.hdr)
+            for t in threading.enumerate():
+                if t.name.startswith("remote-launch-"):
+                    t.join(timeout=5)
+        return status, json.loads(data), fetch, ln
+
+    def test_the_gate_matrix(self):
+        acks = (("absent", {}), ("false", {"trust_checkout": False}),
+                ("true", {"trust_checkout": True}))
+        started = 0
+        for association, cross, head, (ack_name, ack) in (
+                (a, c, h, k) for a in ASSOCIATIONS for c in CROSS
+                for h in HEADS for k in acks):
+            pr = _gate_pr(association, cross, head)
+            allowed = (_allowed(association, cross, head)
+                       or ack_name == "true")
+            started += allowed
+            with self.subTest(association=association, cross=cross,
+                              head=head, ack=ack_name):
+                status, body, fetch, ln = self._launch(
+                    {"cwd": self.tree, **ack}, gh.GhResult("ok", data=pr))
+                if allowed:
+                    self.assertEqual(status, 202, body)
+                    ln.assert_called_once()
+                    continue
+                self.assertEqual((status, body["error"]["code"]),
+                                 (409, "untrusted_checkout"), body)
+                _assert_refusal_note(self, body["error"]["message"],
+                                     association, cross, head)
+                self.assertEqual(fetch.call_args[0][:2], ("o/r", 5))
+                ln.assert_not_called()
+        # A refusal answers before any launch record is made.
+        self.assertEqual(len(self.srv.state.launches), started)
+
+    def test_a_folder_inside_the_checkout_and_a_failed_read(self):
+        missing = gh.GhResult("upstream-error", error="down")
+        status, body, _fetch, ln = self._launch(
+            {"cwd": str(Path(self.tree, "pkg"))}, missing)
+        self.assertEqual((status, body["error"]["code"]),
+                         (409, "untrusted_checkout"), body)
+        self.assertIn("couldn't read o/r#5 (down)", body["error"]["message"])
+        ln.assert_not_called()
+        status, body, fetch, ln = self._launch(
+            {"cwd": self.tree, "trust_checkout": True}, missing)
+        self.assertEqual(status, 202, body)
+        fetch.assert_not_called()
+        ln.assert_called_once()
+
+    def test_any_other_folder_launches_without_a_pr_read(self):
+        for cwd in (manage.issue_worktree_path("o/r", 5, self.srv.home),
+                    "/tmp"):
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+            with self.subTest(cwd=cwd):
+                status, body, fetch, ln = self._launch({"cwd": cwd})
+                self.assertEqual(status, 202, body)
+                fetch.assert_not_called()
+                ln.assert_called_once()
+
+    def test_trust_checkout_must_be_a_bool(self):
+        status, body, fetch, ln = self._launch(
+            {"cwd": self.tree, "trust_checkout": "true"})
+        self.assertEqual((status, body["error"]["code"]),
+                         (422, "bad_command"), body)
+        fetch.assert_not_called()
+        ln.assert_not_called()
+
+    def test_a_satellite_launch_carries_the_word(self):
+        """The hub can't see a satellite's disk: the flag rides the
+        queued command and the satellite's agent gates there."""
+        from swe.remote import catalog as catalog_mod
+
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": "sat", "name": "sat", "launchable": ["claude"],
+            "checkout_gate": True})
+        queued = []
+        with patch.object(self.srv.state, "queue_command",
+                          side_effect=lambda *a: queued.append(a) or 1):
+            for ack in (False, True):
+                status, data = self.srv.request(
+                    "POST", "/v1/sessions",
+                    body={"harness": "claude", "prompt": "hi",
+                          "cwd": "/x", "machine": "sat",
+                          "trust_checkout": ack}, headers=self.hdr)
+                self.assertEqual(status, 202, data)
+        self.assertEqual([q[3]["trust_checkout"] for q in queued],
+                         [False, True])
+
+    def test_an_old_satellite_gets_no_unacknowledged_pr_launch(self):
+        """A satellite that doesn't report ``checkout_gate`` would start
+        the harness whatever the PR: the hub refuses a cwd that reads as
+        one of its PR checkouts unless the owner acknowledged it. A gated
+        satellite, an acknowledged launch and any other folder are
+        forwarded as before."""
+        from swe.remote import catalog as catalog_mod
+
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": "old", "name": "old-mbp", "launchable": ["claude"]})
+        catalog_mod.upsert_machine(self.srv.home, {
+            "id": "new", "name": "new-mbp", "launchable": ["claude"],
+            "checkout_gate": True})
+        pr_cwd = "/Users/u/.swe/worktrees/o__r-pr5/pkg"
+        cases = [
+            ("old", pr_cwd, None, False),
+            ("old", pr_cwd, False, False),
+            ("old", "/home/u/.SWE/Worktrees/O__R-PR5", None, False),
+            ("old", "/home/u/x/../.swe/worktrees/o__r-pr5", None, False),
+            ("old", pr_cwd, True, True),
+            ("old", "/Users/u/src/app", None, True),
+            ("old", "/Users/u/.swe/worktrees/o__r-issue5", None, True),
+            ("new", pr_cwd, None, True),
+            ("new", pr_cwd, False, True),
+        ]
+        for machine, cwd, ack, forwarded in cases:
+            queued = []
+            body = {"harness": "claude", "prompt": "hi", "cwd": cwd,
+                    "machine": machine}
+            if ack is not None:
+                body["trust_checkout"] = ack
+            before = len(self.srv.state.launches)
+            with self.subTest(machine=machine, cwd=cwd, ack=ack), \
+                 patch.object(self.srv.state, "queue_command",
+                              side_effect=lambda *a: queued.append(a) or 1), \
+                 patch("swe.github.pulls.fetch") as fetch:
+                status, data = self.srv.request(
+                    "POST", "/v1/sessions", body=body, headers=self.hdr)
+                reply = json.loads(data)
+                fetch.assert_not_called()
+                if forwarded:
+                    self.assertEqual(status, 202, reply)
+                    self.assertEqual(len(queued), 1)
+                    self.assertIs(queued[0][3]["trust_checkout"], ack is True)
+                    continue
+                self.assertEqual((status, reply["error"]["code"]),
+                                 (409, "untrusted_checkout"), reply)
+                self.assertEqual(
+                    reply["error"]["message"],
+                    f"Not started: {cwd} looks like a pull request "
+                    "checkout, and the swe on old-mbp is too old to check "
+                    "whether the PR is safe to open. Update swe on "
+                    "old-mbp, or launch again with the owner's "
+                    "acknowledgement (trust_checkout).")
+                self.assertEqual(queued, [])
+                self.assertEqual(len(self.srv.state.launches), before)
+
+
+class TestCheckoutTrust(unittest.TestCase):
+    def test_trusted_matrix(self):
+        for association, cross, head in (
+                (a, c, h) for a in ASSOCIATIONS for c in CROSS
+                for h in HEADS):
+            with self.subTest(association=association, cross=cross,
+                              head=head):
+                self.assertIs(
+                    gh_pulls.checkout_trusted(
+                        _gate_pr(association, cross, head)),
+                    _allowed(association, cross, head))
+        # Lowercase from an older cache still counts, with the author's
+        # own fork; no PR, and a placeholder login, never do.
+        self.assertTrue(gh_pulls.checkout_trusted(
+            {"association": "member", "cross_repository": True,
+             "author": "Ann", "head_owner": "ann"}))
+        for pr in (None, {}, [], "OWNER",
+                   {"association": "NONE", "cross_repository": "false"},
+                   {"association": "NONE", "cross_repository": 0},
+                   {"association": "OWNER", "cross_repository": True},
+                   {"association": "OWNER", "cross_repository": True,
+                    "author": "-", "head_owner": "-"},
+                   {"association": "OWNER", "cross_repository": True,
+                    "author": "", "head_owner": ""},
+                   {"association": "OWNER", "cross_repository": True,
+                    "author": "ann", "head_owner": None},
+                   {"association": "OWNER", "cross_repository": None,
+                    "author": "ann", "head_owner": "bob"}):
+            with self.subTest(pr=pr):
+                self.assertFalse(gh_pulls.checkout_trusted(pr))
+
+    def test_a_maintainer_continuing_a_contributors_branch(self):
+        """The case the head-owner check exists for: an OWNER's PR whose
+        branch sits in a contributor's fork stays untrusted, and the
+        note names that fork's owner."""
+        pr = _gate_pr("OWNER", True, "other")
+        self.assertFalse(gh_pulls.checkout_trusted(pr))
+        self.assertEqual(
+            gh_pulls.untrusted_checkout_note("o/r", 5, pr),
+            "Not started: o/r#5 is octocat's, but its branch lives in "
+            "mallory's fork, and mallory can still push to it. A harness "
+            "runs a checkout's project settings (hooks, MCP servers) as "
+            "it starts. Make the checkout with `swe gh pr worktree 5 "
+            "--repo=o/r`, review it, then start the harness there from a "
+            "terminal.")
+
+    def test_refusal_reads_only_pr_checkouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with patch("swe.github.pulls.fetch") as fetch:
+                self.assertIsNone(gh_pulls.checkout_refusal("/tmp", home))
+                self.assertIsNone(gh_pulls.checkout_refusal(
+                    manage.issue_worktree_path("o/r", 5, home), home))
+            fetch.assert_not_called()
+            tree = manage.pr_worktree_path("o/r", 5, home)
+            fork = gh.GhResult("ok", data=_gate_pr("NONE", True))
+            with patch("swe.github.pulls.fetch", return_value=fork):
+                note = gh_pulls.checkout_refusal(tree, home)
+            self.assertTrue(note.startswith(
+                "Not started: o/r#5 comes from a fork, and octocat is not "
+                "the repo's owner, a member or a collaborator."), note)
+            same = gh.GhResult("ok", data=_gate_pr("NONE", False))
+            with patch("swe.github.pulls.fetch", return_value=same):
+                self.assertIsNone(gh_pulls.checkout_refusal(tree, home))
 
 
 def _shaped(association="OWNER", **over):

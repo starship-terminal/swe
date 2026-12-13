@@ -78,8 +78,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A plugin's detail page is a file rail beside the editor.** The stack of cards (header, MCP servers, Manifest with its own Save, Contents folded to three rows, with every file opening in a sheet) is now two panes, the shape of the skill detail. The rail holds the display name (still a field for your own plugins), ref, marketplace, source and version with Show in Finder, a Details fold (closed at first, with a line when an MCP key is missing) holding the description, each harness's state, the declared MCP servers with their key editor and the call counts, then the manifest's fields and the folder's files grouped under Skills, Commands, Agents, Hooks and Other files, nested as they sit on disk, with an unsaved dot, Move to Trash and the New menu. The editor beside it opens the README, else the first skill's SKILL.md, else plugin.json, fills the window, and keeps each file's unsaved edits while you switch. The manifest fields edit the same plugin.json draft as the editor, so one Save writes both; editing a field while another file is open brings plugin.json into the editor, and plugin.json is now a file you can open raw. A version or URL a harness may reject shows as a warning under its field instead of blocking Save. The Plugins and Health tabs hide while a plugin is open, so a click on Health can no longer drop unsaved edits. The narrow-window rules are the skill detail's: a 232pt rail, then the rail over the editor.
 
 - **The Mac Hooks page is a table.** The harness tab strip, which grew with every harness, is a Harness menu at the left of a filter row (All harnesses by default, each harness with its logo), beside the range menu and the Other tools checkbox. The Check card that took a full-width section for one finding is a "Check: N findings" control at the right of that row, closed until clicked, and hidden when the check finds nothing. The Session timeline and Not running cards are one table like the MCP servers and Skills tables: a row per script per event with Script and its summary, Event, Matcher, Harness (when every harness is shown), Fires, Blocks and Rate, in the order a session meets the events, and the scripts nothing fires as muted rows at the bottom with their reason. With one harness picked, a line under the table opens the events nothing is declared on. Clicking a row opens the hook as a full page with the header's back chevron (⌘[): its declaration and runs in a 300pt rail (260pt in a narrower window), and the script's editor filling the rest of the window. Where the editor would drop under 380pt beside the rail (a 900pt window, or a wide sidebar), the rail goes on top at full width, Declaration beside Runs when they fit, and the editor follows under it while the page scrolls instead of a 460pt box in a 440pt side panel. The web Hooks page keeps its layout.
+- **The changelog page shows when each release shipped.** On the landing
+  site's changelog, every version heading now has its date on the right
+  as "4 Nov 2026" instead of a trailing `- 2026-11-04`, and Unreleased
+  is marked "Not released yet" with a line saying its entries are merged
+  to main and ship in the next release, plus the day the changelog last
+  changed (read from GitHub when the page loads, and left out if GitHub
+  does not answer). A version with no release page no longer shows
+  stray brackets, as in "[1.1.0]". Heading anchors are unchanged. A
+  version written up but never tagged is headed `X.Y.Z - Unreleased`
+  and shows the same "Not released yet" mark in place of a date; 1.2.4
+  is one, and its entry now says so instead of claiming a release.
 
 ### Fixed
+
+- **Undo right after a restore removes every file the restore brought back (Linux).** A restore keeps a file whose birth time is not after the checkpoint, since it may be older. Linux stamps files from a clock that moves once a timer tick and reads up to a tick (1 to 10 ms) behind `time.time_ns()`, the checkpoint's time. A file made within a tick after a checkpoint was therefore born before it: an Undo that ran quickly enough after a restore kept files the restore had just brought back ("Kept ...: its dates say it may be older than the checkpoint") instead of removing them. No file's content was lost. A snapshot a restore may go back to now waits, before it reads the files, until that clock has passed its time (what is left of the tick), so every file made after a checkpoint is born after it; the rule for what a restore may remove is unchanged. A file in a folder that can be listed but not searched now counts as one the checkpoint did not look at, so a restore keeps it whatever its dates say. macOS was not affected. This is also the cause of the one-off `8 != 9` failure of `tests/test_remote_checkpoints.py` in the Nix job.
 
 - **A hosted service reaches each harness through warp-gate.** warp-gate's `add` of a hosted service (Wispr Flow, Linear and the other vendor-run servers in its catalogue) writes a shared hub entry reached at a URL, and warp-gate holds that service's one session and, for one it signs in to, the only token. With the gateway in `per_server` mode, `swe mcp sync swe` still wrote the vendor's URL into each harness, where a service that needs warp-gate's sign-in could not work, and in `single` mode it wrote that URL beside the `warp-gate` entry, so each tool showed twice. Sync now treats a shared URL entry like a shared command: its `/mcp/<name>` entry (with the access token's header when `gateway.token` is on), or the one `warp-gate` entry, and `--gateway-only` swaps a vendor URL an older sync wrote for it. `discover` never pulls that gateway URL back over the vendor's, and keeps such a service shared when a harness edits its URL. A URL entry warp-gate does not serve stays as it is: one marked `type: sse`, or one carrying a harness's own `oauth` key that warp-gate does not sign in to (`gateway.services.<name>.auth`). To move harnesses synced before this change, run `swe mcp sync swe --all --gateway-only`.
 
@@ -103,16 +116,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Grok 4.6 shows its intelligence score on the Models page.** Artificial Analysis scored only the Xhigh run of Grok 4.6 on Intelligence Index v5, and the app showed the High entry, which has none. A family now shows the entry Artificial Analysis has scored.
 
-## [1.2.4] - 2026-11-15
+### Security
+
+- **Harness MCP configs end mode 600 after `swe mcp sync`.** Sync writes resolved tokens into each harness's MCP config, but its private write only set 0600 on a file it created: a config that already existed kept its mode, so one left 0644 stayed readable by every user on the machine with real tokens in it. A private write now always takes the group and other bits off (0644 and 0640 become 0600, 0755 becomes 0700; a stricter 0400 stays 0400), whether the file is new or not, and through a symlink to the file it points at. Sync also tightens a harness config it finds up to date without rewriting it, and says so on the harness's line ("file mode 0644 tightened to 0600"; with `--dry-run`, "would be tightened", and nothing changes). The `--json` report's rows carry `mode_tightened`. The same rule now covers `swe init`'s MCP write into extra accounts' `.claude.json` and `config.toml`, and the Codex plugin switch's edit of `config.toml`. Backups in `~/.swe/backups` are private too: the folder is 0700, and a backed-up file loses its group and other bits, so the copy of a token-bearing config taken before `swe doctor` syncs it is not readable by others.
+
+- **Opening a stranger's fork PR no longer runs its project config on the hub.** Opening a PR in a session from the phone or from a task on the Mac or the web Tasks page (`POST /v1/pulls/<o>/<r>/<n>/open`) checked the PR's head out and started a harness there, answering Claude's trust prompt itself, so a fork PR carrying `.claude/settings.json` hooks or a `.mcp.json` server ran them on the hub, the machine that holds `~/.swe/secrets`, after one tap. The open now starts nothing, and makes no checkout, unless the PR's head branch lives in the repo itself, or its author is the repo's owner, an org member or a collaborator and the branch lives in the author's own fork (the head repo's owner is the author's login, ignoring case). A maintainer who reopens a contributor's branch as their own PR does not count, since the contributor can still push to it; neither does a deleted fork. Any other PR, or one the hub can't read, fails with a note pointing at `swe gh pr worktree` to review it by hand. `POST /v1/sessions` (which the web app's Open in session uses after making the checkout) applies the same rule to any folder inside a PR checkout, on the hub and on a satellite, answering `409 untrusted_checkout`; the hub also recognises a checkout spelled in another case on a case-insensitive disk. A satellite running an older swe would ignore the check, so the hub hands an unacknowledged launch whose folder path reads as a PR checkout only to a command stream the satellite opened with `checkout_gate=1`; otherwise the launch fails with a note to update swe there, even when it was queued before the satellite downgraded. The `checkout_gate` a satellite reports when it registers only lets `POST /v1/sessions` refuse such a launch at once. Both routes take `trust_checkout: true` as the owner's explicit word to go ahead anyway; the clients send it only from the confirm described next. `GET /v1/pulls/<o>/<r>/<n>` gains `checkout_trusted`, so a client can warn before it opens, and `cross_repository` and `head_owner`, which `swe gh pr view --json` now reports too.
+
+- **Opening a fork PR in a session asks first, on every client.** A harness runs a checkout's hooks and MCP servers as it starts, and a fork's branch is whatever the fork's owner pushed. The hub already refuses to start an agent in such a checkout without the owner's word; the clients now ask for that word instead of failing. On a PR whose branch lives in a fork (unless its author is the repo's owner, a member or a collaborator and the fork is the author's own), or one that could not be read, Start shows a confirm that names the author, the fork's owner, the harness and the machine it would run on, with Cancel and "Open anyway": inline in the web app's Open in session panel and its Tasks page, and as a dialog on the iPhone's Pulls tab and Tasks tab and the Mac's Tasks page. Only "Open anyway" sends `trust_checkout: true`, and nothing is checked out before it. A trusted PR opens exactly as before, with no extra step and no new key in its request. The Mac app's Repositories page was not covered by the hub's check, because it makes the checkout and types `cd <checkout> && <harness>` into your terminal itself: it now reads the PR first and shows the same confirm before it makes the checkout. For that, `swe gh pr view --json` reports `checkout_trusted`, the hub's rule computed by swe (the author's association is read only when the head branch is not in the repo). A swe or hub too old to report the flag reads as untrusted, so the confirm appears.
+
+## 1.2.4 - Unreleased
 
 ### Fixed
 
-- **1.2.4 ships the builds 1.2.3 could not.** The 1.2.3 tag has no
-  wheel, DMG or appcast: its release run stopped at two test jobs
-  (test stubs the Nix sandbox could not start, and Mac unit tests that
-  blocked every test thread on a 3-core runner). Both are test fixes
-  with no change to the product, and both checks now run on pull
-  requests. Everything listed under 1.2.3 first ships in 1.2.4.
+- **1.2.4 is not released yet, and 1.2.2 is the newest release you can
+  install.** 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
+  could not, but no `v1.2.4` tag was pushed, so it has no wheel, DMG or
+  appcast either. The 1.2.3 tag has none because its release run
+  stopped at two test jobs (test stubs the Nix sandbox could not start,
+  and Mac unit tests that blocked every test thread on a 3-core
+  runner). Both are test fixes with no change to the product, and both
+  checks now run on pull requests. Everything listed under 1.2.3 and
+  under Unreleased first ships in the next release.
 
 ## [1.2.3] - 2026-11-15
 
@@ -6160,8 +6184,7 @@ service / model layering, tests with an 84% coverage floor).
 - Stdlib-only core; optional FastMCP server extra for session history MCP tool
 - Test suite (15 unit tests) with isolated `$HOME` fixtures
 
-[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD
-[1.2.4]: https://github.com/starship-terminal/swe/releases/tag/v1.2.4
+[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD
 [1.2.3]: https://github.com/starship-terminal/swe/releases/tag/v1.2.3
 [1.2.2]: https://github.com/starship-terminal/swe/releases/tag/v1.2.2
 [1.2.1]: https://github.com/starship-terminal/swe/releases/tag/v1.2.1

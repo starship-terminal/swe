@@ -241,6 +241,12 @@ locally, so wait for that check before merging an iPhone change. The same
 workflow runs the `app/shared/SessionWebShell` package tests (`swift
 test` in that folder) on a pull request that changes the package.
 
+An iPhone test that loads a `WKWebView` waits for the load itself and
+gives it a minute (`wait(for:until:)` in `PagePreviewTests.swift`). The
+first web view of a run waits for WebKit's own processes to launch, which
+has taken 15 s on a CI runner; a wait that gives up sooner and carries on
+fails on a page that is still loading.
+
 The rest of this section is the macOS app, whose package has three test targets: `SWECoreTests`
 (the logic, and almost every test), `SWEAppUITests` (views and AppKit
 glue that need a run loop or a window) and `SWEWidgetsUITests`.
@@ -258,6 +264,16 @@ Tests use Swift Testing (`@Suite` / `@Test` / `#expect`). Conventions:
   `UsageTestSupport.swift`). Never busy-wait or `sleep` in a test.
 - Timing tests use tolerances, not exact comparisons; assert a window or
   an ordering, not a wall-clock value.
+- Never put a stopwatch on a call that answers through
+  `DispatchQueue.global()` (a deadline, `asyncAfter`, `group.notify`).
+  The tests run on the cooperative pool at that queue's QoS, one thread
+  per core, and while every pool thread is busy the queue gets no thread
+  of its own: on the 3-core CI runner a 0.5 s deadline fired 9 to 30
+  seconds late while the whole suite was starting. To test a deadline,
+  make the child hang until the code under test stops it, so the call
+  coming back is the proof, and stop the child yourself at `gateTimeout`
+  so a broken deadline fails the test instead of hanging it (`Rescue` in
+  `ProcessRunnerTests.swift`).
 - Fixtures that feed `SweClient` and the parsers live under
   `Tests/SWECoreTests/Fixtures/`.
 - Temporary folders come from `TempDir` (`LedgerTestSupport.swift`), which

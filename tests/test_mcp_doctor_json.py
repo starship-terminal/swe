@@ -883,6 +883,9 @@ class McpSyncJsonTest(unittest.TestCase):
         return json.loads((self.home / ".cursor" / "mcp.json").read_text())["mcpServers"]
 
     def test_reports_names_per_target_and_writes(self):
+        # Readable by others before the run, whatever the umask: the
+        # write leaves it private and the row says so.
+        (self.home / ".cursor" / "mcp.json").chmod(0o644)
         data = self.sync("claude", "cursor", "--only=github")
         self.assertEqual(data["source"], "claude")
         self.assertFalse(data["dry_run"])
@@ -893,7 +896,9 @@ class McpSyncJsonTest(unittest.TestCase):
                                             "gateway_entry": None, "gateway_services": [],
                                             "gateway_removed": [], "gateway_header": None,
                                             "disabled": [], "local_only": False,
-                                            "permissions": None}])
+                                            "permissions": None,
+                                            "mode_tightened": {"from": "0644",
+                                                               "to": "0600"}}])
         self.assertIn("github", self.cursor())
 
     def test_never_prints_a_secret_value(self):
