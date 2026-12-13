@@ -64,9 +64,11 @@ window.__layout = {
   // A runner loads a scene, calls `setup(tray, request)` once, then for each size calls `cells(...)`, which sets the
   // keyboard and the home indicator (the CSS variables the iPhone embed sets) and the draft, and checks each cell.
 
-  /** Builds a state over the loaded scene: `tray` none | q1 | q1-open | q8-open; `request` none | tool | plan | choice2 |
-   * choice6 | text | error-plan | orphan | send-menu | attach-menu (the plan ones over the plan-approval scene). */
-  async setup(tray, request) {
+  /** Builds a state over the loaded scene: `tray` none | q1 | q1-open | q3-open | q8-open; `request` none | tool | plan |
+   * choice2 | choice6 | text | error-plan | orphan | send-menu | attach-menu (the plan ones over the plan-approval scene),
+   * with `+edit` for the first queued message open in its editor (pressed before any keyboard rises). */
+  async setup(tray, state) {
+    const [request, edit] = state.split("+");
     const K = "claude:session-1";
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     let seq = 900;
@@ -91,7 +93,7 @@ window.__layout = {
           items: Array.from({ length: n }, (_, i) => ({ command_id: `qq${i}`, text: i % 2 ? "Update the retry logic so that a request which fails with a 502 is tried again after a pause that doubles each time, up to five tries." : `then lint it ${i}`, by: "device-1", mode: "queue" })),
         }, null),
       );
-    const n = { none: 0, q1: 1, "q1-open": 1, "q8-open": 8 }[tray] ?? 0;
+    const n = { none: 0, q1: 1, "q1-open": 1, "q3-open": 3, "q8-open": 8 }[tray] ?? 0;
     if (n > 0) queue(n);
     await sleep(100);
     if (request === "tool" || request === "attach-menu") {
@@ -131,8 +133,8 @@ window.__layout = {
       send(frame("queue.updated", { items: [{ command_id: "qx", text: "something else", by: "device-2", mode: "queue" }] }, null));
       await sleep(300);
     }
-    if (request === "edit") {
-      // A queued message open in its editor while a plan waits.
+    if (edit === "edit") {
+      // The first queued message open in its editor (it takes the focus), the keyboard not up yet.
       button("Edit queued message")?.click();
       await sleep(250);
     }
@@ -151,7 +153,7 @@ window.__layout = {
     if (request !== "none" && dock === null) throw new Error(`no dock for ${request}`);
     if ((request === "choice2" || request === "choice6") && document.querySelectorAll("[data-choices] [data-option]").length !== (request === "choice2" ? 2 : 6)) throw new Error(`${request}: the choices are not drawn`);
     if (request === "orphan" && document.querySelector("[data-orphan]") === null) throw new Error("no unsaved edit");
-    if (request === "edit" && document.querySelector("[data-tray] textarea") === null) throw new Error("no editor");
+    if (edit === "edit" && document.querySelector("[data-tray] [data-queued] textarea") === null) throw new Error("no editor");
     if (request === "send-menu" && document.querySelector("[data-send-menu]") === null) throw new Error("the send menu did not open");
     if (request === "attach-menu" && document.querySelector("[data-attach-menu]") === null) throw new Error("the attach menu did not open");
     if (n > 0 && request !== "orphan" && document.querySelector("[data-tray]") === null) throw new Error("no tray");
@@ -159,9 +161,9 @@ window.__layout = {
   },
 
   /** One cell of the grid, for a named check: the state, then the keyboard, home indicator and draft, at the current size. */
-  async room(tray, request, kb, safe, draft) {
+  async room(tray, request, kb, safe, draft, font = 16) {
     await this.setup(tray, request);
-    const [cell] = await this.cells([[kb, safe]], [draft]);
+    const [cell] = font === 16 ? await this.cells([[kb, safe]], [draft]) : (await this.cells([], [draft], { [font]: { insets: [[kb, safe]], drafts: [draft] } }));
     return cell;
   },
 
@@ -173,12 +175,20 @@ window.__layout = {
     trays: ["none", "q1", "q1-open", "q8-open"],
     requests: ["none", "tool", "plan", "choice2", "choice6", "text", "error-plan"],
     /** States checked once, not crossed with the trays: [tray, request, drafts]. */
-    extra: [["q1", "orphan", ["empty", "one", "long"]], ["q1-open", "edit", ["empty", "one", "long"]], ["q1-open", "send-menu", [null]], ["q1", "attach-menu", [null]]],
+    extra: [
+      ["q1", "orphan", ["empty", "one", "long"]],
+      // A queued message being edited, with each kind of request, in trays of 1, 3 and 8 (the keyboard rises after Edit).
+      ...["none", "tool", "plan", "choice6", "text"].flatMap((request) => ["q1-open", "q3-open", "q8-open"].map((tray) => [tray, `${request}+edit`, ["empty", "one", "long"]])),
+      ["q1-open", "send-menu", [null]],
+      ["q1", "attach-menu", [null]],
+    ],
+    /** A 20 px root font (text scaling): every state again at these keyboards, home indicators and drafts. */
+    fonts: { 20: { insets: [[0, 34], [260, 0], [336, 34]], drafts: ["one"] } },
   },
 
   /** The scene a state is built over: the plan ones start from the plan approval, the rest from an idle session. */
-  sceneFor(request) {
-    return ["plan", "error-plan", "orphan", "edit", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
+  sceneFor(state) {
+    return ["plan", "error-plan", "orphan", "send-menu"].includes(state.split("+")[0]) ? "plan-approval" : "composer-empty";
   },
 
   /** Types into the message box as a person does. */
@@ -195,19 +205,27 @@ window.__layout = {
     long: "Two things:\n1. Rename load_config to read_config everywhere.\n2. Keep the old name as a thin wrapper.\n3. a\n4. b\n5. c\n6. d\n7. e\n8. f\n9. g\n10. h\nRun the linter at the end.",
   },
 
-  /** Checks every keyboard, home indicator and draft at the current size. `drafts` is a list of DRAFTS names (null: leave it). */
-  async cells(insets, drafts) {
+  /** Checks every keyboard, home indicator and draft at the current size, then the root fonts in `fonts` ({ px: { insets,
+   * drafts } }). `drafts` is a list of DRAFTS names (null: leave the draft as it is). */
+  async cells(insets, drafts, fonts = {}) {
     const out = [];
-    for (const draft of drafts) {
-      if (draft !== null) await this.type(this.DRAFTS[draft]);
-      for (const [kb, safe] of insets) {
-        document.documentElement.style.setProperty("--keyboard-inset", `${kb}px`);
-        document.documentElement.style.setProperty("--safe-bottom", `${safe}px`);
-        await new Promise((resolve) => setTimeout(resolve, 140));
-        await this.rest();
-        out.push({ kb, safe, draft, ...this.cell(Math.max(kb, safe)) });
+    const run = async (font, insetList, draftList) => {
+      document.documentElement.style.fontSize = font === 16 ? "" : `${font}px`;
+      for (const draft of draftList) {
+        if (draft !== null) await this.type(this.DRAFTS[draft]);
+        for (const [kb, safe] of insetList) {
+          document.documentElement.style.setProperty("--keyboard-inset", `${kb}px`);
+          document.documentElement.style.setProperty("--safe-bottom", `${safe}px`);
+          await new Promise((resolve) => setTimeout(resolve, 140));
+          await this.rest();
+          out.push({ kb, safe, draft, font, ...this.cell(Math.max(kb, safe)) });
+        }
       }
-    }
+    };
+    await run(16, insets, drafts);
+    // The keyboard goes down between fonts, as it does when the person changes the text size.
+    for (const [font, cut] of Object.entries(fonts)) await run(Number(font), cut.insets, drafts.includes(null) ? [null] : cut.drafts);
+    document.documentElement.style.fontSize = "";
     return out;
   },
 
@@ -233,61 +251,90 @@ window.__layout = {
     const header = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
     const form = document.querySelector("form[aria-label='Composer']")?.getBoundingClientRect();
     const above = document.querySelector("[data-composer-above]");
-    const seen = (el) => {
-      const r = el.getBoundingClientRect();
-      const hit = r.height > 0 && r.top + r.height / 2 < window.innerHeight ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
-      return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height), hit: hit !== null && el.contains(hit) };
-    };
     const fails = [];
-    // D: the area above the bar scrolls (the stack could not fit): the answers must still be in view at rest.
+    // The part of the window an element can be seen in: under the header, above the keyboard (and, for what sits above the
+    // bar, above the bar), and inside every ancestor that clips or scrolls it, at that ancestor's scroll position now.
+    const visible = (el, overBar) => {
+      let top = header;
+      let bottom = overBar && form !== undefined ? Math.min(limit, form.top) : limit;
+      let left = 0;
+      let right = window.innerWidth;
+      for (let p = el.parentElement; p !== null && p !== document.body; p = p.parentElement) {
+        const style = getComputedStyle(p);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const r = p.getBoundingClientRect();
+        top = Math.max(top, r.top + p.clientTop);
+        bottom = Math.min(bottom, r.top + p.clientTop + p.clientHeight);
+        left = Math.max(left, r.left + p.clientLeft);
+        right = Math.min(right, r.left + p.clientLeft + p.clientWidth);
+      }
+      return { top, bottom, left, right };
+    };
+    // Whole: its box lies inside what can be seen of it, and a press at its middle and near each corner lands on it.
+    const whole = (el, overBar = true) => {
+      const r = el.getBoundingClientRect();
+      const v = visible(el, overBar);
+      const inside = r.height > 0 && r.top >= v.top - 0.5 && r.bottom <= v.bottom + 0.5 && r.left >= v.left - 0.5 && r.right <= v.right + 0.5;
+      // 30% in from each corner: inside a round button too (its corners are off its circle), and at most a few px into a wide one.
+      const inset = Math.min(r.width, r.height) * 0.3;
+      const points = [
+        [r.left + r.width / 2, r.top + r.height / 2],
+        [r.left + inset, r.top + inset],
+        [r.right - inset, r.top + inset],
+        [r.left + inset, r.bottom - inset],
+        [r.right - inset, r.bottom - inset],
+      ];
+      const hits = inside && points.every(([x, y]) => {
+        const at = document.elementFromPoint(x, y);
+        return at !== null && el.contains(at);
+      });
+      return { ok: inside && hits, top: Math.round(r.top), bottom: Math.round(r.bottom), seenTop: Math.round(v.top), seenBottom: Math.round(v.bottom) };
+    };
+    const name = (el) => (el.getAttribute("aria-label") ?? (el.textContent ?? "").trim()).slice(0, 16);
+    const need = (el, label, overBar = true) => {
+      const w = whole(el, overBar);
+      if (!w.ok) fails.push(`${label} ${name(el)} ${w.top}..${w.bottom} seen ${w.seenTop}..${w.seenBottom}`);
+    };
+    // D: the area above the bar scrolls (the stack could not fit). The checks below run at its resting position.
     const scrolls = above !== null && above.scrollHeight > above.clientHeight + 1;
-    const answers = Array.from(document.querySelectorAll("[data-dock-answers] [data-option]")).map((b) => ({ t: (b.textContent ?? "").trim().slice(0, 14), ...seen(b) }));
-    // With a menu open in a room too short for everything (rule D), the answers may lose a few pixels to the top edge of the
-    // scroll area: they must still be what a press at their middle lands on.
     const menuOpen = document.querySelector("[data-send-menu], [data-attach-menu]") !== null;
-    for (const a of answers) {
-      const whole = a.top >= header - 0.5 && a.bottom <= Math.min(limit, form?.top ?? limit) + 0.5;
-      if (!(a.hit && a.h > 0 && (whole || (scrolls && menuOpen)))) fails.push(`answer ${a.t} ${a.top}..${a.bottom} hit=${a.hit}`);
-    }
-    // The bar's control row (the send or queue button, and attach) is above the keyboard and in view.
+    // A queued message open in its editor, with the focus in it: the person is typing there.
+    const editor = document.querySelector("[data-tray] [data-queued] textarea");
+    const typing = editor !== null && editor.closest("[inert]") === null;
+    // B: every answer whole (in D too). With an editor open in a room too short for both (D), the editor comes first and
+    // the answers must be reachable by scrolling, which a scroll area holding them is.
+    const answers = Array.from(document.querySelectorAll("[data-dock-answers] [data-option]"));
+    if (!(scrolls && typing)) for (const a of answers) need(a, "answer");
+    // A: the bar's control row (send or queue, and attach) whole above the keyboard, and a line of the box.
     for (const el of [document.querySelector("form[aria-label='Composer'] button[aria-label='Send message'], form[aria-label='Composer'] button[aria-label='Queue message']"), Array.from(document.querySelectorAll("button[aria-label='Attach']")).find((b) => b.getClientRects().length > 0)]) {
-      if (el === null || el === undefined) continue;
-      const s = seen(el);
-      if (!(s.hit && s.bottom <= limit + 0.5 && s.top >= header - 0.5)) fails.push(`control ${el.getAttribute("aria-label")} ${s.top}..${s.bottom} limit=${Math.round(limit)} hit=${s.hit}`);
+      if (el !== null && el !== undefined) need(el, "control", false);
     }
     const box = document.querySelector("textarea[aria-label='Message']");
     if (box !== null) {
-      const s = seen(box);
-      if (!(s.h >= 30 && s.top >= header - 0.5 && s.bottom <= limit + 0.5)) fails.push(`box ${s.top}..${s.bottom} h=${s.h}`);
+      const r = box.getBoundingClientRect();
+      if (!(r.height >= 30 && r.top >= header - 0.5 && r.bottom <= limit + 0.5)) fails.push(`box ${Math.round(r.top)}..${Math.round(r.bottom)} h=${Math.round(r.height)}`);
     }
-    if (!scrolls) {
-      // B, then C: the heading is whole, a question's choices keep one whole choice, an open list has room.
+    // B: the heading whole, and a question keeps one whole choice (in D too; a menu the person opened may take them).
+    if (!(scrolls && (menuOpen || typing))) {
       const heading = document.querySelector("[data-dock-heading]");
-      if (heading !== null && !seen(heading).hit) fails.push("heading hidden");
-      // An editor open in the tray keeps its box and its buttons in view.
-      for (const el of Array.from(document.querySelectorAll("[data-tray] [data-queued] textarea, [data-tray] [data-queued] button"))) {
-        if (el.closest("[inert]") !== null || el.getClientRects().length === 0 || el.closest("[data-queued]")?.querySelector("textarea") === null) continue;
-        if (!seen(el).hit) fails.push(`editor part hidden: ${el.tagName} ${(el.textContent ?? "").trim().slice(0, 12)}`);
-      }
-      const text = document.querySelector("[data-dock-text]");
+      if (heading !== null) need(heading, "heading");
       const choices = Array.from(document.querySelectorAll("[data-choices] [data-option]"));
-      if (text !== null && choices.length > 0) {
-        const t = text.getBoundingClientRect();
-        const whole = choices.filter((c) => {
-          const r = c.getBoundingClientRect();
-          return r.top >= t.top - 0.5 && r.bottom <= t.bottom + 0.5 && seen(c).hit;
-        });
-        if (whole.length === 0) fails.push("no whole choice");
-      }
-    } else {
-      // Everything else is reached by scrolling: the area is a scroll area that holds its whole content.
-      const style = getComputedStyle(above);
-      if (!/(auto|scroll)/.test(style.overflowY)) fails.push("overflows without scrolling");
+      if (choices.length > 0 && !choices.some((c) => whole(c).ok)) fails.push("no whole choice");
     }
+    // 1: an editor open in the tray, whole with its Save and Cancel.
+    if (typing) {
+      const row = editor.closest("[data-queued]");
+      need(editor, "editor");
+      for (const b of Array.from(row.querySelectorAll("button"))) if (b.getClientRects().length > 0) need(b, "editor button");
+    }
+    if (scrolls && !/(auto|scroll)/.test(getComputedStyle(above).overflowY)) fails.push("overflows without scrolling");
     const strip = document.querySelector("[data-tray] button[aria-controls]");
-    if (strip !== null && !scrolls && !seen(strip).hit) fails.push("tray strip hidden");
+    if (strip !== null && !scrolls) need(strip, "tray strip");
+    // aria-expanded says what is drawn: an open list has room for a row.
     const list = document.querySelector("#sv-queue-list");
     if (strip !== null && strip.getAttribute("aria-expanded") === "true" && list !== null && list.getBoundingClientRect().height < 20) fails.push(`open list ${Math.round(list.getBoundingClientRect().height)} px`);
+    // One count of the queue: the request's heading says it only when the strip is not drawn.
+    if (strip !== null && document.querySelector("[data-queued-hidden]") !== null) fails.push("queue counted twice");
     // No focusable element that is drawn has no height (a squeezed list's rows must be out of the tab order).
     for (const el of Array.from(document.querySelectorAll("button, textarea, input, select, a[href], [tabindex='0']"))) {
       if (el.closest("[inert]") !== null || el.disabled === true || el.getClientRects().length === 0) continue;
@@ -295,12 +342,12 @@ window.__layout = {
       let clipped = false;
       for (let p = el.parentElement; p !== null && !clipped; p = p.parentElement) {
         const o = getComputedStyle(p).overflowY;
-        if (o === "hidden" || o === "clip") clipped = p.getBoundingClientRect().height < 1;
+        if (o !== "visible") clipped = p.clientHeight < 1 && p.getBoundingClientRect().height < 1;
       }
-      if (r.height < 1 || clipped) fails.push(`zero-height focusable ${el.tagName} ${el.getAttribute("aria-label") ?? (el.textContent ?? "").trim().slice(0, 20)}`);
+      if (r.height < 1 || clipped) fails.push(`zero-height focusable ${el.tagName} ${name(el)}`);
     }
     const doc = document.documentElement;
     if (doc.scrollHeight > doc.clientHeight + 1 || window.scrollY !== 0) fails.push(`document scrolls ${doc.scrollHeight}/${doc.clientHeight} y=${window.scrollY}`);
-    return { ok: fails.length === 0, scrolls, fails, answers: answers.map((a) => `${a.t}@${a.top}`).join(",") };
+    return { ok: fails.length === 0, scrolls, typing, fails, answers: answers.map((a) => `${name(a)}@${Math.round(a.getBoundingClientRect().top)}`).join(",") };
   },
 };

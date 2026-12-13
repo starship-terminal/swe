@@ -890,6 +890,32 @@ describe("the area above the bar when the room is short", () => {
     host.remove();
   });
 
+  it("keeps a message open in its editor drawn, open and reachable, however short the room", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    const { QueueTray } = await import("./QueueTray");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(host);
+    await settle(() => root.render(<QueueTray confirmMs={1000} onKeep={() => {}} settleMs={0} store={m.store} />));
+    await click(q(host, "button[aria-controls]"));
+    await click(q(host, "button[aria-label='Edit queued message']"));
+    const editor = () => q(host, "[data-queued] textarea");
+    expect(editor()).not.toBeNull();
+    // room.ts says the list has no room, then that the strip goes too: an editor open overrules both.
+    for (const props of [{ squeezed: true }, { squeezed: true, concealed: true }]) {
+      await settle(() => root.render(<QueueTray confirmMs={1000} onKeep={() => {}} settleMs={0} store={m.store} {...props} />));
+      expect(editor()).not.toBeNull();
+      expect(q(host, "button[aria-controls]")?.getAttribute("aria-expanded")).toBe("true");
+      expect(q(host, "#sv-queue-list")?.hasAttribute("inert")).toBe(false);
+      // What room.ts measures: the list is marked as holding an editor, so it keeps that row whole.
+      expect(q(host, "[data-tray-list]")?.getAttribute("data-editing")).toBe("true");
+    }
+    await settle(() => root.unmount());
+    host.remove();
+  });
+
   it("says in the request's heading how many messages a hidden strip holds", async () => {
     const m = mount();
     await play(m, "queued", 0, 3);

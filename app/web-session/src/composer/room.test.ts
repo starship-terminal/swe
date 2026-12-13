@@ -1,12 +1,29 @@
 // The rule that shares the room above the keyboard among the composer's parts (room.ts), with no DOM: what gives way,
 // in which order, and when the area above the bar has to scroll. layout.mjs and webkit.swift check the result in
-// browsers over a grid of sizes, keyboards and states.
+// browsers over a grid of sizes, keyboards, root fonts and states.
 import { describe, expect, it } from "vitest";
 
-import { allot, BOX_CAP, BOX_CAP_REQUEST, type Measures } from "./room";
+import { allot, BOX_CAP_REM, BOX_CAP_REQUEST_REM, type Measures } from "./room";
 
 /** A phone with the keyboard down: a plan approval (text 160 px), an open tray (list 176 px), a draft of 3 lines. */
-const base: Measures = { room: 700, fixed: 200, request: true, text: 300, textMin: 30, textCap: 160, box: 84, boxMin: 36, list: 400, listCap: 176, strip: 50, barRow: 0 };
+const base: Measures = {
+  room: 700,
+  fixed: 200,
+  request: true,
+  text: 300,
+  textMin: 30,
+  textFloor: 0,
+  textCap: 160,
+  box: 84,
+  boxMin: 36,
+  list: 400,
+  listCap: 176,
+  listRow: 44,
+  listMin: 0,
+  strip: 50,
+  stripLocked: false,
+  barRow: 0,
+};
 
 describe("sharing the room above the keyboard", () => {
   it("gives every part its own cap when there is room", () => {
@@ -15,13 +32,11 @@ describe("sharing the room above the keyboard", () => {
 
   it("takes from the open tray's list first", () => {
     // 560 - 200 fixed - 50 strip = 310: the box (84) and the text (160) keep theirs, and the list gets the 66 left.
-    const got = allot({ ...base, room: 560 });
-    expect(got).toMatchObject({ text: 160, box: 84, list: 66, squeezeList: false });
+    expect(allot({ ...base, room: 560 })).toMatchObject({ text: 160, box: 84, list: 66, squeezeList: false });
   });
 
   it("shows the list as closed when what is left for it is less than a row", () => {
-    const got = allot({ ...base, room: 520 });
-    expect(got).toMatchObject({ text: 160, box: 84, list: 0, squeezeList: true, hideStrip: false });
+    expect(allot({ ...base, room: 520 })).toMatchObject({ text: 160, box: 84, list: 0, squeezeList: true, hideStrip: false });
   });
 
   it("then shrinks the request's text, down to about a line", () => {
@@ -41,34 +56,62 @@ describe("sharing the room above the keyboard", () => {
     expect(allot({ ...base, request: false, room: 250 }).hideStrip).toBe(false);
   });
 
-  it("puts the bar back on one row on a phone before anything scrolls", () => {
-    const phone = { ...base, barRow: 40 };
-    expect(allot({ ...phone, room: 266 })).toMatchObject({ hideStrip: true, compactBar: false, overflow: false });
-    expect(allot({ ...phone, room: 250 })).toMatchObject({ hideStrip: true, compactBar: true, overflow: false });
+  it("never hides the strip of a tray that holds words being written", () => {
+    expect(allot({ ...base, room: 315, stripLocked: true })).toMatchObject({ hideStrip: false });
   });
 
-  it("scrolls the area above the bar when even the least of everything does not fit", () => {
-    expect(allot({ ...base, room: 200 })).toMatchObject({ text: 30, box: 36, overflow: true });
+  it("puts the bar back on one row on a phone before the request's prose goes", () => {
+    const phone = { ...base, barRow: 40 };
+    expect(allot({ ...phone, room: 266 })).toMatchObject({ hideStrip: true, compactBar: false, overflow: false });
+    expect(allot({ ...phone, room: 250 })).toMatchObject({ hideStrip: true, compactBar: true, overflow: false, text: 30, box: 60 });
+  });
+
+  it("then gives up the request's prose, so its heading and answers stay together in view", () => {
+    // 196 - 160 (fixed less the bar's second row) leaves 36: the box's line, and no prose.
+    expect(allot({ ...base, barRow: 40, room: 196 })).toMatchObject({ compactBar: true, text: 0, box: 36, overflow: false });
+  });
+
+  it("scrolls the area above the bar when even that does not fit", () => {
+    expect(allot({ ...base, room: 200 })).toMatchObject({ box: 36, overflow: true });
     expect(allot({ ...base, barRow: 40, room: 180 })).toMatchObject({ compactBar: true, overflow: true });
   });
 
   it("caps the box lower while a request waits, so the answers keep their room", () => {
-    expect(allot({ ...base, box: 400 }).box).toBe(BOX_CAP_REQUEST);
-    expect(allot({ ...base, box: 400, request: false }).box).toBe(BOX_CAP);
+    expect(allot({ ...base, box: 400 }).box).toBe(BOX_CAP_REQUEST_REM * 16);
+    expect(allot({ ...base, box: 400, request: false }).box).toBe(BOX_CAP_REM * 16);
+    // In rem: a 20 px root font raises the caps with the text.
+    expect(allot({ ...base, box: 400, request: false }, 20).box).toBe(BOX_CAP_REM * 20);
   });
 
-  it("keeps an open queue editor's room, and never hides the strip over it", () => {
-    const editing = { ...base, editing: true, list: 200, listCap: 288 };
-    // The room where a plain list is squeezed and the strip hidden: the editor keeps 120 px and the strip stays.
+  it("keeps one whole choice of a question, however short the room", () => {
+    const question = { ...base, textMin: 70, textFloor: 70 };
+    expect(allot({ ...question, room: 360 })).toMatchObject({ text: 70, box: 40, overflow: false });
+    expect(allot({ ...question, room: 300 })).toMatchObject({ text: 70, overflow: true });
+    expect(allot({ ...question, barRow: 40, room: 200 }).text).toBe(70);
+  });
+});
+
+describe("a queued message open in its editor", () => {
+  // The editor's row: its box (4 rem) and its Save and Cancel, 130 px; the list holds three rows (200 px).
+  const editing: Measures = { ...base, list: 200, listCap: 288, listMin: 130, stripLocked: true };
+
+  it("keeps its row whole, and the request's text gives way before it", () => {
+    // The room where a plain list is squeezed to nothing and its strip hidden.
     const got = allot({ ...editing, room: 315 });
     expect(got).toMatchObject({ squeezeList: false, hideStrip: false });
-    expect(got.list).toBeGreaterThanOrEqual(120);
-    // Shorter still: the area above the bar scrolls (rule D) rather than the editor going.
-    expect(allot({ ...editing, room: 250 })).toMatchObject({ list: 120, squeezeList: false, hideStrip: false, overflow: true });
+    expect(got.list).toBeGreaterThanOrEqual(130);
+    expect(got.text).toBeLessThan(base.textCap);
   });
 
-  it("keeps one whole choice of a question as the text's least", () => {
-    expect(allot({ ...base, textMin: 70, room: 300 })).toMatchObject({ text: 70, overflow: true });
-    expect(allot({ ...base, textMin: 70, room: 360 })).toMatchObject({ text: 70, box: 40, overflow: false });
+  it("keeps its row when the keyboard rises after Edit was pressed", () => {
+    const down = allot({ ...editing, room: 600 });
+    const up = allot({ ...editing, room: 600 - 336 });
+    expect(down.list).toBeGreaterThanOrEqual(130);
+    expect(up).toMatchObject({ squeezeList: false, hideStrip: false });
+    expect(up.list).toBe(130);
+  });
+
+  it("lets the area above the bar scroll rather than losing the row, when even that does not fit", () => {
+    expect(allot({ ...editing, room: 250 })).toMatchObject({ list: 130, squeezeList: false, hideStrip: false, overflow: true });
   });
 });

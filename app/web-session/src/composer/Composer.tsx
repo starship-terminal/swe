@@ -103,15 +103,6 @@ interface Fit {
   compactBar: boolean;
 }
 
-/** The tray's strip with the stack's gap (py-1, h-8, the border, gap-2): what hiding it gives back. */
-const STRIP_PX = 50;
-/** One line of the message box (min-h-9). */
-const BOX_LINE_PX = 36;
-/** About one line of a request's text (its top margin and a line). */
-const TEXT_LINE_PX = 30;
-/** The bar's second row on a phone (a round button and the row gap): what putting the box back beside its buttons gives. */
-const BAR_ROW_PX = 40;
-
 /**
  * Shares the room between the top of the view and the keyboard among the composer's parts (room.ts has the rule): it
  * measures what does not give way, sets the heights of what does as CSS variables on the stack (`data-room` turns them
@@ -126,6 +117,7 @@ function useRoom(
   const applied = useRef(fit);
   applied.current = fit;
   const measure = useRef<() => void>(() => {});
+  const stripSeen = useRef(0);
   measure.current = () => {
     const host = refs.host.current;
     const stack = refs.stack.current;
@@ -140,38 +132,76 @@ function useRoom(
     const parts = Array.from(stack.children) as HTMLElement[];
     const gap = parseFloat(getComputedStyle(stack).rowGap) || 0;
     const total = parts.reduce((sum, el) => sum + (el === above ? inner.offsetHeight : el.offsetHeight), 0) + gap * Math.max(0, parts.length - 1);
+    // Every size below is measured, or in rem: a larger root font (text scaling) keeps the rule true.
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const text = stack.querySelector<HTMLElement>("[data-dock-text]");
     const tray = stack.querySelector<HTMLElement>("[data-tray]");
     const strip = tray?.querySelector<HTMLElement>("[data-tray-strip]") ?? null;
     const list = tray?.getAttribute("data-tray-open") === "true" ? tray.querySelector<HTMLElement>("[data-tray-list]") : null;
+    const editing = list?.getAttribute("data-editing") === "true";
     // The list's area as it is drawn now, open, closed or between the two (it slides): what the rest is measured without.
     const listShown = tray?.querySelector<HTMLElement>("#sv-queue-list")?.offsetHeight ?? 0;
-    const stripShown = strip !== null ? strip.offsetHeight + 18 : 0;
-    let textMin = TEXT_LINE_PX;
+    // The strip as hiding it would give back: the strip, the tray's padding and border, and the stack's gap. Kept from when it
+    // was last drawn, for the moments it is hidden.
+    let stripShown = 0;
+    if (tray !== null && tray !== undefined && strip !== null) {
+      const chrome = tray.offsetHeight - (Array.from(tray.children) as HTMLElement[]).reduce((sum, el) => sum + el.offsetHeight, 0);
+      stripShown = strip.offsetHeight + chrome + gap;
+      stripSeen.current = stripShown;
+    }
+    // The row being edited, whole, with the list's own padding: what the list keeps whatever else gives way.
+    const editRow = editing ? (list?.querySelector("[data-queued] textarea")?.closest<HTMLElement>("[data-queued]") ?? null) : null;
+    const listMin = editRow !== null && list !== null && list !== undefined ? editRow.offsetHeight + parseFloat(getComputedStyle(list).paddingBottom) + parseFloat(getComputedStyle(list).paddingTop) : 0;
     const choice = text?.querySelector<HTMLElement>("[data-choices] [data-option]");
-    if (text !== null && text !== undefined && choice !== null && choice !== undefined) textMin = choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 4;
+    const choiceEnd = text !== null && text !== undefined && choice !== null && choice !== undefined ? choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 0.25 * rem : 0;
     const wide = window.matchMedia?.("(min-width: 640px)").matches === true;
-    // The bar's second row is in what was measured unless the bar is on one row now.
-    const barRow = wide ? 0 : BAR_ROW_PX;
-    const result = allot({
-      room,
-      fixed: total - (text?.offsetHeight ?? 0) - box.offsetHeight - listShown - stripShown + (applied.current.compactBar ? barRow : 0),
-      request: text !== null,
-      text: text?.scrollHeight ?? 0,
-      textMin,
-      textCap: text?.closest("[data-dock-kind=plan]") !== null && wide ? 192 : 160,
-      box: box.scrollHeight,
-      boxMin: BOX_LINE_PX,
-      list: list?.scrollHeight ?? 0,
-      listCap: list?.getAttribute("data-editing") === "true" ? 288 : 176,
-      editing: list?.getAttribute("data-editing") === "true",
-      strip: queued ? STRIP_PX : 0,
-      barRow,
-    });
+    // The bar's second row (a round button and the row's gap), in what was measured unless the bar is on one row now.
+    const button = stack.querySelector<HTMLElement>("form[aria-label='Composer'] button[aria-label='Send message'], form[aria-label='Composer'] button[aria-label='Queue message']");
+    const barRow = wide ? 0 : (button?.offsetHeight ?? 2.25 * rem) + 0.25 * rem;
+    const result = allot(
+      {
+        room,
+        fixed: total - (text?.offsetHeight ?? 0) - box.offsetHeight - listShown - stripShown + (applied.current.compactBar ? barRow : 0),
+        request: text !== null,
+        text: text?.scrollHeight ?? 0,
+        // About a line of prose (its top margin and a line), or one whole choice; at the least, nothing of prose.
+        textMin: choiceEnd > 0 ? choiceEnd : 1.875 * rem,
+        textFloor: choiceEnd,
+        textCap: (text?.closest("[data-dock-kind=plan]") !== null && wide ? 12 : 10) * rem,
+        box: box.scrollHeight,
+        boxMin: parseFloat(getComputedStyle(box).minHeight) || 2.25 * rem,
+        list: list?.scrollHeight ?? 0,
+        listCap: (editing ? 18 : 11) * rem,
+        listRow: 2.75 * rem,
+        listMin,
+        strip: queued ? stripShown || stripSeen.current || 3.125 * rem : 0,
+        stripLocked: editing || tray?.querySelector("[data-orphan]") != null,
+        barRow,
+      },
+      rem,
+    );
     stack.style.setProperty("--sv-text-max", `${Math.floor(result.text)}px`);
     stack.style.setProperty("--sv-box-max", `${Math.floor(result.box)}px`);
     stack.style.setProperty("--sv-list-max", `${Math.floor(result.list)}px`);
     stack.setAttribute("data-room", result.overflow ? "overflow" : "fits");
+    // The row being edited in view: in its list (which may be scrolled to another row), and, when the room is too short for
+    // everything (rule D), in the area above the bar, whose resting place is otherwise its bottom (the answers). The person is
+    // typing there. Only these two scroll areas move, never the page.
+    if (editRow !== null && list !== null && list !== undefined) {
+      const inList = (): void => {
+        const row = editRow.getBoundingClientRect();
+        const area = list.getBoundingClientRect();
+        if (row.top < area.top) list.scrollTop -= area.top - row.top;
+        else if (row.bottom > area.top + list.clientHeight) list.scrollTop += row.bottom - (area.top + list.clientHeight);
+      };
+      inList();
+      if (result.overflow) {
+        const row = editRow.getBoundingClientRect();
+        const area = above.getBoundingClientRect();
+        if (row.top < area.top) above.scrollTop -= area.top - row.top;
+        else if (row.bottom > area.bottom) above.scrollTop += row.bottom - area.bottom;
+      }
+    }
     const same = applied.current.squeezeList === result.squeezeList && applied.current.hideStrip === result.hideStrip && applied.current.compactBar === result.compactBar;
     if (same) return;
     // A guard against flipping back and forth (a drawing that, once changed, measures as needing the old one): going back to

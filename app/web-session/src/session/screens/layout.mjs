@@ -21,7 +21,7 @@ const range = (from, to, step) => {
   return widths.at(-1) === to ? widths : [...widths, to];
 };
 /** A named cell of the room grid: a state at one size, keyboard (kb), home indicator (safe) and draft. */
-const room = (name, tray, request, width, height, kb, safe, draft) => ({ name, scene: null, tray, request, width, height, run: `room(${JSON.stringify(tray)}, ${JSON.stringify(request)}, ${kb}, ${safe}, ${JSON.stringify(draft)})` });
+const room = (name, tray, request, width, height, kb, safe, draft, font = 16) => ({ name, scene: null, tray, request, width, height, run: `room(${JSON.stringify(tray)}, ${JSON.stringify(request)}, ${kb}, ${safe}, ${JSON.stringify(draft)}, ${font})` });
 
 export const CHECKS = [
   // A waiting request's answers stay whole above the bar, with the queued tray open, down to a 390x600 view (G13, 2026-12-13).
@@ -53,7 +53,13 @@ export const CHECKS = [
   room("room-plan-q1-open-long-draft-390x753-kb336", "q1-open", "plan", 390, 753, 336, 34, "long"),
   room("room-tool-q8-open-long-draft-390x844-kb336", "q8-open", "tool", 390, 844, 336, 34, "long"),
   room("room-choice6-q8-open-390x753-kb336", "q8-open", "choice6", 390, 753, 336, 34, "empty"),
-  room("room-edit-plan-375x603-kb260", "q1-open", "edit", 375, 603, 260, 0, "one"),
+  room("room-edit-plan-375x603-kb260", "q1-open", "plan+edit", 375, 603, 260, 0, "one"),
+  // Second review (2026-12-13): an editor in the tray with the keyboard up, a strip counted twice, a 20 px root font.
+  room("room-edit-plan-q3-390x844-kb336", "q3-open", "plan+edit", 390, 844, 336, 34, "empty"),
+  room("room-edit-plan-q3-375x667-kb260", "q3-open", "plan+edit", 375, 667, 260, 0, "empty"),
+  room("room-edit-tool-q8-390x844-kb336", "q8-open", "tool+edit", 390, 844, 336, 34, "empty"),
+  room("room-orphan-strip-once-375x603-kb260", "q1", "orphan", 375, 603, 260, 0, "empty"),
+  room("room-plan-q1-font20-375x667-kb260", "q1", "plan", 375, 667, 260, 0, "one", 20),
   room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, null),
   room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, null),
 ];
@@ -170,7 +176,7 @@ try {
       for (const [width, height] of g.sizes) {
         await size(width, height);
         await sleep(150);
-        const raw = await call("Runtime.evaluate", { expression: `(async () => JSON.stringify(await window.__layout.cells(${JSON.stringify(g.insets)}, ${JSON.stringify(drafts)})))()`, returnByValue: true, awaitPromise: true });
+        const raw = await call("Runtime.evaluate", { expression: `(async () => JSON.stringify(await window.__layout.cells(${JSON.stringify(g.insets)}, ${JSON.stringify(drafts)}, ${JSON.stringify(g.fonts)})))()`, returnByValue: true, awaitPromise: true });
         if (typeof raw.result.value !== "string" || raw.result.value === "[]") {
           failed++;
           console.log(`FAIL ${state} ${width}x${height} (Chrome) the check threw: ${raw.exceptionDetails?.exception?.description ?? raw.exceptionDetails?.text ?? "no result"}`);
@@ -178,7 +184,7 @@ try {
         }
         const cells = JSON.parse(raw.result.value);
         for (const cell of cells) {
-          const name = `${state} ${width}x${height} kb${cell.kb} safe${cell.safe} draft-${cell.draft ?? "kept"}`;
+          const name = `${state} ${width}x${height} kb${cell.kb} safe${cell.safe} draft-${cell.draft ?? "kept"} font${cell.font}`;
           if (cell.scrolls) d.add(name);
           if (cell.ok) passed++;
           else {
@@ -197,7 +203,7 @@ try {
 
   async function sceneOf(request) {
     // The named room checks load their scene by the same rule as the grid.
-    return ["plan", "error-plan", "orphan", "edit", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
+    return ["plan", "error-plan", "orphan", "send-menu"].includes(request.split("+")[0]) ? "plan-approval" : "composer-empty";
   }
 } finally {
   chrome.kill();

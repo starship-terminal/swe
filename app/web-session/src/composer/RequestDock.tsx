@@ -318,8 +318,12 @@ function Panel({
             {option.standing === true ? (
               // Both texts take the same place, so arming the button changes neither its size nor its row.
               <span className="grid" data-fixed-word>
-                <span className={cx("col-start-1 row-start-1", confirm && "invisible")}>{word}</span>
-                <span aria-hidden={!confirm} className={cx("col-start-1 row-start-1", !confirm && "invisible")}>{confirmText}</span>
+                {/* On a phone the answers share one row and this button gets a share of it: the text not shown then takes no
+                    height (it would wrap to two lines, and make the row taller than its words), only width up to the share. */}
+                <span className={cx("col-start-1 row-start-1", confirm && "invisible max-sm:h-0 max-sm:overflow-hidden")}>{word}</span>
+                <span aria-hidden={!confirm} className={cx("col-start-1 row-start-1", !confirm && "invisible max-sm:h-0 max-sm:overflow-hidden")}>
+                  {confirmText}
+                </span>
               </span>
             ) : (
               <span data-fixed-word>{words}</span>
