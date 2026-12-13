@@ -181,19 +181,43 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
     """`swe find` still lists the old file, but discover never adopts from
     it: a stale copy there must not overwrite the hub or undo a removal."""
 
-    def test_discover_skips_the_old_file(self):
+    def run_discover(self, hub_servers, legacy_servers, registry):
         from swe.mcp import discover
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
+            hub = home / ".swe" / "mcp.json"
+            hub.parent.mkdir(parents=True)
+            hub.write_text(json.dumps({"mcpServers": hub_servers}))
             new = home / ".gemini" / "config" / "mcp_config.json"
             old = home / ".gemini" / "antigravity" / "mcp_config.json"
+            new.parent.mkdir(parents=True)
+            new.write_text("")
             old.parent.mkdir(parents=True)
-            old.write_text(json.dumps({"mcpServers": {"mine": {"serverUrl": "https://x/mcp"}}}))
-            cfg = {"path": new, "key": "mcpServers", "label": "Gemini",
-                   "legacy_paths": (old,), "empty_ok": True}
-            with patch.object(discover, "get_tool_config", return_value=cfg):
-                self.assertIn(old.resolve(), discover._registered_paths({"gemini": cfg}))
+            old.write_text(json.dumps({"mcpServers": legacy_servers}))
+            config_map = {"gemini": {"path": new, "key": "mcpServers", "label": "Gemini",
+                                     "legacy_paths": (old,), "empty_ok": True}}
+            with patch.dict(os.environ, {"HOME": str(home), "PATH": SYSTEM_PATH}), \
+                    patch.object(cli_mod, "MCP_CONFIG_MAP", config_map), \
+                    patch.object(cli_mod, "_EXTRA_ALIASES", {}), \
+                    patch.object(discover, "MCP_SOURCE_FILE", hub), \
+                    patch.object(cli_mod, "MCP_SOURCE_FILE", hub), \
+                    patch.object(discover, "load_registry", return_value=registry):
+                return {f.name: f.status for f in discover.discover_mcp_servers()}
+
+    def test_stale_legacy_copy_never_changes_or_restores_the_hub(self):
+        for registry in ({}, {"gemini": {}}):
+            found = self.run_discover(
+                {"docs": {"command": "node", "args": ["new.js"]}},
+                {"docs": {"command": "node", "args": ["old.js"]}, "removed": {"command": "x"}},
+                registry)
+            self.assertNotIn("removed", found, registry)
+            self.assertNotEqual(found.get("docs"), "changed", registry)
+
+    def test_a_server_only_in_the_legacy_file_is_not_orphaned(self):
+        found = self.run_discover({"docs": {"command": "node"}},
+                                  {"docs": {"command": "node"}}, {"gemini": {}})
+        self.assertNotIn("docs", found)
 
     def test_scan_reads_the_old_antigravity_file(self):
         from swe.find.mcps import scan_configs

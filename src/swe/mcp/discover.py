@@ -101,9 +101,48 @@ def _unreadable_tools(mcp_tools) -> set[str]:
     return out
 
 
+def _resolved(path) -> Path | None:
+    try:
+        return Path(str(path)).expanduser().resolve()
+    except (OSError, RuntimeError):
+        # RuntimeError: ``~missing-user`` has no home to expand into.
+        return None
+
+
+def _legacy_paths() -> list[tuple[Path, str]]:
+    """``(path, key)`` for every config file a harness has stopped reading
+    (``legacy_paths``), whether or not that harness is registered here.
+    """
+    from swe.mcp import cli as mcp_cli
+
+    out = []
+    for cfg in mcp_cli.MCP_CONFIG_MAP.values():
+        for path in cfg.get("legacy_paths", ()):
+            out.append((Path(str(path)), cfg.get("key", "mcpServers")))
+    return out
+
+
+def _legacy_held() -> set[str]:
+    """Server names still in a retired config file.
+
+    Not a source for the hub, but a trace: a hub server whose only harness
+    copy is there (no sync to the new path yet) is not orphaned, and
+    ``--prune`` must not delete it.
+    """
+    names: set[str] = set()
+    for path, key in _legacy_paths():
+        try:
+            servers = load_json(path, empty_ok=True).get(key)
+        except (CorruptConfigurationError, OSError):
+            continue
+        if isinstance(servers, dict):
+            names.update(servers)
+    return names
+
+
 def _registered_paths(mcp_tools) -> set:
     """Resolved config paths to skip on the disk pass: the ones swe already
-    reads, and the ones a harness has stopped reading (``legacy_paths``).
+    reads, and every retired one (``legacy_paths``), registered or not.
 
     A retired file (Antigravity's ~/.gemini/antigravity/mcp_config.json)
     holds swe's own earlier writes. Scanned, a stale copy there would read
@@ -111,19 +150,14 @@ def _registered_paths(mcp_tools) -> set:
     removed from the hub would come back as new. Sync names what is left
     in it instead.
     """
-    from pathlib import Path
-
     out = set()
     for tool in mcp_tools:
-        cfg = get_tool_config(tool) or {}
-        for path in (cfg.get("path"), *cfg.get("legacy_paths", ())):
-            if not path:
-                continue
-            try:
-                out.add(Path(str(path)).expanduser().resolve())
-            except (OSError, RuntimeError):
-                # RuntimeError: ``~missing-user`` has no home to expand into.
-                continue
+        path = (get_tool_config(tool) or {}).get("path")
+        if path and (real := _resolved(path)) is not None:
+            out.add(real)
+    for path, _key in _legacy_paths():
+        if (real := _resolved(path)) is not None:
+            out.add(real)
     return out
 
 
@@ -272,7 +306,8 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
             behind_gate = {n for n, server in source.items()
                            if gateway.is_shared(server) and gateway.gate_shaped(server)
                            } | {gateway.GATE_NAME}
-        for name in sorted(set(source) - set(by_name) - held_off - behind_gate):
+        for name in sorted(set(source) - set(by_name) - held_off - behind_gate
+                           - _legacy_held()):
             findings.append(
                 McpFinding(
                     name=name,
