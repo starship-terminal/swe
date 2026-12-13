@@ -874,6 +874,38 @@ class SyncTest(unittest.TestCase):
                          "approve")
         self.assertIn("api", json.loads(self.claude.read_text())["mcpServers"])
 
+    def test_a_codex_rule_only_add_that_fails_records_nothing(self):
+        # The run records an approval before the save; the save fails, so
+        # the approval is not sync's. One the user then writes by hand
+        # must not be taken out by a later ask.
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        self.run_sync(targets=("codex",))
+        self.assertEqual(permissions.load_ledger().get("codex"), None)
+        self.hub.write_text(json.dumps(hub(services={"api": {"writes": "allow"}})))
+        real = self.cli.get_tool_saver
+
+        def saver(target):
+            if target == "codex":
+                def save(servers, path):
+                    raise OSError(28, "No space left on device")
+                return save
+            return real(target)
+        with patch.object(self.cli, "get_tool_saver", saver):
+            code, said, _ = self.command(targets=("codex",))
+        self.assertEqual(code, 0, said)  # an add that failed only means a prompt
+        self.assertEqual(permissions.load_ledger().get("codex"), None)
+        text = self.codex.read_text().replace(
+            'url = "http://127.0.0.1:9100/mcp/api"',
+            'url = "http://127.0.0.1:9100/mcp/api"\ndefault_tools_approval_mode = "approve"')
+        self.codex.write_text(text)
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}})))
+        self.run_sync(targets=("codex",))
+        self.assertEqual(load_codex_servers(self.codex)["api"]["default_tools_approval_mode"],
+                         "approve")
+        from swe.mcp import gateway as gw
+
+        self.assertIsNone(gw.loopback_port({"url": "http://127.0.0.1:" + "9" * 5000 + "/mcp/x"}))
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote

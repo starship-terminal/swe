@@ -354,7 +354,12 @@ def loopback_port(canonical) -> int | None:
         return None
     port, sep, _ = url[len(head):].partition("/")
     # ASCII digits only: ``isdigit`` also takes "²", which ``int`` refuses.
-    return int(port) if port.isascii() and port.isdigit() and sep == "/" else None
+    if not (port.isascii() and port.isdigit() and sep == "/"):
+        return None
+    try:
+        return int(port)
+    except ValueError:  # longer than int() takes
+        return None
 
 
 def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool:

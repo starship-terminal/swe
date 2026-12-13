@@ -2770,6 +2770,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_ledger[target] = rules
                     mcp_permissions.save_ledger(perm_ledger)
 
+                # What sync owned before this harness's record, for a save
+                # that fails after the record: nothing it planned is sync's.
+                perm_owned = sorted(set(perm_ledger.get(target, [])))
                 perm_change = mcp_permissions.reconcile(
                     perm_format, perm_path, target_servers,
                     perm_format.rules(perm_plan), perm_ledger.get(target, []),
@@ -2832,7 +2835,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                         perm_change.unwritable = str(perm_path)
                         perm_change.note = str(exc)
                         perm_change.changed = False
-                        perm_change.ours = sorted(set(perm_ledger.get(target, [])))
+                        perm_change.ours = perm_owned
                         if row is not None:
                             row["permissions"] = (perm_change.shown(perm_format)
                                                   .to_json(perm_unindexed))
