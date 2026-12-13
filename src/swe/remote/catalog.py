@@ -37,6 +37,9 @@ REFRESH_INTERVAL_S = 10.0
 # good must not hold deleted sessions, or keep a gone key retrying, for
 # the life of the hub.
 KEEP_FAILED_S = 600.0
+# The field a satellite row the hub kept (``merge_remote_rows``) carries
+# in its stored file: when it stops being listed (epoch s). Never sent.
+KEPT_UNTIL = "_kept_until"
 
 # Follow-ups, errors and interrupts leave the inbox this long after the
 # session's last activity; pending approvals never do.
@@ -593,8 +596,15 @@ def merge_remote_rows(
     keep = {h for h in loading
             if now - loading_since[h] <= KEEP_FAILED_S}
     if keep:
-        out += _stored_rows_of(stored, machine_id, keep,
-                               {row["key"] for row in out})
+        # Each kept row carries when its harness's 10 minutes end, so the
+        # reader drops it then even if the satellite goes quiet and no
+        # push comes to judge it again.
+        for row in _stored_rows_of(stored, machine_id, keep,
+                                   {row["key"] for row in out}):
+            harness = protocol.split_remote_key(
+                str(row.get("key") or ""))[0].partition(":")[0]
+            at = loading_since.get(harness, now)
+            out.append({**row, KEPT_UNTIL: at + KEEP_FAILED_S})
     path = _satellite_dir(home)
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -617,7 +627,8 @@ def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
     another machine's own file."""
     folder = _satellite_dir(home)
     path = folder / f"{_safe_mid(machine_id)}.json"
-    if not path.exists():
+    legacy = not path.exists()
+    if legacy:
         path = folder / f"{_legacy_safe_mid(machine_id)}.json"
     try:
         if now - path.stat().st_mtime > SATELLITE_FILE_MAX_AGE_S:
@@ -625,7 +636,13 @@ def _stored_file(home: Path | None, machine_id: str, now: float) -> dict:
         stored = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
-    return stored if isinstance(stored, dict) else {}
+    if not isinstance(stored, dict):
+        return {}
+    if legacy:
+        # Its rows are filtered to this machine's keys; its timers can't
+        # be, so none come along.
+        stored = {"rows": stored.get("rows")}
+    return stored
 
 
 def _stored_rows_of(stored: dict, machine_id: str, harnesses: set[str],
@@ -649,6 +666,7 @@ def _stored_rows_of(stored: dict, machine_id: str, harnesses: set[str],
 
 def load_remote_rows(home: Path | None) -> list[dict]:
     """All persisted satellite rows (``(key, row)``-ready dicts)."""
+    now = time.time()
     out: list[dict] = []
     for f in satellite_files(_satellite_dir(home)):
         try:
@@ -659,7 +677,17 @@ def load_remote_rows(home: Path | None) -> list[dict]:
                     if isinstance(r, dict)), "")
         if mid and is_superseded(f, mid):
             continue
-        out.extend(r for r in rows if isinstance(r, dict))
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            if KEPT_UNTIL in r:
+                # A row kept while its harness loaded: gone once its 10
+                # minutes are up, push or no push.
+                until = r[KEPT_UNTIL]
+                if not isinstance(until, (int, float)) or until < now:
+                    continue
+                r = {k: v for k, v in r.items() if k != KEPT_UNTIL}
+            out.append(r)
     return out
 
 

@@ -268,6 +268,39 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertEqual(sorted(r["key"] for r in out),
                          ["claude:a@m.1", "codex:x@m.1"])
 
+    def test_a_kept_row_goes_after_ten_minutes_with_no_push(self):
+        # A satellite that pushes once while loading and then goes quiet:
+        # the reader drops the kept row when its 10 minutes are up.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        listed = catalog_mod.load_remote_rows(self.home)
+        self.assertEqual(sorted(r["key"] for r in listed),
+                         ["claude:a@m1", "codex:x@m1"])
+        # The deadline is the hub's own field, never listed.
+        self.assertTrue(all(catalog_mod.KEPT_UNTIL not in r for r in listed))
+        path, stored = self._stored()
+        for r in stored["rows"]:
+            if catalog_mod.KEPT_UNTIL in r:
+                r[catalog_mod.KEPT_UNTIL] = time.time() - 1
+        path.write_text(json.dumps(stored))
+        self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
+            self.home)], ["codex:x@m1"])
+
+    def test_a_pre_suffix_file_lends_rows_not_timers(self):
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({
+            "rows": [{"key": "claude:a@m.1", "machine_id": "m.1"}],
+            "loading_since": {"claude": time.time() - 3600}}))
+        catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        stored = json.loads(
+            (folder / f"{catalog_mod._safe_mid('m.1')}.json").read_text())
+        self.assertGreater(stored["loading_since"]["claude"], time.time() - 60)
+        self.assertIn("claude:a@m.1", [r["key"] for r in stored["rows"]])
+
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
         path, _stored = self._stored()

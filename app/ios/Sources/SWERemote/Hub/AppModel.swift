@@ -107,11 +107,14 @@ final class AppModel {
                        inbox: sessionsBody.keeping(inboxBody.items, held: inbox),
                        attachedAtStart: attachedAtStart)
             rememberName(machines.first?.displayName, of: pairedAtStart)
-            // Before the hub has read anything the list says nothing
-            // about this machine's sessions: the widget keeps its last
-            // snapshot, and a first load with nothing yet keeps loading.
+            // While the hub is still reading a harness the list holds rows
+            // kept from before, whose old statuses the widget would count
+            // as needing attention: it keeps its last snapshot until the
+            // hub has read everything. A first load with nothing yet, the
+            // hub having read nothing, keeps saying it is loading.
             let readNothing = sessionsBody.loadingHarnesses?.contains("*") == true
-            if let paired = pairedAtStart, !readNothing {
+            let stillReading = !(sessionsBody.loadingHarnesses ?? []).isEmpty
+            if let paired = pairedAtStart, !stillReading {
                 widgets?.publish(hubId: paired.id, hubName: hubName, sessions: sessions, inbox: inbox)
             }
             if readNothing && sessions.isEmpty { return }
