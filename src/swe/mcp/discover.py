@@ -109,12 +109,14 @@ def _resolved(path) -> Path | None:
         return None
 
 
-def _read_retired(path: Path, key: str, empty_ok: bool = True) -> tuple[dict | None, bool]:
+def _read_retired(path: Path, key: str, empty_ok: bool = False) -> tuple[dict | None, bool]:
     """``(servers, unreadable)`` for one config file: ``({}, False)`` when
     it is not there, ``(None, True)`` when it is there and cannot be read.
 
     No ``exists()`` check first: on a folder that cannot be listed it says
-    False, and the file would pass for missing rather than unreadable.
+    False, and the file would pass for missing rather than unreadable. A
+    blank file is unreadable too: only the harness's live file is created
+    empty, and a blank retired one may be an edit cut short.
     """
     try:
         data = load_json(path, empty_ok=empty_ok)

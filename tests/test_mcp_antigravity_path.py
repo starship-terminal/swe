@@ -185,6 +185,21 @@ class AntigravitySyncTest(unittest.TestCase):
         self.assertEqual(json.loads(out)["data"]["legacy_configs"], [])
 
 
+class RetiredConfigsTest(unittest.TestCase):
+    def test_an_alias_of_the_live_file_is_not_retired(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old.json"
+            old.write_text("{}")
+            new = Path(tmp) / "new.json"
+            new.symlink_to(old)
+            config_map = {"gemini": {"path": new, "key": "mcpServers", "legacy_paths": (old,)}}
+            with patch.object(cli_mod, "MCP_CONFIG_MAP", config_map):
+                self.assertEqual(cli_mod.retired_configs(), [])
+            new.unlink()
+            with patch.object(cli_mod, "MCP_CONFIG_MAP", config_map):
+                self.assertEqual([r["path"] for r in cli_mod.retired_configs()], [old])
+
+
 class FindMcpsTest(unittest.TestCase):
     def test_the_retired_file_is_not_listed_as_unmanaged(self):
         from swe.find.commands import _is_retired
@@ -204,7 +219,7 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
     it: a stale copy there must not overwrite the hub or undo a removal."""
 
     def run_discover(self, hub_servers, legacy_servers, registry, legacy_text=None,
-                     live_servers=None, lock_legacy_dir=False):
+                     live_servers=None, lock_legacy_dir=False, live_is_link=False):
         from swe.mcp import discover
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,6 +236,9 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
                 old.write_text(legacy_text)
             elif legacy_servers is not None:
                 old.write_text(json.dumps({"mcpServers": legacy_servers}))
+            if live_is_link:
+                new.unlink()
+                new.symlink_to(old)
             config_map = {"gemini": {"path": new, "key": "mcpServers", "label": "Gemini",
                                      "legacy_paths": (old,), "empty_ok": True}}
             if lock_legacy_dir:
@@ -304,6 +322,22 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
                                   {}, {"gemini": {}}, legacy_text="{not json",
                                   live_servers={"docs": {"command": "node"}})
         self.assertNotIn("kept", found)
+
+    def test_a_blank_legacy_file_stops_orphan_detection(self):
+        for text in ("", "  \n"):
+            found = self.run_discover({"docs": {"command": "node"}}, None, {"gemini": {}},
+                                      legacy_text=text)
+            self.assertNotIn("docs", found, repr(text))
+
+    def test_a_live_file_linked_to_the_old_one_is_live(self):
+        # Antigravity reads the linked file, so its entries are live edits
+        # discovery can offer, even with gemini unregistered.
+        found = self.run_discover({"docs": {"command": "node", "args": ["new.js"]}},
+                                  {"docs": {"command": "node", "args": ["edited.js"]},
+                                   "mine": {"serverUrl": "https://x/mcp"}},
+                                  {}, live_is_link=True)
+        self.assertEqual(found.get("mine"), "new")
+        self.assertEqual(found.get("docs"), "changed")
 
     def test_a_server_only_in_the_legacy_file_is_not_orphaned(self):
         found = self.run_discover({"docs": {"command": "node"}},

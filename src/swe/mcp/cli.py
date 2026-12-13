@@ -1859,6 +1859,9 @@ def retired_configs() -> list[dict]:
     for every known harness, registered here or not:
     ``[{tool, path, key, live, empty_ok}]`` with ``path`` (the retired
     file) and ``live`` (the file the harness reads now) expanded.
+
+    A retired path that is the live file under another name (a link
+    either way, or the same file) is not retired: the harness reads it.
     """
     out = []
     for tool, cfg in MCP_CONFIG_MAP.items():
@@ -1866,7 +1869,9 @@ def retired_configs() -> list[dict]:
             try:
                 retired = Path(str(path)).expanduser()
                 live = Path(str(cfg["path"])).expanduser()
-            except RuntimeError:
+                if retired.resolve() == live.resolve():
+                    continue
+            except (OSError, RuntimeError):
                 continue  # ``~missing-user`` has no home to expand into
             out.append({"tool": tool, "path": retired, "key": cfg.get("key", "mcpServers"),
                         "live": live, "empty_ok": cfg.get("empty_ok", False)})
@@ -1882,17 +1887,19 @@ def legacy_configs(targets) -> list[dict]:
     never deletes the old one, so it says what is left there instead.
     """
     out: list[dict] = []
-    for name in targets:
-        cfg = get_tool_config(name) or {}
-        for old in cfg.get("legacy_paths", ()):
-            try:
-                servers = load_json(old, empty_ok=True).get(cfg["key"])
-            except CorruptConfigurationError:
-                continue
-            if isinstance(servers, dict) and servers:
-                out.append({"name": name, "label": cfg.get("label", name),
-                            "path": str(old), "moved_to": str(cfg["path"]),
-                            "servers": sorted(servers)})
+    wanted = set(targets)
+    for row in retired_configs():
+        if row["tool"] not in wanted:
+            continue
+        try:
+            servers = load_json(row["path"], empty_ok=True).get(row["key"])
+        except CorruptConfigurationError:
+            continue
+        if isinstance(servers, dict) and servers:
+            cfg = get_tool_config(row["tool"]) or {}
+            out.append({"name": row["tool"], "label": cfg.get("label", row["tool"]),
+                        "path": str(row["path"]), "moved_to": str(row["live"]),
+                        "servers": sorted(servers)})
     return out
 
 
