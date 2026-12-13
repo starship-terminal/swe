@@ -689,7 +689,7 @@
 
 - id: G42
   title: "Mac app: gateway pane (Local and Remote sections, icon buttons, harness strip)"
-  status: todo
+  status: done
   depends_on: [G37, G38]
   owns:
     - "app/mac/Sources/SWEApp/Pages/McpWarpGateView.swift"
