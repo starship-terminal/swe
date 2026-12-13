@@ -358,7 +358,7 @@ class TestMirroredChat(unittest.TestCase):
             globalThis.fetch = () => new Promise(() => {});
             globalThis.authHeaders = () => ({});
             const realTimeout = globalThis.setTimeout;
-            globalThis.setTimeout = (fn, ms) => { if ([2000, 4000, 8000].includes(ms)) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            globalThis.setTimeout = (fn, ms) => { if ([2000, 4000, 8000, 16000].includes(ms)) { retry = fn; return 1; } return realTimeout(fn, ms); };
             for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
             const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
               getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
@@ -377,7 +377,13 @@ class TestMirroredChat(unittest.TestCase):
             const first = retry; retry = null;
             await first();
             await tick();
-            const keptOn = !!retry;
+            let keptOn = !!retry;
+            // So does a 200 whose body couldn't be read, and its note stays.
+            globalThis.api = async (path) => path.startsWith("/v1/sessions?") ? { status: 200, data: null } : realApi(path);
+            const second = retry; retry = null;
+            await second();
+            await tick();
+            keptOn = keptOn && !!retry && !card.classList.contains('hidden') && !T.chat.rowKnown;
             globalThis.api = realApi;
             reading = false;
             await retry();
