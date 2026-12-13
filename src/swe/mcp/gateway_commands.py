@@ -853,11 +853,15 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
 
     previous = {}
     if threading.current_thread() is threading.main_thread():
-        # A stop that came while swe was still starting (`swe.cli` holds
-        # it for a sign-in command, see `_EarlyStop` there).
-        early.extend(getattr(signal.getsignal(signal.SIGINT), "seen", ()))
         for signum in _FORWARDED:
             previous[signum] = signal.signal(signum, forward)
+        # A stop that came while swe was still starting (`swe.cli` holds
+        # it for a sign-in command, see `_EarlyStop` there). Read after
+        # `forward` is in, so a signal in between lands in one or the
+        # other, never in neither.
+        held = {id(h): h for h in previous.values()}
+        for handler in held.values():
+            early.extend(getattr(handler, "seen", ()))
     try:
         binary = warp_gate_path()
         if binary is None:

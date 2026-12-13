@@ -25,6 +25,28 @@ from unittest.mock import patch
 
 from tests.test_mcp_gateway import MAC_FIXTURES, _env, fake_gate, gate_calls
 
+
+def _alive(pid: int) -> bool:
+    """Whether ``pid`` still runs. A zombie counts as gone: in a build
+    sandbox whose first process never reaps, a killed orphan stays one."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat = pathlib.Path(f"/proc/{pid}/stat")
+    try:
+        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        pass
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return bool(out) and not out.startswith("Z")
+
 HUB = {"mcpServers": {
     "pd__wispr": {"url": "https://api.example.test/mcp", "shared": True},
     "so__hn": {"command": "node", "args": ["/srv/hn.js"], "shared": True},
@@ -538,13 +560,9 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertEqual(code, 1)
         pid = int(child_pid.read_text())
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
+        while time.monotonic() < deadline and _alive(pid):
             time.sleep(0.05)
-        else:
+        if _alive(pid):
             os.kill(pid, signal.SIGKILL)
             self.fail("a process warp-gate started outlived it")
 
