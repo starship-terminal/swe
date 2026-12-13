@@ -170,6 +170,32 @@ class RenderTests(unittest.TestCase):
         self.assertIn("9.9.9 - 2026-13-45</h2>", html)
         self.assertNotIn("<time", html)
 
+    def test_a_version_marked_unreleased_shows_the_pill_not_a_date(self):
+        render = docs_site._renderer(changelog=True)
+        html = render("## 1.2.4 - Unreleased\n\n- A fix.\n\n"
+                      "## [1.2.3] - 2026-11-15\n")
+        self.assertIn(
+            '<h2 id="124---unreleased" class="release">'
+            '<span><a class="anchor" href="#124---unreleased"></a>1.2.4</span>'
+            ' <span class="pill">Not released yet</span></h2>', html)
+        self.assertNotIn(" - Unreleased", html)
+        # Only the top Unreleased section carries the note and its date.
+        self.assertNotIn('class="release-note"', html)
+        self.assertNotIn("changelog-updated", html)
+        self.assertIn("<li>A fix.</li>", html)
+        self.assertIn('<time datetime="2026-11-15">15 Nov 2026</time>', html)
+        # Brackets with no link definition go, and case does not matter.
+        html = docs_site._renderer(changelog=True)("## [1.2.4] - unreleased")
+        self.assertIn('</a>1.2.4</span> <span class="pill">', html)
+        self.assertNotIn("[1.2.4]", html)
+
+    def test_unreleased_is_empty_when_a_pending_version_follows(self):
+        html = docs_site._renderer(changelog=True)(
+            "## [Unreleased]\n\n## 1.2.4 - Unreleased\n\n- A fix.\n")
+        self.assertIn(docs_site.UNRELEASED_EMPTY_NOTE, html)
+        self.assertEqual(html.count("Not released yet"), 1)
+        self.assertIn('<h2 id="124---unreleased" class="release">', html)
+
     def test_unreleased_says_it_has_not_shipped(self):
         text = ("## [Unreleased]\n\n### Added\n\n- A thing.\n\n"
                 "## [1.0.0] - 2026-10-13\n")
