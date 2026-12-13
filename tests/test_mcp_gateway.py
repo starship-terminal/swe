@@ -1007,7 +1007,12 @@ class WarpGateCommandsTest(unittest.TestCase):
             return real(cmd, **kwargs)
 
         with patch.object(gc.subprocess, "run", side_effect=run):
-            self.run_cmd("add", "so__hn", "--json")
+            # add --json is relayed (no deadline of swe's own; warp-gate
+            # bounds each build step), so a sign-in it runs shows its
+            # address as it happens: no subprocess.run for it.
+            code, out, _ = self.run_cmd("add", "so__hn", "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["data"]["id"], "so__hn")
             self.run_cmd("update", "pd__notion", "--json")
             # Without --json the output is warp-gate's own, as it comes:
             # a clone and a build take minutes.
@@ -1016,8 +1021,7 @@ class WarpGateCommandsTest(unittest.TestCase):
             self.reply("update", code=1)
             code, _, _ = self.run_cmd("update", "pd__notion")
             self.assertEqual(code, 1)
-        self.assertEqual(seen, [("add", 1800, True), ("update", 1800, True),
-                                ("add", 1800, False), ("update", 1800, False)])
+        self.assertEqual(seen, [("update", 1800, True), ("add", 1800, False), ("update", 1800, False)])
 
     # -- share --json -----------------------------------------------------
 

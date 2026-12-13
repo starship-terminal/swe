@@ -1,13 +1,34 @@
 #!/usr/bin/env python3
 """swe — Central manager for AI coding CLI tools."""
 
+import signal
 import sys
 
-from importlib import import_module
 
-from swe import __version__
-from swe.json_output import emit, error_stream, take_json_flag
-from swe.console import c
+class _EarlyStop:
+    """Holds SIGINT and SIGTERM that reach a sign-in command while swe is
+    still starting. The relay (``gateway_commands._run_gate_relayed``)
+    reads ``seen`` before it installs its own handlers, and starts no
+    warp-gate after a stop: the run ends as stopped, exit 130, rather than
+    with a KeyboardInterrupt traceback."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    def __call__(self, signum, _frame) -> None:
+        self.seen.append(signum)
+
+
+if sys.argv[1:4] in (["mcp", "gateway", "login"], ["mcp", "gateway", "logout"]):
+    _early_stop = _EarlyStop()
+    for _signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(_signum, _early_stop)
+
+from importlib import import_module  # noqa: E402
+
+from swe import __version__  # noqa: E402
+from swe.json_output import emit, error_stream, take_json_flag  # noqa: E402
+from swe.console import c  # noqa: E402
 
 
 def _configuration_error() -> type[Exception]:

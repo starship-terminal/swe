@@ -368,28 +368,31 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertIn("signed in", result.stdout)
         self.assertTrue(holder.exists(), "the left-behind process never started")
 
-    def test_both_readers_share_one_drain_deadline(self):
-        from swe.mcp import gateway_commands as gc
-
-        # Each reader is held for the whole time it is given, on a clock
-        # the test moves: together they get the one deadline, no more.
-        waits = []
-        clock = [1000.0]
-        real_join = threading.Thread.join
-
-        def join(thread, timeout=None):
-            waits.append(timeout)
-            clock[0] += timeout or 0
-            return real_join(thread, 0)
-
-        (self.home / "bin" / "warp-gate").write_text("#!/bin/sh\necho '{}'\nexit 0\n")
-        with patch.dict(os.environ, self.env()), patch.object(threading.Thread, "join", join), \
-                patch.object(gc.time, "monotonic", lambda: clock[0]), \
-                patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(io.StringIO()), \
-                redirect_stderr(io.StringIO()):
-            gc.cmd_gateway(["login", "pd__wispr", "--events"])
-        self.assertEqual(len(waits), 2)
-        self.assertLessEqual(sum(waits), gc._DRAIN_S + 0.01)
+    def test_last_lines_still_coming_after_warp_gate_exits_are_all_written(self):
+        # warp-gate exits; something it left behind writes three more lines,
+        # each under the 2 s idle limit apart, then holds the pipe quietly.
+        script = (
+            "import sys, time\n"
+            "for n in range(3):\n"
+            "    time.sleep(1.2)\n"
+            "    print('{\"event\": \"late\", \"n\": %d}' % n, flush=True)\n"
+            "time.sleep(20)\n")
+        (self.home / "late.py").write_text(script)
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"(\"{sys.executable}\" \"{self.home / 'late.py'}\" &)\n"
+            "echo '{\"event\": \"state\", \"data\": {\"state\": \"signed in\"}}'\n"
+            "exit 0\n")
+        started = time.monotonic()
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr",
+                                 "--events"], capture_output=True, text=True, env=self.env(),
+                                timeout=60)
+        took = time.monotonic() - started
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line).get("n") for line in result.stdout.splitlines()],
+                         [None, 0, 1, 2])
+        # Idle for 2 s after the last line, then done: not the holder's 20 s.
+        self.assertLess(took, 15)
 
     def test_warp_gate_is_stopped_when_swes_stderr_closes(self):
         from swe.mcp import gateway_commands as gc
@@ -470,6 +473,80 @@ class SignInSubprocessTest(unittest.TestCase):
                                 capture_output=True, text=True, env=self.env(), timeout=30)
         self.assertEqual(result.returncode, 1)
         self.assertIn("update warp-gate", result.stderr)
+
+    def test_sigint_right_after_swe_starts_ends_stopped_not_a_traceback(self):
+        # The app's Cancel can reach swe before its relay is in place: the
+        # CLI holds the stop from its first lines, and no warp-gate starts.
+        (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+        proc = subprocess.Popen([sys.executable, "-m", "swe.cli", "mcp", "gateway", "login",
+                                 "pd__wispr", "--events"], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=self.env())
+        self.addCleanup(self.stop, proc)
+        time.sleep(0.15)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=60)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(proc.returncode, 130, err[-400:])
+
+    def test_add_json_relays_the_sign_in_address_while_warp_gate_waits(self):
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"exec \"{sys.executable}\" -c '\n"
+            "import json, os, pathlib, sys, time\n"
+            "work = pathlib.Path(os.environ[\"FAKE_WARP_GATE_DIR\"])\n"
+            "print(\"     https://auth.example.test/authorize?client_id=fake-client\", file=sys.stderr, flush=True)\n"
+            "(work / \"waiting\").write_text(\"1\")\n"
+            "deadline = time.monotonic() + 20\n"
+            "while not (work / \"proceed\").exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            "print(json.dumps({\"schema\": 1, \"data\": {\"id\": sys.argv[2], \"signed_in\": True}}), flush=True)\n"
+            "' \"$@\"\n")
+        proc = subprocess.Popen([sys.executable, "-m", "swe.mcp", "gateway", "add", "pd__granola",
+                                 "--no-browser", "--json"], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=self.env())
+        self.addCleanup(self.stop, proc)
+        seen: list[bytes] = []
+        threading.Thread(target=lambda: seen.extend(iter(proc.stderr.readline, b"")), daemon=True).start()
+        self.wait_for(self.work / "waiting")
+        deadline = time.monotonic() + 10
+        while b"authorize" not in b"".join(seen) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn(b"authorize", b"".join(seen), "the address only came after warp-gate finished")
+        (self.work / "proceed").write_text("1")
+        out, _ = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(json.loads(out)["data"]["id"], "pd__granola")
+
+    def test_stopping_warp_gate_stops_what_it_started(self):
+        from swe.mcp import gateway_commands as gc
+
+        child_pid = self.home / "child.pid"
+        (self.home / "bin" / "warp-gate").write_text(
+            "#!/bin/sh\n"
+            f"\"{sys.executable}\" -c 'import time; time.sleep(30)' &\n"
+            f"echo $! > \"{child_pid}\"\n"
+            "echo '{\"event\": \"start\"}'\n"
+            "sleep 30\n")
+
+        class Closed(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError()
+
+        with patch.dict(os.environ, self.env()), patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), \
+                redirect_stdout(Closed()), redirect_stderr(io.StringIO()):
+            code = gc.cmd_gateway(["login", "pd__wispr", "--events"])
+        self.assertEqual(code, 1)
+        pid = int(child_pid.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            self.fail("a process warp-gate started outlived it")
 
     def test_proceeding_ends_signed_in(self):
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
