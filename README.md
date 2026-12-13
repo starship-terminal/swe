@@ -82,8 +82,8 @@ If you juggle more than one AI coding agent you end up with a mess:
 | **Menu bar and widgets** | Your tightest limit sits in the menu bar. Desktop widgets show usage, the activity heatmap, top models and limits. |
 | **Service status** | Anthropic, OpenAI, GitHub, Cursor and more at a glance. When a provider goes down, the incident shows up in the menu bar. |
 | **Skills everywhere** | Every SKILL.md across your harnesses in one list, linked so each agent sees the same set. See [Skills](#skills). |
-| **MCP sync** | Compare MCP servers across tools, add one once, and sync it to every harness instead of pasting the same block five times. |
-| **One AGENTS.md** | Write your instructions once, globally or per project. Every harness links to the same file. See [instructions](docs/instructions.md). |
+| **MCP sync** | Compare MCP servers across tools, add one once, and sync it to the harnesses with a known MCP config location instead of pasting the same block five times. [Which harnesses](docs/harness-support.md). |
+| **One AGENTS.md** | Write your instructions once, globally or per project. Each harness that reads an instructions file links to it; Copilot and a few others have none yet. [Which harnesses](docs/harness-support.md), and [how it works](docs/instructions.md). |
 | **Plugin explorer** | Every marketplace's plugins in one place. Install, enable and disable them per harness. |
 | **One command: swe** | `swe use cc`, `swe session -i`, `swe list`. Setup finds your agents and API providers on its own, and arguments pass straight through. See [Quick start](#quick-start). |
 | **Session reports** | Daily and weekly write-ups of what your agents did, with a cost preview before anything runs and follow-ups you can launch later. |
