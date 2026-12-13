@@ -196,6 +196,29 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn(docs_site.UNRELEASED_NOTE, html)
         self.assertNotIn("changelog-updated", html)
 
+    def test_unreleased_is_empty_in_every_shape_of_nothing(self):
+        empty = docs_site.unreleased_is_empty
+        # No release yet: Unreleased ends the file, or only links follow.
+        self.assertTrue(empty("# Changelog\n\n## [Unreleased]\n"))
+        self.assertTrue(empty("# Changelog\n\n## [Unreleased]"))
+        self.assertTrue(empty("## [Unreleased]\n\n[Unreleased]: https://x.test\n"))
+        # Written without brackets.
+        self.assertTrue(empty("## Unreleased\n\n## 1.0.0 - 2026-10-13\n"))
+        # A sub-heading or an entry is content.
+        self.assertFalse(empty("## [Unreleased]\n\n### Added\n\n## [1.0.0]\n"))
+        self.assertFalse(empty("## [Unreleased]\n\n- A thing.\n"))
+        self.assertFalse(empty("## [Unreleased]\n\nSoon.\n\n[x]: https://x.test\n"))
+
+    def test_a_heading_reads_with_a_space_as_plain_text(self):
+        # Feed readers and scrapers drop the tags: "1.2.2 4 Nov 2026",
+        # not "1.2.24 Nov 2026".
+        import re
+        html = docs_site._renderer(changelog=True)(
+            "## [Unreleased]\n\n- x\n\n## 1.2.2 - 2026-11-04\n")
+        plain = re.sub(r"<[^>]+>", "", html)
+        self.assertIn("Unreleased Not released yet", plain)
+        self.assertIn("1.2.2 4 Nov 2026", plain)
+
     def test_other_pages_keep_plain_headings(self):
         # README or CONTRIBUTING may have a heading shaped like a release.
         html = docs_site._renderer()("## 1.1.1 - 2026-10-26\n\n## Unreleased")

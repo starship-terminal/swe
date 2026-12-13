@@ -60,8 +60,10 @@ _RELEASE_HEADING = re.compile(r"^(?P<name>.+) - (?P<date>\d{4}-\d{2}-\d{2})$")
 # A heading name whose "[x]" has no link definition: Markdown leaves the
 # brackets in, as it does for versions that never got a release page.
 _UNLINKED = re.compile(r"\[([^\[\]]+)\]")
-# "## [Unreleased]" with nothing under it before the next version.
-_EMPTY_UNRELEASED = re.compile(r"(?m)^## \[Unreleased\][ \t]*\n\s*(?=^## )")
+# "## [Unreleased]" (or "## Unreleased") with nothing under it before the
+# next version, the link definitions, or the end of the file.
+_EMPTY_UNRELEASED = re.compile(
+    r"(?mi)^## \[?Unreleased\]?[ \t]*(?:\n\s*)?(?=^## |^\[[^\]]+\]:|\Z)")
 # Fixed English names: strftime("%b") follows the build machine's locale.
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -375,7 +377,11 @@ def _renderer(changelog: bool = False, unreleased_empty: bool = False):
                                 f'<h{level} id="{slug}">{anchor}', 1)
 
         def _release(self, text: str, slug: str, anchor: str) -> str | None:
-            """The changelog layout for one h2, or None to leave it be."""
+            """The changelog layout for one h2, or None to leave it be:
+            any other heading, and one whose date is not a real day or
+            has text after it (``[YANKED]``), keeps the plain layout.
+            The space between the name and what follows it is for
+            readers of the plain text; the flex layout ignores it."""
             def bare(name: str) -> str:
                 unlinked = _UNLINKED.fullmatch(name)
                 return unlinked[1] if unlinked else name
@@ -384,7 +390,7 @@ def _renderer(changelog: bool = False, unreleased_empty: bool = False):
             when = readable_date(dated["date"]) if dated else None
             if when:
                 return (f'<h2 id="{slug}" class="release">'
-                        f'<span>{anchor}{bare(dated["name"])}</span>'
+                        f'<span>{anchor}{bare(dated["name"])}</span> '
                         f'<time datetime="{dated["date"]}">{when}</time>'
                         f'</h2>\n')
             text = bare(text)
@@ -395,7 +401,7 @@ def _renderer(changelog: bool = False, unreleased_empty: bool = False):
                         f'<span>{anchor}{text}</span></h2>\n'
                         f'<p class="release-note">{UNRELEASED_EMPTY_NOTE}</p>\n')
             return (f'<h2 id="{slug}" class="release">'
-                    f'<span>{anchor}{text}</span>'
+                    f'<span>{anchor}{text}</span> '
                     f'<span class="pill">Not released yet</span></h2>\n'
                     f'<p class="release-note">{UNRELEASED_NOTE}'
                     f'<span id="changelog-updated"></span></p>\n')
