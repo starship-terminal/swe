@@ -773,55 +773,98 @@ def _exit_status(returncode: int) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
+# Seconds the relay keeps reading after warp-gate exits, for a process
+# it started that still holds its output open; and that warp-gate gets to
+# end on its own when swe itself has to stop.
+_DRAIN_S = 2.0
+_STOP_GRACE_S = 5.0
+# warp-gate's exit status for a run that was stopped.
+_STOPPED = 130
+# The signals passed on to warp-gate: Ctrl-C, a stop request, and a
+# closed terminal (as a stop request).
+_FORWARDED = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+                   if hasattr(signal, name))
+
+
 def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int, str]:
     """Run ``warp-gate <argv>`` and relay it while it runs, for a command
-    that waits on the user (a browser sign-in): no time limit, and SIGINT
-    or SIGTERM sent to swe goes on to warp-gate, which ends the run as
-    ``stopped`` and still prints how it ended.
+    that waits on the user (a browser sign-in): no time limit, and SIGINT,
+    SIGTERM or SIGHUP sent to swe goes on to warp-gate, which ends the run
+    as ``stopped`` and still prints how it ended.
 
     warp-gate runs in a process group of its own, so a Ctrl-C at the
-    terminal reaches it once, through swe, rather than twice. stdin is
-    closed: the sign-in reads nothing from the terminal.
+    terminal reaches it once, through swe, rather than twice. The handlers
+    are in place before it starts: a signal that comes first means it
+    never starts, and the run ends with the stopped status and no output. If swe has to stop anyway (its output closed, an
+    error), warp-gate is stopped too, never left waiting on the browser.
+    stdin is closed: the sign-in reads nothing from the terminal.
 
     ``stdout_mode``: ``inherit`` (the text form, straight to the
     terminal), ``lines`` (each line written on as it arrives, flushed:
     ``--events``) or ``capture`` (returned whole: ``--json``). stderr is
     relayed as it arrives, except argparse's refusal of a command or flag
     this warp-gate was built before, which is replaced by a plain line.
+    Reading stops shortly after warp-gate exits, even if a process it
+    started still holds its output open.
 
     Returns ``(exit status, captured stdout)``.
     """
     from swe.mcp.cli import MCP_SOURCE_FILE
 
-    binary = warp_gate_path()
-    if binary is None:
-        raise GateError(NOT_ON_PATH)
-    command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
     # warp-gate is a Python program: unbuffered, its lines reach a pipe
     # as it prints them.
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-    try:
-        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                                stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                errors="replace", env=env, process_group=0)
-    except OSError as exc:
-        raise GateError(f"could not run {binary}: {exc}") from exc
+    child: list[subprocess.Popen] = []
+    early: list[int] = []
 
     def forward(signum, _frame) -> None:
+        if not child:
+            early.append(signum)
+            return
         try:
-            proc.send_signal(signum)
+            # warp-gate stops cleanly on SIGINT and SIGTERM; a closed
+            # terminal asks it to stop the same way.
+            child[0].send_signal(signal.SIGTERM if signum == getattr(signal, "SIGHUP", None)
+                                 else signum)
         except (ProcessLookupError, OSError):
             pass
 
     previous = {}
     if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in _FORWARDED:
             previous[signum] = signal.signal(signum, forward)
+    try:
+        binary = warp_gate_path()
+        if binary is None:
+            raise GateError(NOT_ON_PATH)
+        command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
+        if early:
+            # Stopped before warp-gate started: nothing ran, nothing to say.
+            return _STOPPED, ""
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                    stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                    errors="replace", env=env, process_group=0)
+        except OSError as exc:
+            raise GateError(f"could not run {binary}: {exc}") from exc
+        child.append(proc)
+        for signum in early:
+            forward(signum, None)
+        return _relay(sub, command, proc, stdout_mode)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
+
+def _relay(sub: str, command: list[str], proc: subprocess.Popen,
+           stdout_mode: str) -> tuple[int, str]:
+    """``_run_gate_relayed``'s reading and waiting, once warp-gate runs."""
     # argparse's refusal starts with its usage line and comes before
     # anything else: held until the exit status says what it was.
     held: list[str] = []
+    captured: list[str] = []
+    closed = threading.Event()
 
     def relay_stderr() -> None:
         holding = None
@@ -834,27 +877,46 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
                 sys.stderr.write(line)
                 sys.stderr.flush()
 
-    reader = threading.Thread(target=relay_stderr, daemon=True)
-    reader.start()
-    captured = ""
-    try:
-        if stdout_mode == "lines":
-            for line in iter(proc.stdout.readline, ""):
+    def relay_stdout() -> None:
+        for line in iter(proc.stdout.readline, ""):
+            if stdout_mode == "capture":
+                captured.append(line)
+                continue
+            try:
                 sys.stdout.write(line)
                 sys.stdout.flush()
-        elif stdout_mode == "capture":
-            captured = proc.stdout.read()
-        returncode = proc.wait()
-        reader.join()
+            except (BrokenPipeError, OSError):
+                # Nobody reads any more: swe stops, and warp-gate with it.
+                closed.set()
+                return
+
+    readers = [threading.Thread(target=relay_stderr, daemon=True)]
+    if stdout_mode != "inherit":
+        readers.append(threading.Thread(target=relay_stdout, daemon=True))
+    for reader in readers:
+        reader.start()
+    try:
+        while proc.poll() is None:
+            if closed.wait(0.1):
+                raise BrokenPipeError("swe's output was closed")
+        for reader in readers:
+            reader.join(_DRAIN_S)
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(_STOP_GRACE_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    returncode = proc.returncode
+    out = "".join(captured)
     said = "".join(held)
-    if said and returncode == 2 and not captured:
+    if said and returncode == 2 and not out:
         done = subprocess.CompletedProcess(command, 2, "", said)
         raise GateError(_failure(sub, done))
     sys.stderr.write(said)
-    return _exit_status(returncode), captured
+    return _exit_status(returncode), out
 
 
 def _sign_in(sub: str, args: list[str]) -> int:
@@ -883,6 +945,9 @@ def _sign_in(sub: str, args: list[str]) -> int:
         code, captured = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
     except GateError as exc:
         return _refuse(str(exc), machine)
+    except BrokenPipeError:
+        # The reader went away; warp-gate was stopped with swe.
+        return 1
     if captured:
         sys.stdout.write(captured)
         sys.stdout.flush()
