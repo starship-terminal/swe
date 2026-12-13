@@ -469,6 +469,44 @@ class TestMirroredChat(unittest.TestCase):
         self.assertFalse(out["streamAfter"])
         self.assertEqual(out["history"], 2)
 
+    def test_a_mirror_found_after_its_stream_showed_part_of_it_is_redrawn_whole(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let reading = true, retry = null;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            const msg = (seq) => ({ type: "message.appended", seq, data: { kind: "assistant", text: "m" + seq } });
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (reading && (path.includes("/messages") || path.startsWith("/v1/sessions?")))
+                return { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } };
+              if (path.includes("/messages")) return { status: 200, data: { messages: [msg(1), msg(2), msg(3)] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            // The stream showed message 1; 2 and 3 were still queued.
+            T.chat.seq = 1;
+            reading = false;
+            await retry();
+            await tick();
+            return { history: asked.filter((a) => a.includes("/messages")).length,
+              seq: T.chat.seq, stream: !!T.chat.stream };""")
+        self.assertEqual(out["history"], 2)
+        self.assertEqual(out["seq"], 3)
+        self.assertFalse(out["stream"])
+
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
             T.chat.row = { mirrored: true, attachable: true, ownership: "observed" };

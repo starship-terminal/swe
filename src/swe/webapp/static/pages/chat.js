@@ -3491,11 +3491,14 @@ const SessionChat = (() => {
 
   /* A mirrored copy has no stream to bring its history in later: when the
    * opening read met a hub still reading (503), the row having landed
-   * means the copy can be read now. Not when a stream started before the
-   * row said "mirrored" has already shown messages: those are the copy. */
+   * means the copy can be read now. A stream started before the row said
+   * "mirrored" may have shown part of it and been closed with more still
+   * queued: then the log is redrawn whole from the read (resync), so
+   * nothing shows twice or goes missing. */
   function rereadHistory(gen) {
-    if (chat.logStatus !== 503 || chat.seq) return;
+    if (chat.logStatus !== 503) return;
     chat.logStatus = 0;
+    if (chat.seq) { resync(0); return; }
     backfill(gen).then((status) => { if (gen === chat.gen) chat.logStatus = status; });
   }
 
