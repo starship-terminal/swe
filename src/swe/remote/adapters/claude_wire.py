@@ -36,6 +36,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 import uuid as _uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -128,8 +129,11 @@ def option_values(argv: Iterable[str]) -> tuple:
     modes it can be switched to."""
     argv = list(argv)
     modes = set(PERMISSION_MODES)
+    launched_in_bypass = f"--permission-mode={BYPASS_MODE}" in argv or any(
+        tok == "--permission-mode" and nxt == BYPASS_MODE
+        for tok, nxt in zip(argv, argv[1:]))
     if any(_has_flag(argv, flag) for flag in BYPASS_FLAGS) \
-            or f"--permission-mode={BYPASS_MODE}" in argv:
+            or launched_in_bypass:
         modes.add(BYPASS_MODE)
     return (("permission_mode", frozenset(modes)),)
 
@@ -538,18 +542,21 @@ def display_path(path: str, cwd: Any = "", home: str = "") -> str:
     """``path`` as a card or an approval shows it: relative to the
     session's folder when it is inside it (``calc.py``, ``.`` for the
     folder itself), else whole with the home folder written ``~``.
-    ``cwd`` is one folder or several (the folder as given and as the
-    CLI reported it). A relative path is left as it is. Only the text
-    changes: the tool's input keeps the whole path."""
+    ``cwd`` is the session's start folder, or its spellings (as given,
+    and as the CLI reported it at the start). A relative path is left
+    as it is. What is left after the folder never reads as an absolute
+    or a home path: ``/work/app//etc/passwd`` is ``.//etc/passwd``.
+    Only the text changes: the tool's input keeps the whole path."""
     if not isinstance(path, str) or not path.startswith("/"):
         return path
     folders = [cwd] if isinstance(cwd, str) else list(cwd or ())
     for root in sorted({r for c in folders if isinstance(c, str)
                         for r in _roots(c)}, key=len, reverse=True):
-        if path == root or path == root + "/":
+        if path == root:
             return "."
         if path.startswith(root + "/"):
-            return path[len(root) + 1:]
+            rest = path[len(root) + 1:]
+            return "./" + rest if not rest or rest[0] in "/~" else rest
     for root in _roots(home) if isinstance(home, str) else ():
         if path == root:
             return "~"
@@ -558,49 +565,91 @@ def display_path(path: str, cwd: Any = "", home: str = "") -> str:
     return path
 
 
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t", "\\": "\\\\"}
+
+
+def escape_path(text: str) -> str:
+    """A path on one line: a newline, a tab, any other control or
+    invisible format character and the backslash itself written as an
+    escape (``\\n``, ``\\x1b``, ``\\u202e``), so a path can never look
+    like a shorter one."""
+    out = []
+    for ch in text:
+        if ch in _ESCAPES:
+            out.append(_ESCAPES[ch])
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100
+                       else f"\\u{code:04x}" if code < 0x10000
+                       else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _first_line(text: str) -> str:
+    """A card's one line of a longer text, saying how much more there
+    is: ``echo hi (+1 line)``."""
+    lines = text.strip().splitlines()
+    if len(lines) <= 1:
+        return text.strip()
+    more = len(lines) - 1
+    return f"{lines[0].rstrip()} (+{more} line{'s' if more != 1 else ''})"
+
+
 def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
                  home: str = "", limit: int | None = _SUMMARY_LIMIT) -> str:
-    """The one-line card text: ``Bash · ls -la``, ``Read · calc.py``.
-    A path argument is shown by :func:`display_path` against ``cwd``
-    and ``home`` (both empty: as given); a command is never touched.
-    Glob and Grep show their pattern, then the folder when it is not
-    the session's own (``Grep · TODO in src``). Past ``limit`` (a card's
-    160 characters) a path loses its middle (its first folder and its
-    file name stay) and a search loses the end of its pattern (its
-    folder stays); ``limit=None`` cuts nothing, for an approval, whose
-    prompt must name exactly what Allow allows."""
+    """The text of a tool card (``limit``, 160 characters) or of an
+    approval prompt (``limit=None``): ``Bash · ls -la``, ``Read ·
+    calc.py``. A path argument is shown by :func:`display_path` against
+    ``cwd`` and ``home`` (both empty: as given), with control characters
+    escaped (:func:`escape_path`). Glob and Grep show their pattern,
+    then the folder when it is not the session's own (``Grep · TODO in
+    src``).
+
+    A card keeps one line of a longer text and says how many more
+    follow (``echo hi (+1 line)``); past ``limit`` a path loses its
+    middle (its first folder and its file name stay) and a search loses
+    the end of its pattern (its folder stays). An approval cuts nothing
+    and keeps a command's lines, so it names exactly what Allow
+    allows."""
+    card = limit is not None
     detail = ""
     is_path = False
     if isinstance(tool_input, dict):
         pattern = tool_input.get("pattern")
         if name in _SEARCH_TOOLS and isinstance(pattern, str) \
                 and pattern.strip():
-            detail = pattern.strip().splitlines()[0]
+            detail = pattern.strip()
             if name == "Glob":
                 detail = display_path(detail, cwd, home)
             # Redacted whole, before either part is cut: a cut can break
             # the shape a secret is recognised by.
-            detail = _redact_secrets(detail)
+            detail = escape_path(_redact_secrets(detail))
             where = tool_input.get("path")
             scope = ""
             if isinstance(where, str) and where.strip():
-                where = _redact_secrets(display_path(where.strip(), cwd,
-                                                     home))
+                where = escape_path(_redact_secrets(
+                    display_path(where, cwd, home)))
                 if where != ".":
-                    scope = f" in {where}" if limit is None else \
-                        f" in {_middle(where, limit // 2)}"
+                    scope = f" in {_middle(where, limit // 2)}" if card \
+                        else f" in {where}"
             room = (limit or 0) - len(f"{name} · ") - len(scope)
-            if limit is not None and len(detail) > room and room > 1:
+            if card and len(detail) > room and room > 1:
                 detail = detail[:room - 1] + "…"
             detail += scope
         else:
             for key in _SUMMARY_KEYS:
                 value = tool_input.get(key)
                 if isinstance(value, str) and value.strip():
-                    detail = value.strip().splitlines()[0]
                     if key in _PATH_KEYS:
-                        detail = display_path(detail, cwd, home)
+                        # Whole, never stripped or split: a path with a
+                        # newline in it must not read as a shorter one.
+                        detail = escape_path(display_path(value, cwd, home))
                         is_path = True
+                    else:
+                        detail = _first_line(value) if card \
+                            else value.strip()
                     break
             asked = _questions(tool_input)
             if not detail and asked:
@@ -609,7 +658,7 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
                 detail = first.splitlines()[0] if first else ""
     text = f"{name} · {detail}" if detail else name
     text = _redact_secrets(text)
-    if limit is None or len(text) <= limit:
+    if not card or len(text) <= limit:
         return text
     if is_path and len(name) < limit // 2:
         return _middle(text, limit)
@@ -699,11 +748,14 @@ _QUESTION_TOOLS = frozenset({"AskUserQuestion"})
 _SKIP = {"id": "deny", "label": "Skip", "kind": "deny"}
 # Said under a question a device cannot answer (several questions, a
 # multiSelect one, a kind it has no control for).
-QUESTION_ELSEWHERE = ("This view can answer one single-choice question "
-                      "only. Answer this one in the terminal, or skip it.")
+QUESTION_ELSEWHERE = ("This view cannot answer this kind of question "
+                      "yet (it answers one single-choice question), so it "
+                      "can only be skipped. Skipping tells the agent the "
+                      "question was not answered.")
 # Said under a question answered in words: no client sends words yet.
-QUESTION_IN_WORDS = ("This view cannot send a typed answer yet. Answer it "
-                     "in the terminal, or skip it.")
+QUESTION_IN_WORDS = ("This view cannot send a typed answer yet, so this "
+                     "question can only be skipped. Skipping tells the "
+                     "agent the question was not answered.")
 
 _DENY_MESSAGE = "The user denied this tool use."
 # What the model reads when a person skips an AskUserQuestion call.
@@ -925,6 +977,10 @@ class StreamState:
         # as ``~`` (``display_path``).
         self.cwds: list[str] = [cwd] if cwd else []
         self.home = home
+        # Only the first init message may add a spelling of the start
+        # folder: a later one reports where a ``cd`` left the agent, and
+        # a path relative to that would read as one in the start folder.
+        self._cwd_settled = False
         # Turn ids are ``t-<run>-<n>``: one session's log spans many
         # starts (a resume after a keeper restart, Continue in SWE), and
         # turn ids key checkpoints and "restore to before this turn",
@@ -1215,8 +1271,8 @@ class StreamState:
                 text = answer.text.strip()
             if not text:
                 raise ValueError(
-                    "this question can only be skipped here: answer it in "
-                    "the terminal" if asked.form == "elsewhere" else
+                    "this question can only be skipped from this view"
+                    if asked.form == "elsewhere" else
                     "this question needs one of its options or a typed "
                     "answer")
             reply = question_allow(rid, pending.tool_input, asked.question,
@@ -1356,7 +1412,7 @@ class StreamState:
                 # " in " can sit inside either, so one line could read
                 # the same for two different searches.
                 detail = "\n".join(
-                    f"{field}: {_redact_secrets(shown)}"
+                    f"{field}: {escape_path(_redact_secrets(shown))}"
                     for field, shown in (
                         ("Pattern", _str(tool_input.get("pattern"))),
                         ("Folder", display_path(
@@ -1493,8 +1549,12 @@ class StreamState:
         self.permission_mode = _str(msg.get("permissionMode")) \
             or self.permission_mode
         cwd = _str(msg.get("cwd"))
-        if cwd.startswith("/") and cwd not in self.cwds:
-            self.cwds.append(cwd)
+        if not self._cwd_settled and cwd.startswith("/"):
+            self._cwd_settled = True
+            real = os.path.realpath(cwd)
+            same = any(os.path.realpath(c) == real for c in self.cwds)
+            if (not self.cwds or same) and cwd not in self.cwds:
+                self.cwds.append(cwd)
         narrowed = self.caps.narrowed(capability_caps(
             msg.get("capabilities")))
         if narrowed != self.caps:

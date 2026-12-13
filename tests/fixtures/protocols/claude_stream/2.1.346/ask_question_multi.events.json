@@ -217,7 +217,7 @@
   "data": {
    "request_id": "00000000-0000-4000-8000-000000000033",
    "kind": "question",
-   "prompt": "1. Which colors do you like? (pick any number)\n   Red · Green · Blue\n2. Which size?\n   Small · Large\n\nThis view can answer one single-choice question only. Answer this one in the terminal, or skip it.",
+   "prompt": "1. Which colors do you like? (pick any number)\n   Red · Green · Blue\n2. Which size?\n   Small · Large\n\nThis view cannot answer this kind of question yet (it answers one single-choice question), so it can only be skipped. Skipping tells the agent the question was not answered.",
    "options": [
     {
      "id": "deny",

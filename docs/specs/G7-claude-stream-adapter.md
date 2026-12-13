@@ -342,8 +342,8 @@ without an answer (`ask_question_multi`).
 | The call asks | Event | Options | Answers the adapter sends |
 |---|---|---|---|
 | one question, single-select, every option labelled | `input.requested` kind `choice`; prompt the question, then each option's description | `o1`..`oN` (the labels, redacted), then `deny` "Skip" | the option's label as the model wrote it; typed words (`Answer.text`) as they are |
-| one question of kind `text`, no options | `approval.requested` kind `question`; prompt the question and "This view cannot send a typed answer yet. Answer it in the terminal, or skip it." | `deny` "Skip" only | typed words (`Answer.text`), when a client can send them |
-| anything else: several questions, multiSelect, kind `number`, an unlabelled option | `approval.requested` kind `question`; prompt every question, its options, and "This view can answer one single-choice question only. Answer this one in the terminal, or skip it." | `deny` "Skip" only | none: only Skip |
+| one question of kind `text`, no options | `approval.requested` kind `question`; prompt the question and "This view cannot send a typed answer yet, so this question can only be skipped. Skipping tells the agent the question was not answered." | `deny` "Skip" only | typed words (`Answer.text`), when a client can send them |
+| anything else: several questions, multiSelect, kind `number`, an unlabelled option | `approval.requested` kind `question`; prompt every question, its options, and "This view cannot answer this kind of question yet (it answers one single-choice question), so it can only be skipped. Skipping tells the agent the question was not answered." | `deny` "Skip" only | none: only Skip |
 
 A skip-only question is an approval, not an `input.requested` kind
 `text`: `runtime.v1` has no frame for the latter, so a v1 client (and
@@ -361,24 +361,41 @@ to the option whose label it carries.
 A card or an approval on a phone shows about thirty characters, so a
 path is shown short (`claude_wire.display_path`): relative to the
 session's folder when it is inside it (`Read · calc.py`, `.` for the
-folder itself), else whole with the home folder as `~`. The folder is
-the one the session started in, its real path (`/tmp` is `/private/tmp`
-on a Mac, and the CLI reports the real one), and the `cwd` of each init
-message. It applies to `file_path`, `notebook_path` and `path`
-arguments; Glob and Grep show their pattern, then ` in <folder>` when
-the folder is not the session's (a Glob pattern that is an absolute
-path is shortened too); a Bash command is never touched. A card's summary
-over 160 characters loses the middle of its path: a third from the start
-(the first folders) and the rest from the end (the file name) stay. A
-search too long loses the end of its pattern, never its folder. A Glob
-or Grep approval shows `Pattern:` and `Folder:` on lines of their own,
-since " in " can sit inside either. An approval's prompt is never cut
-(`limit=None`): it names exactly what Allow allows, and the client
-wraps a long line and clips the whole prompt. Only
-the text changes: `tool.started`'s `input` keeps the whole path, and
-that is what the client's Details shows. `tool_summary` takes `cwd` and
-`home`; every adapter's state (`SessionCore`, `StreamState`) is given
-them at start and calls it through `summary()`.
+folder itself), else whole with the home folder as `~`.
+
+- **The folder** is the one the session started in (`StartSpec.cwd`),
+  its real path (`/tmp` is `/private/tmp` on a Mac), and the `cwd` of
+  the first init message when it is the same folder by another
+  spelling (or when no start folder was given, as in a replay). A later
+  init reports where a `cd` left the agent; it never joins, or
+  `/work/app/.env` and `/work/app/src/.env` would both read `.env`.
+- **What is left** after the folder never reads as an absolute or a
+  home path: `/work/app//etc/passwd` is `.//etc/passwd`,
+  `/work/app/~/.ssh/x` is `./~/.ssh/x`.
+- **Escapes:** a path is shown whole on one line, never stripped or
+  split; a newline, a tab, any other control or invisible format
+  character and the backslash are written as escapes (`\n`, `\x1b`,
+  `\u202e`, `\\`), so a path can never look like a shorter one.
+- **Which arguments:** `file_path`, `notebook_path` and `path`; Glob and
+  Grep show their pattern, then ` in <folder>` when the folder is not
+  the session's (a Glob pattern that is an absolute path is shortened
+  too). A Bash command's paths are never touched.
+- **A card** (`limit`, 160 characters) shows one line of a longer text
+  and says how many follow (`Bash · echo hi (+1 line)`). Past 160 a path
+  loses its middle (a third from the start and the rest from the end,
+  so the first folders and the file name stay), and a search loses the
+  end of its pattern, never its folder.
+- **An approval** (`limit=None`) is never cut and keeps a command's
+  lines, so it names exactly what Allow allows (`Allow Bash?\nBash ·
+  echo hi\nrm -rf ~/x`); the client wraps a long line and clips the
+  whole prompt. A Glob or Grep approval shows `Pattern:` and `Folder:`
+  on lines of their own, since " in " can sit inside either.
+
+Only the text changes: `tool.started`'s `input` keeps the whole path,
+and that is what the client's Details shows. `tool_summary` takes `cwd`,
+`home` and `limit`; every adapter's state (`SessionCore`,
+`StreamState`) is given the folder and home at start and calls it
+through `summary()`.
 
 ## Recording again for a new CLI version
 

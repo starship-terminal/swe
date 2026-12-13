@@ -458,7 +458,7 @@ class TestHelpers(unittest.TestCase):
 
     def test_summary_edits_redaction(self):
         self.assertEqual(wire.tool_summary("Bash", {"command": "ls\nrm x"}),
-                         "Bash · ls")
+                         "Bash · ls (+1 line)")
         self.assertEqual(wire.tool_summary("Task", None), "Task")
         self.assertTrue(wire.tool_summary(
             "Bash", {"command": "x" * 500}).endswith("…"))
@@ -2285,6 +2285,108 @@ class TestDisplayPath(unittest.TestCase):
         self.assertTrue(far.startswith("Glob · *.py in /x/"))
         self.assertTrue(far.endswith("/b/c"))
 
+    def test_a_cd_never_moves_the_folder_paths_are_shown_from(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/work/app", home="/h")
+        st.start_events(ALL_CAPS, "sid")
+        n = [0]
+
+        def prompts(*paths):
+            shown = []
+            for path in paths:
+                n[0] += 1
+                out = st.feed({"type": "control_request",
+                               "request_id": f"e{n[0]}",
+                               "request": {"subtype": "can_use_tool",
+                                           "tool_name": "Edit",
+                                           "input": {"file_path": path}}})
+                shown += [e["data"]["prompt"] for e in out.events
+                          if e["type"] == "approval.requested"]
+            return shown
+
+        def init(cwd):
+            st.feed({"type": "system", "subtype": "init", "cwd": cwd})
+
+        both = ("/work/app/.env", "/work/app/src/.env")
+        expect = ["Allow Edit?\nEdit · .env", "Allow Edit?\nEdit · src/.env"]
+        init("/work/app")  # the first init: the start folder
+        self.assertEqual(prompts(*both), expect)
+        init("/work/app/src")  # the agent ran `cd src`
+        self.assertEqual(prompts(*both), expect)
+        init("/work/app")  # and `cd ..`
+        self.assertEqual(prompts(*both), expect)
+        self.assertEqual(st.cwds, ["/work/app"])
+        self.assertEqual(st.summary("Grep", {"pattern": "k",
+                                             "path": "/work/app/src"}),
+                         "Grep · k in src")
+
+    def test_the_first_init_names_the_start_folder_only(self):
+        real = temp_dir(self) / "real"
+        real.mkdir()
+        link = temp_dir(self) / "link"
+        link.symlink_to(real)
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd=str(link))
+        st.start_events(ALL_CAPS, "sid")
+        st.feed({"type": "system", "subtype": "init",
+                 "cwd": os.path.realpath(real)})
+        self.assertEqual(st.cwds, [str(link), os.path.realpath(real)])
+        other = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                                 cwd="/work/app")
+        other.start_events(ALL_CAPS, "sid")
+        other.feed({"type": "system", "subtype": "init",
+                    "cwd": "/work/app/src"})
+        self.assertEqual(other.cwds, ["/work/app"])
+        bare = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS)
+        bare.start_events(ALL_CAPS, "sid")
+        bare.feed({"type": "system", "subtype": "init", "cwd": "/w"})
+        bare.feed({"type": "system", "subtype": "init", "cwd": "/w/sub"})
+        self.assertEqual(bare.cwds, ["/w"], "a replay takes the first only")
+
+    def test_an_approval_shows_the_whole_value(self):
+        st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
+                              cwd="/work/app", home="/Users/kai")
+        st.start_events(ALL_CAPS, "sid")
+        cases = (
+            ("Bash", {"command": "echo hi\nrm -rf ~/x"},
+             "Allow Bash?\nBash · echo hi\nrm -rf ~/x",
+             "Bash · echo hi (+1 line)"),
+            ("Bash", {"command": "cat <<'EOF' > a.txt\none\ntwo\nEOF"},
+             "Allow Bash?\nBash · cat <<'EOF' > a.txt\none\ntwo\nEOF",
+             "Bash · cat <<'EOF' > a.txt (+3 lines)"),
+            ("Write",
+             {"file_path": "/work/app/a\n/../../../Users/kai/.zshrc"},
+             "Allow Write?\nWrite · a\\n/../../../Users/kai/.zshrc",
+             "Write · a\\n/../../../Users/kai/.zshrc"),
+        )
+        for n, (tool, tool_input, prompt, card) in enumerate(cases):
+            with self.subTest(tool_input=tool_input):
+                out = st.feed({"type": "control_request",
+                               "request_id": f"w{n}",
+                               "request": {"subtype": "can_use_tool",
+                                           "tool_name": tool,
+                                           "input": tool_input}}).events
+                asked = [e["data"]["prompt"] for e in out
+                         if e["type"] == "approval.requested"]
+                self.assertEqual(asked, [prompt])
+                self.assertEqual(st.summary(tool, tool_input), card)
+        for raw, shown in (("/w/a\tb", "a\\tb"), ("/w/a\x1bb", "a\\x1bb"),
+                           ("/w/a\u202eb", "a\\u202eb"),
+                           ("/w/a\\nb", "a\\\\nb")):
+            self.assertEqual(wire.tool_summary("Read", {"file_path": raw},
+                                               cwd="/w"), f"Read · {shown}")
+
+    def test_what_is_left_never_reads_as_absolute_or_home(self):
+        show = wire.display_path
+        self.assertEqual(show("/work/app//etc/passwd", "/work/app", "/h"),
+                         ".//etc/passwd")
+        self.assertEqual(show("/work/app/~/.ssh/authorized_keys",
+                              "/work/app", "/h"),
+                         "./~/.ssh/authorized_keys")
+        self.assertEqual(show("/work/app/", "/work/app"), "./")
+        self.assertEqual(show("/work/app/~x", "/work/app"), "./~x")
+        self.assertEqual(show("/work/app/a~", "/work/app"), "a~")
+
     def test_a_search_approval_shows_pattern_and_folder_apart(self):
         st = wire.StreamState("k", clock=lambda: 1.0, caps=ALL_CAPS,
                               cwd="/w/proj", home="/h")
@@ -2406,9 +2508,15 @@ class TestPermissionModeValues(_FakeCase):
         self.assertEqual(plain, wire.PERMISSION_MODES)
         for argv in (["claude", "--dangerously-skip-permissions"],
                      ["claude", "--allow-dangerously-skip-permissions"],
-                     ["claude", "--permission-mode=bypassPermissions"]):
+                     ["claude", "--permission-mode=bypassPermissions"],
+                     ["claude", "--permission-mode", "bypassPermissions"]):
             self.assertIn(wire.BYPASS_MODE,
                           dict(wire.option_values(argv))["permission_mode"])
+        for argv in (["claude", "--permission-mode", "default",
+                      "bypassPermissions"],
+                     ["claude", "bypassPermissions", "--permission-mode"]):
+            self.assertNotIn(wire.BYPASS_MODE, dict(
+                wire.option_values(argv))["permission_mode"])
 
     def test_caps_carry_values_but_never_show_them(self):
         from swe.remote.adapters.base import check_option
