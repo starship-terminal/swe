@@ -413,6 +413,9 @@ struct WarpGateServiceBody: View {
             Facts(label: "Tools", value: service.toolsFact)
             Facts(label: "Calls", value: service.callsFact)
             Facts(label: "Last call", value: WarpGate.ago(service.lastCall) ?? "Never")
+            if service.runsPerSession {
+                Facts(label: "Copies", value: "One for each session that calls it")
+            }
         }
     }
 

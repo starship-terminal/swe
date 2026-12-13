@@ -118,6 +118,9 @@ class StandardMcpFormatHandler(McpFormatHandler):
 
         if raw.get("url"):
             out["url"] = raw["url"]
+        elif raw.get("serverUrl"):
+            # Antigravity's (and Windsurf's) name for a remote server's URL.
+            out["url"] = raw["serverUrl"]
         if "headers" in raw and isinstance(raw.get("headers"), dict):
             out["headers"] = dict(raw["headers"])
         if raw.get("type") == "sse" and out.get("url"):
@@ -310,6 +313,11 @@ def get_format_handler(format_name: str) -> McpFormatHandler:
 
 def normalize_server(cfg: dict) -> dict:
     """Normalize mixed tool formats to canonical standard MCP shape."""
+    if isinstance(cfg, dict) and not cfg.get("url") and cfg.get("serverUrl"):
+        # Antigravity's URL field, mapped before the format is picked: an
+        # entry that also has ``environment`` or ``type: http`` goes to the
+        # opencode parser, which knows only ``url``.
+        cfg = {**{k: v for k, v in cfg.items() if k != "serverUrl"}, "url": cfg["serverUrl"]}
     if isinstance(cfg, dict) and (
         isinstance(cfg.get("command"), list)
         or "environment" in cfg

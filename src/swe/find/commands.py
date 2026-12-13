@@ -653,6 +653,16 @@ def _path_budget(used: int = 34) -> int:
     return max(16, terminal_width() - used)
 
 
+def _is_retired(path: Path) -> bool:
+    from swe.mcp.cli import retired_configs
+
+    try:
+        real = path.resolve()
+        return any(real == row["path"].resolve() for row in retired_configs())
+    except (OSError, RuntimeError):
+        return False
+
+
 def _summarise_mcps(hub, total: int, views, configs, unregistered, stray) -> None:
     """Section tallies for `swe find mcps`."""
     from swe.find.mcps import PREFIX_UNFILED
@@ -786,6 +796,10 @@ def cmd_find_mcps(args=None, root_flag: bool = False, scope: str = "global",
     # The registered config paths above say how far a sync got. The disk
     # scan is where a config nobody registered hides.
     configs = scan_configs(home, scope=scope)
+    # A config file its harness stopped reading (Antigravity's old
+    # ~/.gemini/antigravity/mcp_config.json) is never adopted from, so its
+    # leftovers are not unmanaged servers: `swe mcp sync` names them.
+    configs = [cfg for cfg in configs if not _is_retired(cfg.path)]
     stray = unmanaged(home, hub.servers, scope=scope, configs=configs)
     # Compare resolved paths, not harness names: ~/.factory/mcp.json is read
     # under the name "droid", and ~/.gemini has four config files of which
