@@ -222,8 +222,21 @@ class SignInSubprocessTest(unittest.TestCase):
         proc = subprocess.Popen([sys.executable, "-m", "swe.mcp", "gateway", *args],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env=self.env())
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.addCleanup(self.stop, proc)
         return proc
+
+    @staticmethod
+    def stop(proc: subprocess.Popen) -> None:
+        """After a failed test: SIGTERM, which swe passes to warp-gate, so
+        neither outlives the test; SIGKILL only if that does not work."""
+        if proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def wait_for(self, path: pathlib.Path, timeout: float = 30) -> None:
         deadline = time.monotonic() + timeout
