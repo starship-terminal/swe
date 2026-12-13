@@ -895,8 +895,8 @@ class Snapshot:
     entries: dict[str, Entry]
     # When it was taken (``time.time_ns()``): what a file's birth time
     # is held against. No file made before then is born after it, and
-    # the scan returns only once no file made from then on is born at
-    # or before it (``Checkpoints._settle``).
+    # the scan waits (``Checkpoints._settle``), before it reads any
+    # file, until no file made from then on is born at or before it.
     t: int
     # What the listing saw and left out (``Listing.hidden``).
     hidden: list[str] | None = None
@@ -1610,6 +1610,9 @@ class Checkpoints:
         hidden = None if listing.hidden is None else list(listing.hidden)
         cache = self._cache_map()
         t = time.time_ns()
+        # Before any file is read, not after: an edit someone makes
+        # while this waits is then in the snapshot, not the turn's.
+        self._settle(t)
         entries: dict[str, Entry] = {}
         new_bytes = 0
         folders = _Folders(self.root)
@@ -1642,7 +1645,6 @@ class Checkpoints:
         self.store.save_cache(cache)
         if hidden is not None and len(hidden) > HIDDEN_MAX:
             hidden = None
-        self._settle(t)
         return Snapshot(entries, t, hidden)
 
     def _settle(self, t: int) -> None:
@@ -1651,8 +1653,8 @@ class Checkpoints:
         the snapshot. Without it, on Linux, a file made within a timer
         tick of the snapshot is born before ``t`` and a restore keeps
         it as possibly older (an Undo right after a restore kept files
-        the restore had just brought back). Most snapshots wait for
-        nothing: saving their cache takes longer than a tick."""
+        the restore had just brought back). The wait is what is left
+        of the tick ``t`` was read in: 10 ms at the very most."""
         end = time.monotonic() + SETTLE_S
         while self.stamp() <= t and time.monotonic() < end:
             time.sleep(SETTLE_STEP_S)

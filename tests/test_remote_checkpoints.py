@@ -431,6 +431,26 @@ class TestFileClock(CpCase):
         self.assertEqual(len(seen), 6)
         self.assertGreater(seen[-1], snap.t)
 
+    def test_an_edit_made_while_a_snapshot_waits_is_in_the_snapshot(self):
+        # The wait comes before any file is read. After, an edit made
+        # in it would be missing from the before state and count as
+        # the turn's: a restore would overwrite it.
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        seen: list[int] = []
+
+        def stamp() -> int:
+            if not seen:
+                self.put("a.txt", "someone else, meanwhile\n")
+            seen.append(0 if len(seen) < 3 else time.time_ns() + 10**9)
+            return seen[-1]
+        cp.stamp = stamp
+        cid, changes = self.turn(cp, "t1", lambda: None)
+        self.assertEqual(changes["files"], [])
+        held = cp.store.load_entries(cp.store.row_for(cid)["n"])
+        self.assertEqual(held["a.txt"].d, sha(b"someone else, meanwhile\n"))
+        self.assertEqual(self.refused(cp, cid).code, "nothing")
+
     def test_a_file_clock_that_never_passes_is_not_waited_for_forever(self):
         self.put("a.txt", "a\n")
         cp = self.points()
