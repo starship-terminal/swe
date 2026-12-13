@@ -77,7 +77,8 @@ struct WarpGateAccountSection: View {
     private func disabled(_ button: WarpGateAccount.Button) -> Bool {
         switch button {
         case .cancel: running?.cancelling == true
-        case .openPage: running?.url == nil
+        // The attempt is ending: its page is no use any more.
+        case .openPage: running?.url == nil || running?.cancelling == true
         case .signIn, .signInAgain, .signOut, .tryAgain: waiting
         }
     }
@@ -141,8 +142,9 @@ enum WarpGateDebug {
         let raw = ProcessInfo.processInfo.environment["SWE_WG_STATE"] ?? ""
         var parts: [String: String] = [:]
         for piece in raw.split(separator: ",") {
-            let pair = piece.split(separator: ":", maxSplits: 1).map(String.init)
-            parts[pair[0]] = pair.count > 1 ? pair[1] : ""
+            let pair = piece.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let key = pair.first, !key.isEmpty else { continue }
+            parts[key] = pair.count > 1 ? pair[1] : ""
         }
         return parts
         #else

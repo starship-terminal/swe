@@ -81,8 +81,8 @@ struct McpWarpGateView: View {
         guard start else { return }
         let id = service.id
         Task {
-            await model.signIn(id, swe: app.swe)
-            if model.signIns[id]?.outcome == .signedIn, let owed = model.owed, owed.service == id {
+            let outcome = await model.signIn(id, swe: app.swe)
+            if outcome == .signedIn, let owed = model.owed, owed.service == id {
                 change = owed
             }
         }

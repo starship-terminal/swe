@@ -1193,6 +1193,13 @@ public struct WarpGateSyncLine: Equatable, Sendable, Identifiable {
         if !target.skipped.isEmpty {
             notes.append(verb("keeps", "kept") + " its own \(list(target.skipped))")
         }
+        // The allow rules for warp-gate's reads and writes (G36).
+        if let rules = target.permissions {
+            func count(_ n: Int) -> String { "\(n) allow \(n == 1 ? "rule" : "rules")" }
+            if !rules.added.isEmpty { parts.append(verb("adds", "added") + " " + count(rules.added.count)) }
+            if !rules.removed.isEmpty { parts.append(verb("removes", "removed") + " " + count(rules.removed.count)) }
+            if let path = rules.unwritable { notes.append("cannot write its allow rules in \(path)") }
+        }
         let all = parts + notes
         let sentence = all.isEmpty ? "no change" : all.joined(separator: "; ")
         return WarpGateSyncLine(harness: target.name,
@@ -1520,6 +1527,15 @@ public final class WarpGateModel {
                 // still leaves the change owed, and "Finish the sync" shows
                 // its gateway-only preview with the box again.
                 report = try await sync(for: change, dryRun: false, swe: swe, catchUp: catchUp)
+                // A rule file that could not be written still holds the
+                // old rules: the sync stays owed until it can be.
+                let stuck = report?.targets.filter { $0.permissions?.unwritable != nil } ?? []
+                if !stuck.isEmpty {
+                    await load(swe: swe)
+                    throw WarpGateFailure(message: stuck.map {
+                        "\(HarnessMark($0.name).name) could not write its allow rules in \($0.permissions?.unwritable ?? "")."
+                    }.joined(separator: " ") + " Make the file writable, then finish the sync.")
+                }
                 owed = nil
             }
             await load(swe: swe)
@@ -1555,10 +1571,7 @@ public final class WarpGateModel {
     /// would leave the narrowed debt standing for both.
     @discardableResult
     public func setExpose(_ service: String, expose: String, swe: SweClient) async throws -> WarpGateChange? {
-        // Unknown counts as one entry: the reply may name a sync.
-        try await set(mayOwe: status.map { $0.enabled && mode == WarpGate.single } ?? true, swe: swe) {
-            try await swe.gatewaySet(service: service, expose: expose)
-        }
+        try await set(swe: swe) { try await swe.gatewaySet(service: service, expose: expose) }
     }
 
     /// A service's reads or writes (allow, ask or off), through `swe mcp
@@ -1567,23 +1580,24 @@ public final class WarpGateModel {
     @discardableResult
     public func setPermission(_ service: String, kind: WarpGateToolKind, to value: WarpGatePermission,
                               swe: SweClient) async throws -> WarpGateChange? {
-        // Unknown counts as on: the reply may name a sync.
-        try await set(mayOwe: status?.enabled ?? true, swe: swe) {
-            try await swe.gatewaySet(service: service, kind: kind, to: value)
-        }
+        try await set(swe: swe) { try await swe.gatewaySet(service: service, kind: kind, to: value) }
     }
 
     /// One `swe mcp gateway set`, owing the allow-rules sync its reply
-    /// names. `mayOwe`: the reply may name one, so it is owed from the
-    /// start, in case the reply is lost (a timeout), as for a share.
-    private func set(mayOwe: Bool, swe: SweClient,
+    /// names. The sync is owed from the start, in case the reply is lost
+    /// (a timeout): swe decides from the settings it reads after the
+    /// write, which this app's last read may not match (the gateway
+    /// turned on, or the mode changed, elsewhere), and a retry of the same
+    /// value changes nothing, so names no sync. A reply that names none
+    /// gives the earlier debt back.
+    private func set(swe: SweClient,
                      _ call: () async throws -> WarpGateSetResult) async throws -> WarpGateChange? {
         try beginWrite()
         if let owed, owed.service != nil { throw WarpGateFailure(message: Self.finishFirst) }
         applying = true
         defer { applying = false }
         let before = owed
-        if mayOwe, owed == nil { owed = .syncRules }
+        if owed == nil { owed = .syncRules }
         do {
             let result = try await call()
             if result.sync == nil { owed = before } else if owed == nil { owed = .syncRules }
@@ -1703,6 +1717,9 @@ public final class WarpGateModel {
     /// so its declared state and reason stay up.
     public private(set) var signIns: [String: WarpGateSignInRun] = [:]
     private var interrupters: [String: SignInInterrupter] = [:]
+    /// Runs the sheet let go of (`clearSignIn`) while their process was
+    /// still ending: not shown again.
+    private var dismissed: Set<String> = []
 
     /// A sign-in or sign-out is running for some service, until its swe
     /// process is over (a run reads as ended at its state line, a moment
@@ -1716,15 +1733,20 @@ public final class WarpGateModel {
     /// steps in `signIns[id]`, then reads the services again. A sign-in
     /// writes only warp-gate's sign-in file, never the hub or a harness
     /// file, so it does not wait for other changes, nor they for it.
-    public func signIn(_ service: String, action: WarpGateSignInAction = .login, swe: SweClient) async {
+    /// Returns how this run ended, whatever the sheet did with its record
+    /// meanwhile; nil when it was refused because another one runs.
+    @discardableResult
+    public func signIn(_ service: String, action: WarpGateSignInAction = .login,
+                       swe: SweClient) async -> WarpGateSignInRun.Outcome? {
         if let running = signingIn {
             var refused = WarpGateSignInRun(action: action, service: service)
             refused.fail(running == service
                          ? "A sign-in for it is already running."
                          : "A sign-in for \(running) is still running. Try again when it is done.")
             if running != service { signIns[service] = refused }
-            return
+            return nil
         }
+        dismissed.remove(service)
         var run = WarpGateSignInRun(action: action, service: service)
         signIns[service] = run
         let interrupter = SignInInterrupter()
@@ -1743,7 +1765,7 @@ public final class WarpGateModel {
         for await event in events {
             run.apply(event)
             run.cancelling = signIns[service]?.cancelling ?? false
-            signIns[service] = run
+            if !dismissed.contains(service) { signIns[service] = run }
         }
         let outcome = await process.value
         run.cancelling = signIns[service]?.cancelling ?? false
@@ -1755,10 +1777,12 @@ public final class WarpGateModel {
         // Only this run's own entries: nothing else can have replaced them
         // while its process ran, but a later change must not be undone.
         if interrupters[service] === interrupter {
-            signIns[service] = run
+            if !dismissed.contains(service) { signIns[service] = run }
             interrupters[service] = nil
+            dismissed.remove(service)
         }
         await load(swe: swe)
+        return run.outcome
     }
 
     /// Cancel: swe passes SIGINT to warp-gate, which ends the run
@@ -1773,7 +1797,11 @@ public final class WarpGateModel {
     /// Forgets a run that is over, so the Account section reads the
     /// service list's word again. A running one stays.
     public func clearSignIn(_ service: String) {
-        if signIns[service]?.ended == true { signIns[service] = nil }
+        guard signIns[service]?.ended == true else { return }
+        signIns[service] = nil
+        // Its process may still be ending: what it reports last stays
+        // let go of too.
+        if interrupters[service] != nil { dismissed.insert(service) }
     }
 
     /// Connects or disconnects one harness, which syncs it, and reads the

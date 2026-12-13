@@ -173,9 +173,8 @@ struct WarpGateServiceSheet: View {
         let id = service.id
         failure = nil
         Task {
-            await model.signIn(id, action: action, swe: app.swe)
-            if action == .login, model.signIns[id]?.outcome == .signedIn,
-               let owed = model.owed, owed.service == id {
+            let outcome = await model.signIn(id, action: action, swe: app.swe)
+            if action == .login, outcome == .signedIn, let owed = model.owed, owed.service == id {
                 preview(owed)
             }
         }

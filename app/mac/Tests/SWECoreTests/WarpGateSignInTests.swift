@@ -78,6 +78,19 @@ import Testing
         #expect(result.state == WarpGateSignInResult.signedIn)
     }
 
+    @Test func oddNumbersAndAnOddServiceDoNotCostTheEvent() {
+        #expect(WarpGateSignInEvent.parse(#"{"event": "url", "url": "https://a.example.test/x", "timeout_s": 1e20}"#)
+                == .url(URL(string: "https://a.example.test/x")!, timeoutSeconds: nil))
+        guard case .state(let result)? = WarpGateSignInEvent.parse(
+            #"{"event": "state", "data": {"state": "signed in", "service": 7, "steps": [{"id": "a", "title": "A", "status": "done"}, 3]}}"#)
+        else {
+            Issue.record("the state line was dropped")
+            return
+        }
+        #expect(result.state == WarpGateSignInResult.signedIn && result.service == "")
+        #expect(result.steps.map(\.id) == ["a"])
+    }
+
     @Test func aRunStoppedBeforeWarpGateSaidSoReadsStopped() {
         var early = WarpGateSignInRun(action: .login, service: "s")
         early.end(status: 130, stderr: "")
@@ -600,6 +613,87 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         #expect(model2.owed == nil)
     }
 
+    @Test func aRunTheSheetLetGoOfIsNotShownAgain() async throws {
+        let runner = SignInRunner(rules: rules(signedIn: false),
+                                  lines: try WarpGateSignInTests.lines("swe-mcp-gateway-login-events"), hold: true)
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        let running = Task { await model.signIn("pd__wispr", swe: swe) }
+        var waited = 0
+        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 500 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        // Running: clearing it does nothing.
+        model.clearSignIn("pd__wispr")
+        #expect(model.signIns["pd__wispr"] != nil)
+        model.cancelSignIn("pd__wispr")
+        let outcome = await running.value
+        // The outcome comes back whatever happens to the record.
+        #expect(outcome == .stopped)
+        model.clearSignIn("pd__wispr")
+        #expect(model.signIns["pd__wispr"] == nil)
+    }
+
+    @Test func allowRuleChangesShowInThePreviewAndAnUnwritableFileKeepsTheDebt() async throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let target = try decoder.decode(McpSyncReport.Target.self, from: Data(#"""
+            {"name": "claude", "added": [], "updated": [], "skipped": [], "pruned": [],
+             "permissions": {"added": ["mcp__warp-gate__call_read_tool"], "removed": ["a", "b"],
+                             "unwritable": "/Users/me/.claude/settings.json", "unindexed": []}}
+            """#.utf8))
+        #expect(target.permissions == .init(added: ["mcp__warp-gate__call_read_tool"], removed: ["a", "b"],
+                                            unwritable: "/Users/me/.claude/settings.json"))
+        let line = WarpGateSyncLine.of(target, dryRun: true)
+        #expect(line.text == "Adds 1 allow rule; removes 2 allow rules; cannot write its allow rules in /Users/me/.claude/settings.json")
+        #expect(line.changes)
+        // A rules-only change is a change, and part of what confirm compares.
+        #expect(target != McpSyncReport.Target(name: "claude"))
+
+        let set = #"""
+            {"schema": 1, "data": {"service": "pd__wispr", "expose": "on_demand", "reads": "ask", "writes": "ask",
+             "changed": ["reads"], "sync": "swe mcp sync swe --all --gateway-only"}}
+            """#
+        let report = #"""
+            {"schema": 1, "data": {"source": "swe", "dry_run": DRY, "selected": [], "gateway_only": true,
+             "targets": [{"name": "claude", "added": [], "updated": [], "skipped": [], "pruned": [],
+                          "permissions": {"added": [], "removed": ["a"], "unwritable": "/Users/me/.claude/settings.json"}}]}}
+            """#
+        let runner = ScriptedRunner(rules(signedIn: true) + [
+            (["mcp", "gateway", "set"], Self.ok(set)),
+            (["mcp", "sync", "swe", "--all", "--gateway-only", "--dry-run"], Self.ok(report.replacingOccurrences(of: "DRY", with: "true"))),
+            (["mcp", "sync", "swe", "--all", "--gateway-only"], Self.ok(report.replacingOccurrences(of: "DRY", with: "false"))),
+        ])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        #expect(try await model.setPermission("pd__wispr", kind: .reads, to: .ask, swe: swe) == .syncRules)
+        let preview = try await model.preview(.syncRules, swe: swe)
+        await #expect(throws: WarpGateFailure.self) {
+            try await model.apply(.syncRules, approved: preview, swe: swe)
+        }
+        #expect(model.owed == .syncRules)
+    }
+
+    @Test func aLostSetReplyOwesTheRulesSyncWhateverTheLastRead() async throws {
+        // The last read says the gateway is off; the set's reply is lost.
+        let off = #"""
+            {"schema": 1, "data": {"enabled": false, "port": 8478, "mode": "per_server", "endpoint": "http://127.0.0.1:8478/mcp",
+             "binary": "/usr/local/bin/warp-gate", "installed": true, "reachable": false, "error": null, "servers": []}}
+            """#
+        let runner = ScriptedRunner([(["mcp", "gateway", "status"], Self.ok(off)),
+                                     (["mcp", "gateway", "services"], Self.ok(Self.services(signedIn: true))),
+                                     (["mcp", "gateway", "set"], CommandResult(status: 1, stdout: Data(), stderr: "timed out"))])
+        let model = WarpGateModel()
+        let swe = SweClient(runner: runner)
+        await model.load(swe: swe)
+        await #expect(throws: (any Error).self) {
+            try await model.setPermission("pd__wispr", kind: .writes, to: .off, swe: swe)
+        }
+        #expect(model.owed == .syncRules)
+    }
+
     @Test func addingASignInServiceSkipsTheSignInForTheSheetToRun() async throws {
         let added = #"""
             {"schema": 1, "data": {"id": "pd__granola", "source": "builtin", "on": true, "keys": [], "dir": null,
@@ -628,7 +722,9 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             echo '{"event": "start", "action": "login", "service": "pd__wispr", "steps": [{"id": "browser", "n": 1, "title": "Sign in in your browser"}]}'
             printf '{"event": "url", "url": "https://auth.example.test/a", '
             echo '"timeout_s": 300}'
-            while :; do sleep 0.05; done
+            i=0
+            while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+            exit 3
             """#.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let runner = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])

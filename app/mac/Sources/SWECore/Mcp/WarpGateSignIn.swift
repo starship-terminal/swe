@@ -207,10 +207,10 @@ public struct WarpGateSignInResult: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rows: [LossyRow<Step>]? = (try? c.decodeIfPresent([LossyRow<Step>].self, forKey: .steps)) ?? nil
         self.init(state: try c.decode(String.self, forKey: .state),
-                  service: try c.decodeIfPresent(String.self, forKey: .service) ?? "",
-                  steps: (try? c.decodeIfPresent([LossyRow<Step>].self, forKey: .steps))?
-                      .flatMap { $0.compactMap(\.value) } ?? [],
+                  service: ((try? c.decodeIfPresent(String.self, forKey: .service)) ?? nil) ?? "",
+                  steps: rows?.compactMap(\.value) ?? [],
                   lines: (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? [],
                   retry: try? c.decodeIfPresent(String.self, forKey: .retry),
                   signedInAt: try? c.decodeIfPresent(Int.self, forKey: .signedInAt))
@@ -271,7 +271,8 @@ public enum WarpGateSignInEvent: Equatable, Sendable {
             status = field(.status)
             detail = field(.detail)
             url = field(.url)
-            timeoutS = field(.timeoutS) ?? (field(.timeoutS) as Double?).map { Int($0) }
+            // 299.5 reads as 299; a number no Int holds, as none.
+            timeoutS = field(.timeoutS) ?? (field(.timeoutS) as Double?).flatMap { Int(exactly: $0.rounded(.towardZero)) }
             data = field(.data)
         }
     }
