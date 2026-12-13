@@ -1569,10 +1569,13 @@ class Checkpoints:
         self._last = (n, entries)
         return entries
 
-    def scan(self, *, budget: bool = True) -> Snapshot | Skipped:
+    def scan(self, *, budget: bool = True, settle: bool = True
+             ) -> Snapshot | Skipped:
         """A snapshot of the folder as it is now, its new contents
         stored. With ``budget`` it gives up (``Skipped``) past the time
-        or byte budget; never past ``max_files`` either way."""
+        or byte budget; never past ``max_files`` either way. With
+        ``settle`` it is one a restore may go back to (a ``before`` or
+        ``pre`` state): it waits for the file clock (:meth:`_settle`)."""
         if not os.path.isdir(self.root):
             return Skipped("missing", "No checkpoint: the working folder "
                            "is gone.")
@@ -1612,7 +1615,8 @@ class Checkpoints:
         t = time.time_ns()
         # Before any file is read, not after: an edit someone makes
         # while this waits is then in the snapshot, not the turn's.
-        self._settle(t)
+        if settle:
+            self._settle(t)
         entries: dict[str, Entry] = {}
         new_bytes = 0
         folders = _Folders(self.root)
@@ -1841,7 +1845,10 @@ class Checkpoints:
         _turn, cid, start = before
         old = start.entries
         try:
-            got = self.scan(budget=False)
+            # No restore goes back to an ``after`` state, so nothing is
+            # held against its time: it reads the files at once, and an
+            # edit made after the turn ended is not taken for the turn's.
+            got = self.scan(budget=False, settle=False)
         except OSError:
             logger.exception("checkpoint scan at turn end failed")
             return None

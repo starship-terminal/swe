@@ -451,6 +451,25 @@ class TestFileClock(CpCase):
         self.assertEqual(held["a.txt"].d, sha(b"someone else, meanwhile\n"))
         self.assertEqual(self.refused(cp, cid).code, "nothing")
 
+    def test_the_snapshot_at_a_turns_end_does_not_wait(self):
+        # No restore goes back to an after state, so it has no need of
+        # the wait, and an edit made right after the turn ended must
+        # not sit in a wait and be taken for the turn's.
+        self.put("a.txt", "a\n")
+        cp = self.points()
+        info = cp.before_turn()
+        cp.commit_before("t1")
+        self.put("a.txt", "b\n")
+        looks: list[int] = []
+        cp.stamp = lambda: looks.append(1) or 0
+        self.assertEqual([f["path"] for f in cp.after_turn("t1")["files"]],
+                         ["a.txt"])
+        self.assertEqual(looks, [])
+        # The restore's own pre snapshot does wait.
+        cp.stamp = lambda: looks.append(1) or time.time_ns() + 10**9
+        cp.prepare(info["checkpoint_id"])
+        self.assertEqual(looks, [1])
+
     def test_a_file_clock_that_never_passes_is_not_waited_for_forever(self):
         self.put("a.txt", "a\n")
         cp = self.points()

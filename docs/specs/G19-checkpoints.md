@@ -93,7 +93,7 @@ time (macOS `st_birthtime`, Linux `statx`) is a second guard on top, never the r
 birth time is not after the checkpoint is kept too, and so is one whose birth time cannot be read. Linux stamps
 files from `CLOCK_REALTIME_COARSE`, which moves once a timer tick and reads up to a tick (1 to 10 ms) behind
 `time.time_ns()`, the checkpoint's time: a file made within a tick after a checkpoint would be born before it. So
-a snapshot, once it has listed the folder and read its time, waits until that clock has passed it (`_settle`, what
+a snapshot a restore may go back to (`before`, `pre`), once it has listed the folder and read its time, waits until that clock has passed it (`_settle`, what
 is left of the tick, given up after 250 ms) and only then reads the files: every file made after a checkpoint is
 born after it, no file made before one is, and an edit made during the wait is in the snapshot. A path the
 snapshot listed and could not look at (its folder may be listed and not searched) is unseen, not absent.
