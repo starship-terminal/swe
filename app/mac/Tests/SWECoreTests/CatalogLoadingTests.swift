@@ -193,6 +193,23 @@ extension HubStubbed {
         #expect(hub.overlay["claude:a"]?.title == "Mine")
     }
 
+    @Test func aKeptRowKeepsItsReadMark() async throws {
+        let hub = try local()
+        let answers = Mutex<[(Int, Data)]>([
+            (200, Data(#"{"sessions": [{"key": "claude:a", "unread": true, "last_active_at": 5}]}"#.utf8)),
+            (200, Data(#"{"sessions": [], "loading_harnesses": ["claude"]}"#.utf8)),
+        ])
+        HubStub.requests = []
+        HubStub.handler = { _ in answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
+        hub.catalogRetryDelays = []
+        await hub.refreshKeys()
+        // Read here: a mark covers the activity the hub still calls unread.
+        hub.unread.mark("claude:a", activity: 5, now: 10)
+        await hub.refreshKeys()
+        #expect(hub.unread.marks["claude:a"] == 10)
+        #expect(!hub.unread.isUnread("claude:a", serverUnread: true, lastActiveAt: 5))
+    }
+
     @Test func itKeepsAskingUntilTheHubHasReadEverything() async throws {
         let hub = try local()
         let asks = Mutex(0)

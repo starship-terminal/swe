@@ -573,18 +573,20 @@ def merge_remote_rows(
         stored.get("loading_since"), dict) else {}
     since = {h: float(at) for h, at in since.items()
              if isinstance(at, (int, float))}
-    # A harness keeps the time it began loading through "*" (nothing
-    # read) and back: a satellite moving between the two must not start
-    # its 10 minutes over.
-    if "*" in (loading or []):
-        loading_since = dict(since)
-        loading_since["*"] = min(since.values(), default=now)
-    else:
-        loading_since = {
-            h: since.get(h, since.get("*", now)) for h in (loading or [])
-        }
-    keep = {h for h in (loading or [])
-            if now - loading_since.get(h, now) <= KEEP_FAILED_S}
+    # Each harness has its own 10 minutes, kept through "*" (nothing
+    # read) and back: under "*" every harness the stored rows hold is
+    # loading, each from when it began (now, for one read until now).
+    loading = list(loading or [])
+    if "*" in loading:
+        loading = sorted({
+            protocol.split_remote_key(str(r.get("key") or ""))[0]
+            .partition(":")[0]
+            for r in (stored.get("rows") if isinstance(
+                stored.get("rows"), list) else []) if isinstance(r, dict)
+        } | {h for h in loading if h != "*"})
+    loading_since = {h: since.get(h, now) for h in loading}
+    keep = {h for h in loading
+            if now - loading_since[h] <= KEEP_FAILED_S}
     if keep:
         out += _stored_rows_of(stored, machine_id, keep,
                                {row["key"] for row in out})

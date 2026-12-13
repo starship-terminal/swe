@@ -206,7 +206,9 @@ class TestRemoteCatalog(unittest.TestCase):
             {"key": "claude:a"}, {"key": "codex:x"}])
         catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
         path, stored = self._stored()
-        stored["loading_since"]["*"] -= 540
+        self.assertEqual(sorted(stored["loading_since"]), ["claude", "codex"])
+        stored["loading_since"] = {
+            h: at - 540 for h, at in stored["loading_since"].items()}
         path.write_text(json.dumps(stored))
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
@@ -221,6 +223,20 @@ class TestRemoteCatalog(unittest.TestCase):
         path.write_text(json.dumps(stored))
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
                                       loading=["claude"])
+        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+                         ["codex:x@m1"])
+
+    def test_under_nothing_read_each_harness_has_its_own_ten_minutes(self):
+        # claude has failed for longer than ten minutes; codex was read
+        # just now. A restart ("*") drops claude's rows, not codex's.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
         self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
                          ["codex:x@m1"])
 

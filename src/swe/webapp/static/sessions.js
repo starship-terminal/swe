@@ -86,7 +86,13 @@ async function renderSessions(_id, rescan = false) {
   const mark = pinLedger.clock;
   // The strip is an extra: its read never holds up the list, and a
   // failed one just hides the strip.
-  const machinesRead = api("/v1/machines");
+  // Taken whatever the list read answers, a hub still reading included,
+  // so the strip comes back with the list.
+  api("/v1/machines").then((m) => {
+    if (gen !== sessionsPage.gen) return;
+    sessionsPage.machines = m && m.status === 200 && m.data ? m.data.machines || [] : null;
+    repaintAround(gen);
+  });
   const { status, data } = await api(`/v1/app/sessions${rescan ? "?rescan=1" : ""}`);
   if (gen !== sessionsPage.gen) return;
   if (status === 401) return renderGate();
@@ -107,11 +113,6 @@ async function renderSessions(_id, rescan = false) {
   paintSessions();
   scheduleTranscriptSearch();
   askAgainWhileLoading(gen, loading);
-  machinesRead.then((m) => {
-    if (gen !== sessionsPage.gen) return;
-    sessionsPage.machines = m && m.status === 200 && m.data ? m.data.machines || [] : null;
-    if (onSessionsList()) repaintKeepingFocus();
-  });
 }
 
 /* #/sessions?chat=<key>: the session view (pages/session-frame.js) when
@@ -376,15 +377,23 @@ async function refreshWhileLoading(gen) {
   }
   if (status !== 200 || !data) return askAgainWhileLoading(gen, loadingHarnesses(sessionsPage.data));
   const loading = takeSessions(data, mark);
+  repaintAround(gen);
+  askAgainWhileLoading(gen, loading);
+}
+
+/* Repaints the list keeping the search box's focus, once there is a list
+ * on screen to repaint. An open details sheet lives in the panel, so the
+ * repaint waits for it to close. */
+function repaintAround(gen) {
+  if (!onSessionsList() || !sessionsPage.data) return;
   const sheet = document.getElementById("session-sheet");
   if (sheet && sheet.open) {
     sheet.addEventListener("close", () => {
       if (gen === sessionsPage.gen && onSessionsList()) repaintKeepingFocus();
     }, { once: true });
-  } else {
-    repaintKeepingFocus();
+    return;
   }
-  askAgainWhileLoading(gen, loading);
+  repaintKeepingFocus();
 }
 
 function loadingNote(d) {

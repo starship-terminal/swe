@@ -115,6 +115,20 @@ class TestSessionsWhileLoading(unittest.TestCase):
             return { whileOpen, afterClose: paints };""")
         self.assertEqual(out, {"whileOpen": 0, "afterClose": 1})
 
+    def test_the_machine_strip_comes_back_after_a_hub_that_read_nothing(self):
+        out = self.run_js(self._page() + """
+            sessionsHeader = () => ""; sessionsSkeleton = () => "";
+            nextRead = (path) => path === "/v1/machines"
+              ? { status: 200, data: { machines: [{ id: "m1" }, { id: "m2" }] } }
+              : { status: 503, data: { error: { code: "catalog_loading" } } };
+            await renderSessions(null);
+            await new Promise((r) => setImmediate(r));
+            return { machines: sessionsPage.machines, loading: sessionsPage.data.loading_harnesses,
+                     timers: timers.length };""")
+        self.assertEqual(out["machines"], [{"id": "m1"}, {"id": "m2"}])
+        self.assertEqual(out["loading"], ["*"])
+        self.assertEqual(out["timers"], 1)
+
     def test_the_page_says_the_hub_is_still_reading(self):
         out = self.run_js("""
             return [loadingNote({ loading_harnesses: ["*"] }),

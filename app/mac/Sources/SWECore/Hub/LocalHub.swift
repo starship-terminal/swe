@@ -304,7 +304,7 @@ public final class LocalHub {
                 }
             }
             metaLog.removeAll { $0.at <= metaMark }
-            unread.reconcile(rows)
+            unread.reconcile(list.sessions, keeping: Set(rows.map(\.key)).subtracting(listed))
             overlay = read
             if list.loadingHarnesses.isEmpty {
                 catalogRetriesLeft = nil

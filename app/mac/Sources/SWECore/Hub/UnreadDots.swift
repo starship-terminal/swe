@@ -66,11 +66,14 @@ public struct UnreadTracker: Equatable, Sendable {
 
     /// A fresh list read: a mark goes once the hub has caught up (its
     /// row reads as read), once the row has moved past it (new activity
-    /// since, which a dot should show), or with the row itself.
-    public mutating func reconcile(_ rows: [HubSessionRow]) {
+    /// since, which a dot should show), or with the row itself. The marks
+    /// of `keeping` stay as they are: rows the read didn't list (their
+    /// harness is still loading on the hub), so it says nothing of them.
+    public mutating func reconcile(_ rows: [HubSessionRow], keeping: Set<String> = []) {
         guard !marks.isEmpty else { return }
         let byKey = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { _, newest in newest })
         marks = marks.filter { key, mark in
+            if keeping.contains(key) { return true }
             guard let row = byKey[key], row.unread == true else { return false }
             return mark >= (row.lastActiveAt ?? 0)
         }
