@@ -164,6 +164,7 @@ function useRoom(
       boxMin: BOX_LINE_PX,
       list: list?.scrollHeight ?? 0,
       listCap: list?.getAttribute("data-editing") === "true" ? 288 : 176,
+      editing: list?.getAttribute("data-editing") === "true",
       strip: queued ? STRIP_PX : 0,
       barRow,
     });

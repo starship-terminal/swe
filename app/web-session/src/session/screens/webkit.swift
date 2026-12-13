@@ -47,13 +47,14 @@ let checks: [Check] = [
     room("room-plan-q1-open-long-draft-390x753-kb336", "q1-open", "plan", 390, 753, 336, 34, "long"),
     room("room-tool-q8-open-long-draft-390x844-kb336", "q8-open", "tool", 390, 844, 336, 34, "long"),
     room("room-choice6-q8-open-390x753-kb336", "q8-open", "choice6", 390, 753, 336, 34, "empty"),
+    room("room-edit-plan-375x603-kb260", "q1-open", "edit", 375, 603, 260, 0, "one"),
     room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, nil),
     room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, nil),
 ]
 
 /** The scene a room state is built over: the plan ones start from the plan approval (as layout-checks.js's sceneFor). */
 func sceneFor(_ request: String) -> String {
-    ["plan", "error-plan", "orphan", "send-menu"].contains(request) ? "plan-approval" : "composer-empty"
+    ["plan", "error-plan", "orphan", "edit", "send-menu"].contains(request) ? "plan-approval" : "composer-empty"
 }
 
 /** A named cell of the room grid: a state at one size, keyboard (kb), home indicator (safe) and draft. */
@@ -170,13 +171,23 @@ final class Runner: NSObject {
                 failed = true
                 continue
             }
-            _ = await eval("await window.__layout.setup(\"\(tray)\", \"\(request)\"); return 1")
+            // A setup or a check that throws is a failure, never an empty result.
+            let made = await eval("await window.__layout.setup(\"\(tray)\", \"\(request)\"); return \"made\"") as? String
+            guard made == "made" else {
+                print("FAIL \(state) (WebKit) the setup threw: \(made ?? "no result")")
+                failures += 1
+                continue
+            }
             let draftsJSON = String(data: try! JSONSerialization.data(withJSONObject: stateDrafts.map { $0 is NSNull ? NSNull() : $0 }), encoding: .utf8)!
             for s in sizes {
                 size(CGFloat(s[0]), CGFloat(s[1]))
                 await pause(0.15)
-                let out = await eval("return JSON.stringify(await window.__layout.cells(\(insetsJSON), \(draftsJSON)))") as? String ?? "[]"
-                let cells = (try? JSONSerialization.jsonObject(with: out.data(using: .utf8)!) as? [[String: Any]]) ?? []
+                let out = await eval("return JSON.stringify(await window.__layout.cells(\(insetsJSON), \(draftsJSON)))") as? String ?? ""
+                guard let cells = (try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]]), !cells.isEmpty else {
+                    print("FAIL \(state) \(Int(s[0]))x\(Int(s[1])) (WebKit) the check threw: \(out.prefix(300))")
+                    failures += 1
+                    continue
+                }
                 var any = false
                 for cell in cells {
                     let name = "\(state) \(Int(s[0]))x\(Int(s[1])) kb\(cell["kb"] ?? 0) safe\(cell["safe"] ?? 0) draft-\(cell["draft"] as? String ?? "kept")"

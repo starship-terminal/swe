@@ -53,6 +53,7 @@ export const CHECKS = [
   room("room-plan-q1-open-long-draft-390x753-kb336", "q1-open", "plan", 390, 753, 336, 34, "long"),
   room("room-tool-q8-open-long-draft-390x844-kb336", "q8-open", "tool", 390, 844, 336, 34, "long"),
   room("room-choice6-q8-open-390x753-kb336", "q8-open", "choice6", 390, 753, 336, 34, "empty"),
+  room("room-edit-plan-375x603-kb260", "q1-open", "edit", 375, 603, 260, 0, "one"),
   room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, null),
   room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, null),
 ];
@@ -159,12 +160,18 @@ try {
       if (wanted.length > 0 && !wanted.includes(state)) continue;
       const scene = await evaluate(`window.__layout.sceneFor(${JSON.stringify(request)})`);
       await load(scene, 390, 844);
-      await evaluate(`window.__layout.setup(${JSON.stringify(tray)}, ${JSON.stringify(request)})`);
+      // A setup that throws (the state never came) is a failure, never a state with nothing in it to measure.
+      const made = await call("Runtime.evaluate", { expression: `window.__layout.setup(${JSON.stringify(tray)}, ${JSON.stringify(request)}).then(() => "made")`, returnByValue: true, awaitPromise: true });
+      if (made.result.value !== "made") {
+        failed++;
+        console.log(`FAIL ${state} (Chrome) the setup threw: ${made.exceptionDetails?.exception?.description ?? "no result"}`);
+        continue;
+      }
       for (const [width, height] of g.sizes) {
         await size(width, height);
         await sleep(150);
         const raw = await call("Runtime.evaluate", { expression: `(async () => JSON.stringify(await window.__layout.cells(${JSON.stringify(g.insets)}, ${JSON.stringify(drafts)})))()`, returnByValue: true, awaitPromise: true });
-        if (typeof raw.result.value !== "string") {
+        if (typeof raw.result.value !== "string" || raw.result.value === "[]") {
           failed++;
           console.log(`FAIL ${state} ${width}x${height} (Chrome) the check threw: ${raw.exceptionDetails?.exception?.description ?? raw.exceptionDetails?.text ?? "no result"}`);
           continue;
@@ -190,7 +197,7 @@ try {
 
   async function sceneOf(request) {
     // The named room checks load their scene by the same rule as the grid.
-    return ["plan", "error-plan", "orphan", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
+    return ["plan", "error-plan", "orphan", "edit", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
   }
 } finally {
   chrome.kill();

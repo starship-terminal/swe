@@ -30,6 +30,8 @@ export interface Measures {
   list: number;
   /** The list's cap when the room is not short. */
   listCap: number;
+  /** A queued message is being edited in the list: the list keeps room for its editor and the strip is never hidden. */
+  editing?: boolean;
   /** The tray's strip with its gap, when there is a tray; zero when there is none. */
   strip: number;
   /** What the bar's second row costs (a phone: the box on a row of its own), included in `fixed`; zero on a wide view. */
@@ -56,6 +58,8 @@ export const BOX_CAP = 200;
 export const BOX_CAP_REQUEST = 120;
 /** Below this the open list is not worth drawing: it shows as closed. */
 export const LIST_MIN = 44;
+/** What an open editor in the list keeps: its box (4 rem) and its Save and Cancel row, with the list's padding. */
+export const EDITOR_MIN = 120;
 
 export function allot(m: Measures): Allotment {
   const two = share(m);
@@ -69,11 +73,13 @@ function share(m: Measures): Omit<Allotment, "compactBar"> {
   const boxWant = Math.max(m.boxMin, Math.min(m.box, boxCap));
   const textWant = m.request ? Math.min(m.text, m.textCap) : 0;
   const textMin = m.request ? Math.min(m.textMin, textWant) : 0;
-  let left = m.room - m.fixed;
+  // An editor open in the list keeps its room (its box and its Save and Cancel), whatever else gives way.
+  const listMin = m.editing === true ? Math.min(m.list, m.listCap, EDITOR_MIN) : 0;
+  let left = m.room - m.fixed - listMin;
   // The least of everything: one line of the box, the text's least, and the strip (it is given up first, and only for a request).
   let strip = m.strip;
   let hideStrip = false;
-  if (m.request && strip > 0 && left < strip + textMin + m.boxMin) {
+  if (m.request && m.editing !== true && strip > 0 && left < strip + textMin + m.boxMin) {
     hideStrip = true;
     strip = 0;
   }
@@ -84,7 +90,7 @@ function share(m: Measures): Omit<Allotment, "compactBar"> {
   left -= box;
   const text = m.request ? Math.max(textMin, Math.min(textWant, left)) : 0;
   left -= text;
-  const listGot = Math.max(0, Math.min(m.list, m.listCap, left));
-  const squeezeList = m.list > 0 && listGot < Math.min(LIST_MIN, m.list);
+  const listGot = listMin + Math.max(0, Math.min(m.list - listMin, m.listCap - listMin, left));
+  const squeezeList = m.editing !== true && m.list > 0 && listGot < Math.min(LIST_MIN, m.list);
   return { text, box, list: squeezeList ? 0 : listGot, squeezeList, hideStrip, overflow };
 }

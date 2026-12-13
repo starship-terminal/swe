@@ -31,8 +31,14 @@ window.__layout = {
     const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
     const doc = () => ({ scrollHeight: document.documentElement.scrollHeight, clientHeight: document.documentElement.clientHeight, scrollY: Math.round(window.scrollY) });
     const seen = [doc()];
-    for (const button of Array.from(document.querySelectorAll("main button[aria-expanded='false']"))) button.click();
-    await settle();
+    // A disclosure's own disclosures are made only once it opens: open, look again, until none is closed.
+    for (let pass = 0; pass < 6; pass++) {
+      const closed = Array.from(document.querySelectorAll("main button[aria-expanded='false']"));
+      if (closed.length === 0) break;
+      for (const button of closed) button.click();
+      await settle();
+    }
+    const stillClosed = document.querySelectorAll("main button[aria-expanded='false']").length;
     seen.push(doc());
     document.querySelector("textarea[aria-label='Message']")?.focus();
     await settle();
@@ -40,8 +46,8 @@ window.__layout = {
     document.querySelector("main button[aria-expanded]")?.click();
     await settle();
     seen.push(doc());
-    const ok = seen.every((s) => s.scrollHeight <= s.clientHeight && s.scrollY === 0);
-    return { ok, seen };
+    const ok = stillClosed === 0 && seen.every((s) => s.scrollHeight <= s.clientHeight && s.scrollY === 0);
+    return { ok, stillClosed, seen };
   },
 
   /** The timeline is at its end, and "Jump to latest" is not offered. */
@@ -72,6 +78,7 @@ window.__layout = {
         if ((document.querySelector("[data-dock-status]")?.textContent ?? "").startsWith("You can answer now")) return;
         await sleep(50);
       }
+      throw new Error(`the ${request} request never became ready to answer`);
     };
     const openTray = async () => {
       const strip = document.querySelector("[data-tray] button[aria-controls]");
@@ -124,6 +131,11 @@ window.__layout = {
       send(frame("queue.updated", { items: [{ command_id: "qx", text: "something else", by: "device-2", mode: "queue" }] }, null));
       await sleep(300);
     }
+    if (request === "edit") {
+      // A queued message open in its editor while a plan waits.
+      button("Edit queued message")?.click();
+      await sleep(250);
+    }
     if (request === "send-menu") {
       await this.type("Actually use the helper");
       (button("Queue message") ?? button("Send message"))?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -134,6 +146,15 @@ window.__layout = {
       attach?.click();
       await sleep(250);
     }
+    // The state is what was asked for, or there is nothing to measure: a check of a question with no question passes nothing.
+    const dock = document.querySelector("[data-dock]");
+    if (request !== "none" && dock === null) throw new Error(`no dock for ${request}`);
+    if ((request === "choice2" || request === "choice6") && document.querySelectorAll("[data-choices] [data-option]").length !== (request === "choice2" ? 2 : 6)) throw new Error(`${request}: the choices are not drawn`);
+    if (request === "orphan" && document.querySelector("[data-orphan]") === null) throw new Error("no unsaved edit");
+    if (request === "edit" && document.querySelector("[data-tray] textarea") === null) throw new Error("no editor");
+    if (request === "send-menu" && document.querySelector("[data-send-menu]") === null) throw new Error("the send menu did not open");
+    if (request === "attach-menu" && document.querySelector("[data-attach-menu]") === null) throw new Error("the attach menu did not open");
+    if (n > 0 && request !== "orphan" && document.querySelector("[data-tray]") === null) throw new Error("no tray");
     return { ok: true };
   },
 
@@ -152,12 +173,12 @@ window.__layout = {
     trays: ["none", "q1", "q1-open", "q8-open"],
     requests: ["none", "tool", "plan", "choice2", "choice6", "text", "error-plan"],
     /** States checked once, not crossed with the trays: [tray, request, drafts]. */
-    extra: [["q1", "orphan", ["empty", "one", "long"]], ["q1-open", "send-menu", [null]], ["q1", "attach-menu", [null]]],
+    extra: [["q1", "orphan", ["empty", "one", "long"]], ["q1-open", "edit", ["empty", "one", "long"]], ["q1-open", "send-menu", [null]], ["q1", "attach-menu", [null]]],
   },
 
   /** The scene a state is built over: the plan ones start from the plan approval, the rest from an idle session. */
   sceneFor(request) {
-    return ["plan", "error-plan", "orphan", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
+    return ["plan", "error-plan", "orphan", "edit", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
   },
 
   /** Types into the message box as a person does. */
@@ -243,6 +264,11 @@ window.__layout = {
       // B, then C: the heading is whole, a question's choices keep one whole choice, an open list has room.
       const heading = document.querySelector("[data-dock-heading]");
       if (heading !== null && !seen(heading).hit) fails.push("heading hidden");
+      // An editor open in the tray keeps its box and its buttons in view.
+      for (const el of Array.from(document.querySelectorAll("[data-tray] [data-queued] textarea, [data-tray] [data-queued] button"))) {
+        if (el.closest("[inert]") !== null || el.getClientRects().length === 0 || el.closest("[data-queued]")?.querySelector("textarea") === null) continue;
+        if (!seen(el).hit) fails.push(`editor part hidden: ${el.tagName} ${(el.textContent ?? "").trim().slice(0, 12)}`);
+      }
       const text = document.querySelector("[data-dock-text]");
       const choices = Array.from(document.querySelectorAll("[data-choices] [data-option]"));
       if (text !== null && choices.length > 0) {

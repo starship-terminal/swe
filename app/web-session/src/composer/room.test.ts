@@ -57,6 +57,16 @@ describe("sharing the room above the keyboard", () => {
     expect(allot({ ...base, box: 400, request: false }).box).toBe(BOX_CAP);
   });
 
+  it("keeps an open queue editor's room, and never hides the strip over it", () => {
+    const editing = { ...base, editing: true, list: 200, listCap: 288 };
+    // The room where a plain list is squeezed and the strip hidden: the editor keeps 120 px and the strip stays.
+    const got = allot({ ...editing, room: 315 });
+    expect(got).toMatchObject({ squeezeList: false, hideStrip: false });
+    expect(got.list).toBeGreaterThanOrEqual(120);
+    // Shorter still: the area above the bar scrolls (rule D) rather than the editor going.
+    expect(allot({ ...editing, room: 250 })).toMatchObject({ list: 120, squeezeList: false, hideStrip: false, overflow: true });
+  });
+
   it("keeps one whole choice of a question as the text's least", () => {
     expect(allot({ ...base, textMin: 70, room: 300 })).toMatchObject({ text: 70, overflow: true });
     expect(allot({ ...base, textMin: 70, room: 360 })).toMatchObject({ text: 70, box: 40, overflow: false });

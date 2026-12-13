@@ -389,8 +389,8 @@ export function QueueTray({
   // A message being edited keeps the list open under the person's hands.
   const editing = queue.some((item) => edits[item.command_id] !== undefined);
   if (queue.length === 0 && orphans.length === 0) return null;
-  // Unsaved words are never hidden: a tray holding some stays, whatever the room.
-  if (concealed && orphans.length === 0) return null;
+  // Unsaved words are never hidden: a tray holding some (an edit open, or one whose message left) stays, whatever the room.
+  if (concealed && orphans.length === 0 && !editing) return null;
   const shown = queue.slice(0, TRAY_SHOWN);
   // What the person asked for, and what the room allows: a list with no room shows as closed (a message being edited keeps it).
   const wanted = open || editing;
