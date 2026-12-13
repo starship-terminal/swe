@@ -155,6 +155,14 @@ class AntigravitySyncTest(unittest.TestCase):
         self.assertEqual(self.old.read_text(), before)
         self.assertIn("docs", json.loads(self.new.read_text())["mcpServers"])
 
+    def test_the_note_strips_escape_sequences_from_names(self):
+        self.old.parent.mkdir(parents=True)
+        self.old.write_text(json.dumps({"mcpServers": {"\u001b[2Jx": {"command": "x"}}}))
+        code, out, _err = self.sync()
+        self.assertEqual(code, 0)
+        note = next(line for line in out.splitlines() if "left as they are" in line)
+        self.assertNotIn("\x1b[2J", note)
+
     def test_json_report_lists_the_legacy_file(self):
         self.old.parent.mkdir(parents=True)
         self.old.write_text(json.dumps({"mcpServers": {"mine": {"command": "x"}}}))
@@ -257,6 +265,31 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
             {"api": {"command": "node", "args": ["api.js"], "shared": True}},
             {"warp-gate": {"url": "http://127.0.0.1:8478/mcp"}}, {"gemini": {}})
         self.assertNotIn("api", found)
+
+    def test_legacy_file_is_read_before_the_live_scan(self):
+        # A sync writing the live file mid-discover must not orphan a
+        # server only the retired file held when discover started.
+        from swe.mcp import discover
+
+        calls = []
+        real = discover._legacy_state
+
+        def spy():
+            calls.append("legacy")
+            return real()
+
+        real_canonical = discover.get_tool_servers_canonical
+
+        def canonical(tool):
+            calls.append("live")
+            return real_canonical(tool)
+
+        with patch.object(discover, "_legacy_state", spy), \
+                patch.object(discover, "get_tool_servers_canonical", canonical):
+            self.run_discover({"docs": {"command": "node"}}, {"docs": {"command": "node"}},
+                              {"gemini": {}})
+        self.assertEqual(calls[0], "legacy")
+        self.assertEqual(calls.count("legacy"), 1)
 
     def test_legacy_names_stop_counting_once_the_new_file_is_written(self):
         found = self.run_discover({"docs": {"command": "node"}, "gone": {"command": "x"}},

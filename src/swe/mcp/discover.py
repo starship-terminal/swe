@@ -98,9 +98,6 @@ def _unreadable_tools(mcp_tools) -> set[str]:
                 load_json(p, empty_ok=cfg.get("empty_ok", False))
         except Exception:
             out.add(tool)
-    # A retired config that is there but unreadable holds no names, and
-    # --prune could delete a server whose only copy it is.
-    out.update(_legacy_state()[2])
     return out
 
 
@@ -239,7 +236,12 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
     mcp_tools = get_mcp_tools(registry)
     source = _load_source_servers()
     settings = _gateway_settings()
-    unreadable = _unreadable_tools(mcp_tools)
+    # The retired files are read once, before the live configs: a sync
+    # writing the live file in between must not make a server they hold
+    # look orphaned. One that is there but unreadable holds no names, so
+    # it stops orphan detection like an unreadable live config.
+    legacy_names, legacy_gate, legacy_unreadable = _legacy_state()
+    unreadable = _unreadable_tools(mcp_tools) | set(legacy_unreadable)
 
     by_name: dict[str, dict] = {}
     # Whether any harness holds the gateway's one entry. The entry is what
@@ -329,7 +331,6 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # uninstall touches no harness file until the sync that follows,
         # and pruning in between would delete the hub's only definition.
         # A hub server stored under the entry's own name stays too.
-        legacy_names, legacy_gate, _ = _legacy_state()
         gate_held = gate_held or legacy_gate
         behind_gate = set()
         if gate_held:
