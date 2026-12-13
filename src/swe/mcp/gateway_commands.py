@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -920,14 +921,19 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     readers = [threading.Thread(target=relay_stderr, daemon=True)]
     if stdout_mode != "inherit":
         readers.append(threading.Thread(target=relay_stdout, daemon=True))
-    for reader in readers:
-        reader.start()
     try:
+        for reader in readers:
+            reader.start()
         while proc.poll() is None:
             if closed.wait(0.1):
                 raise BrokenPipeError("swe's output was closed")
+        # One deadline for both readers, from when warp-gate exited.
+        deadline = time.monotonic() + _DRAIN_S
         for reader in readers:
-            reader.join(_DRAIN_S)
+            reader.join(max(0.0, deadline - time.monotonic()))
+        if closed.is_set():
+            # The last lines could not be written on.
+            raise BrokenPipeError("swe's output was closed")
     finally:
         # A reader still blocked on a pipe something else holds open
         # writes nothing from here on.
@@ -973,21 +979,38 @@ def _sign_in(sub: str, args: list[str]) -> int:
     mode = {"--json": "capture", "--events": "lines"}.get(forms[0] if forms else "", "inherit")
     try:
         code, captured = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
+        if captured:
+            buffer = getattr(sys.stdout, "buffer", None)
+            if buffer is not None:
+                sys.stdout.flush()
+                buffer.write(captured)
+                buffer.flush()
+            else:
+                sys.stdout.write(captured.decode("utf-8", errors="replace"))
+                sys.stdout.flush()
     except GateError as exc:
+        if machine:
+            # Plain words for a program reading stderr.
+            print(str(exc), file=sys.stderr)
+            return 1
         return _refuse(str(exc), machine)
     except BrokenPipeError:
-        # The reader went away; warp-gate was stopped with swe.
+        # The reader went away; warp-gate was stopped with swe. Nothing
+        # more can reach it, so stdout goes nowhere rather than fail again
+        # when Python flushes it on the way out.
+        _silence_stdout()
         return 1
-    if captured:
-        buffer = getattr(sys.stdout, "buffer", None)
-        if buffer is not None:
-            sys.stdout.flush()
-            buffer.write(captured)
-            buffer.flush()
-        else:
-            sys.stdout.write(captured.decode("utf-8", errors="replace"))
-            sys.stdout.flush()
     return code
+
+
+def _silence_stdout() -> None:
+    """Points stdout at the null device, after its reader went away."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, sys.stdout.fileno())
+        os.close(null)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 # -- connect / disconnect -------------------------------------------------

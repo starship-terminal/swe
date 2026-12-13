@@ -336,12 +336,15 @@ class SignInSubprocessTest(unittest.TestCase):
     def test_a_process_holding_the_output_open_does_not_hang_swe(self):
         from swe.mcp import gateway_commands as gc
 
-        # warp-gate leaves a child behind that holds its stdout and stderr.
+        # warp-gate leaves a child behind that holds its stdout and stderr
+        # (Python, not /bin/sleep: the Nix sandbox has only /bin/sh).
+        holder = self.home / "holder-started"
         self.reply_script = self.home / "bin" / "warp-gate"
         self.reply_script.write_text(
             "#!/bin/sh\n"
             "echo '{\"event\": \"state\", \"data\": {\"state\": \"signed in\"}}'\n"
-            "(/bin/sleep 20 &)\n"
+            f"(\"{sys.executable}\" -c 'import pathlib, time; pathlib.Path(\"{holder}\").touch(); "
+            "time.sleep(20)' &)\n"
             "exit 0\n")
         started = time.monotonic()
         result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr",
@@ -350,7 +353,30 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(time.monotonic() - started, 12)
         self.assertIn("signed in", result.stdout)
-        self.assertLess(gc._DRAIN_S, 5)
+        self.assertTrue(holder.exists(), "the left-behind process never started")
+
+    def test_both_readers_share_one_drain_deadline(self):
+        from swe.mcp import gateway_commands as gc
+
+        # Each reader is held for the whole time it is given, on a clock
+        # the test moves: together they get the one deadline, no more.
+        waits = []
+        clock = [1000.0]
+        real_join = threading.Thread.join
+
+        def join(thread, timeout=None):
+            waits.append(timeout)
+            clock[0] += timeout or 0
+            return real_join(thread, 0)
+
+        (self.home / "bin" / "warp-gate").write_text("#!/bin/sh\necho '{}'\nexit 0\n")
+        with patch.dict(os.environ, self.env()), patch.object(threading.Thread, "join", join), \
+                patch.object(gc.time, "monotonic", lambda: clock[0]), \
+                patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()):
+            gc.cmd_gateway(["login", "pd__wispr", "--events"])
+        self.assertEqual(len(waits), 2)
+        self.assertLessEqual(sum(waits), gc._DRAIN_S + 0.01)
 
     def test_warp_gate_is_stopped_when_swes_stderr_closes(self):
         from swe.mcp import gateway_commands as gc
@@ -375,6 +401,25 @@ class SignInSubprocessTest(unittest.TestCase):
             code = gc.cmd_gateway(["login", "pd__wispr", "--json"])
         self.assertEqual(code, 1)
         self.assertIsNotNone(started[0].poll())
+
+    def test_machine_refusals_are_plain_words(self):
+        env = self.env()
+        env["PATH"] = str(self.home / "nothing-here") + ":/usr/bin:/bin"
+        env["FORCE_COLOR"] = "1"
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr", "--events"],
+                                capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("warp-gate is not on PATH", result.stderr)
+        self.assertNotIn("\x1b[", result.stderr)
+
+    def test_a_reader_gone_before_the_json_document_is_a_clean_exit(self):
+        r, w = os.pipe()
+        os.close(r)
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr", "--json"],
+                                stdout=w, stderr=subprocess.PIPE, text=True, env=self.env(), timeout=30)
+        os.close(w)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_machine_output_keeps_its_bytes(self):
         # A document with CRLF line endings arrives with them.
