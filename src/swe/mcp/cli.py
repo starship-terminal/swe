@@ -2569,10 +2569,13 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
     # them: an entry going in never reaches, or is allowed, a service the
     # harness did not reach before. A harness whose file is then not
     # written gets its marks taken back below.
+    # Whether warp-gate has read those marks: until it has, no rule that
+    # widens because of them is written (it waits for the next sync).
+    reload_ok = True
     if not dry_run and any(kept_off.values()):
         _mark_many(kept_off, off=True)
         if gateway["filters"] is True:
-            gateway_defaults.wait_for_reload(gateway["port"], gateway["bearer"])
+            reload_ok = gateway_defaults.wait_for_reload(gateway["port"], gateway["bearer"])
 
     def _settle(target: str) -> None:
         """One target's part of the run: plan, write, report."""
@@ -2908,7 +2911,7 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 # No way to write its entry: its marks come back out.
                 _mark_many({target: kept}, off=False)
         if (perm_change is not None and not dry_run and perm_first != perm_want
-                and perm_change.unwritable is None):
+                and perm_change.unwritable is None and (reload_ok or not kept)):
             # The rules that come, now that the harness file is written.
             more = mcp_permissions.reconcile(
                 perm_format, perm_format.path(target_cfg["path"]), target_servers,
@@ -4669,11 +4672,12 @@ def _switch_through_gate(target: str, name: str, turn_off: bool, change, undo) -
                 # the list), and it must serve from the new list first.
                 token = (gateway_defaults.read_token()
                          if gateway_defaults.token_on(hub_data) else None)
-                if gateway_defaults.filters_by_harness(
-                        gateway_defaults.health_features(settings["port"])) is True:
-                    gateway_defaults.wait_for_reload(settings["port"], token)
-                else:
-                    # Nothing wider until a sync against one that filters.
+                confirmed = (gateway_defaults.filters_by_harness(
+                    gateway_defaults.health_features(settings["port"])) is True
+                    and gateway_defaults.wait_for_reload(settings["port"], token))
+                if not confirmed:
+                    # Nothing wider until a sync against one that filters
+                    # and has read the list.
                     want_last = want_last & set(fmt.held(path, get_tool_servers(target)))
             last = settle(want_last, dry_run=False)
             if last.unwritable:

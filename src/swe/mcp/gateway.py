@@ -459,20 +459,22 @@ def health_features(port: int, timeout: float = 1.0) -> list[str] | None:
     return [f for f in features if isinstance(f, str)] if isinstance(features, list) else []
 
 
-def wait_for_reload(port: int, token: str | None = None) -> None:
+def wait_for_reload(port: int, token: str | None = None) -> bool:
     """Wait until the gateway on ``port`` serves from the manifest as it is
-    now: past its reload interval, then ``/status``, which re-reads it. A
-    grant that widens what a harness may run unasked is written only after
-    this, so a service just withheld is never reached under it. A gateway
-    that does not answer reads the manifest fresh when it starts."""
+    now: past its reload interval, then ``/status``, which re-reads it.
+    True only when ``/status`` answered, which confirms the reload. A grant
+    that widens what a harness may run unasked is written only after a
+    confirmed reload, so a service just withheld is never reached under
+    it; on False the caller writes no such grant."""
     time.sleep(RELOAD_WAIT_S)
     headers = auth_header(token) if token else {}
     request = urllib.request.Request(f"http://{HOST}:{port}{STATUS_PATH}", headers=headers)
     try:
         with _loopback_opener().open(request, timeout=5.0) as resp:
             resp.read()
+            return 200 <= resp.status < 300
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
-        pass
+        return False
 
 
 def filters_by_harness(features: list[str] | None) -> bool | None:

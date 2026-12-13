@@ -105,6 +105,7 @@ class AccessCase(unittest.TestCase):
         # warp-gate's reload wait: recorded with the rules in place at
         # that moment, never slept through.
         self.waits = []
+        self.reload_answers = True  # what wait_for_reload says: confirmed
         registry = {name: {} for name in config_map}
         for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
                   patch.object(cli, "MCP_SOURCE_FILE", self.hub),
@@ -117,7 +118,8 @@ class AccessCase(unittest.TestCase):
                                side_effect=lambda port, *a, **k: self.features),
                   patch.object(gateway, "wait_for_reload", create=True,
                                side_effect=lambda port, token=None: self.waits.append(
-                                   (READ_RULE in self.rules(), dict(self.off()))))):
+                                   (READ_RULE in self.rules(), dict(self.off())))
+                               or self.reload_answers)):
             p.start()
             self.addCleanup(p.stop)
         self.write_hub(mode="per_server")
@@ -419,6 +421,20 @@ class ModeChangeTest(AccessCase):
         self.sync("--gateway-only")
         self.assertIn(READ_RULE, self.rules())
 
+    def test_a_sync_whose_marks_are_not_confirmed_read_writes_no_wider_grant(self):
+        # cursor held api; going single keeps svc (reads ask) and docs off,
+        # which would allow call_read_tool: not before warp-gate has read it.
+        self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"reads": "ask"}))
+        self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+        self.edit_hub(lambda d: d["gateway"].update(mode="single"))
+        self.reload_answers = False
+        self.sync("--gateway-only")
+        self.assertEqual(sorted(self.off()["claude"]), ["docs", "svc"])
+        self.assertNotIn(READ_RULE, self.rules())
+        self.reload_answers = True
+        self.sync("--gateway-only")
+        self.assertIn(READ_RULE, self.rules())
+
     def test_the_text_says_a_plain_entry_keeps_reach_once_named(self):
         self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
         self.features = None
@@ -624,6 +640,19 @@ class ToggleTest(AccessCase):
         self.waits.clear()
         self.run_cli("enable", "svc", "--for=claude")
         self.assertEqual(self.waits, [])
+
+    def test_an_unconfirmed_reload_writes_no_wider_grant(self):
+        self.edit_hub(lambda d: d["gateway"]["services"].update(svc={"reads": "ask"}))
+        self.run_cli("enable", "svc", "--for=claude")
+        self.reload_answers = False  # /status timed out
+        code, _, err = self.run_cli("disable", "svc", "--for=claude")
+        self.assertEqual(code, 0, err)
+        self.assertIn("svc", self.off()["claude"])
+        self.assertNotIn(READ_RULE, self.rules())
+        # A later sync, once warp-gate confirms, writes it.
+        self.reload_answers = True
+        self.sync("--gateway-only")
+        self.assertIn(READ_RULE, self.rules())
 
     def test_enable_json_names_the_rules_file_on_stderr(self):
         self.claude_rules.write_text("[]\n")
@@ -1204,8 +1233,11 @@ class HealthProbeTest(unittest.TestCase):
                                      "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}), \
                 patch.object(gateway, "RELOAD_WAIT_S", 0):
             self.assertIsNone(gateway.health_features(port))
-            gateway.wait_for_reload(port, "sk-test-" + "y" * 40)
-        self.assertEqual(hits, [])
+            # A redirect is no confirmation that the gateway re-read its list.
+            self.assertFalse(gateway.wait_for_reload(port, "sk-test-" + "y" * 40))
+            # The listener that answers /status itself confirms it.
+            self.assertTrue(gateway.wait_for_reload(other.server_address[1]))
+        self.assertEqual(hits, [None])
 
     def test_a_body_cut_short_answers_nothing(self):
         port = self.serve(b'{"ok": true}', length=40)
