@@ -1,0 +1,365 @@
+import Foundation
+import Testing
+@testable import SWECore
+
+/// The control pane's rules (docs/specs/G38-mcp-two-panes.md): which
+/// servers a harness is given, how each reaches it, and what the Add
+/// servers sheet offers. Each rule holds for both shapes of the list: the
+/// one before G39, which has no `given_to`, and the one with it.
+@Suite struct McpHarnessBoardTests {
+    private func service(_ id: String, title: String? = nil, on: Bool = true, tools: Int? = 8,
+                         category: String = "dev") -> WarpGateService {
+        WarpGateService(id: id, title: title, category: category, source: "builtin", on: on, tools: tools)
+    }
+
+    /// A gateway that is on, with `shared` running behind it.
+    private func gateway(single: Bool = false, shared: [WarpGateService] = [],
+                         connected: Set<String> = [], phase: WarpGatePhase = .on) -> McpGatewayFacts {
+        McpGatewayFacts(phase: phase, endpoint: "http://127.0.0.1:8478/mcp", single: single,
+                        services: Dictionary(uniqueKeysWithValues: shared.map { ($0.id, $0) }),
+                        connected: connected)
+    }
+
+    private func server(_ name: String, in harnesses: [String] = [], off: [String] = [],
+                        givenTo: [String]? = nil, url: String? = nil, inHub: Bool = true,
+                        variants: [[String]]? = nil, type: String? = nil) -> McpServer {
+        McpServer(name: name, transport: url == nil ? "stdio" : "http", command: url == nil ? "run-\(name)" : nil,
+                  url: url, harnesses: harnesses, conflict: (variants?.count ?? 1) > 1, variants: variants,
+                  inHub: inHub, remoteIn: url == nil ? [] : harnesses + ["swe", "quiver"],
+                  disabledIn: off, type: type, givenTo: givenTo)
+    }
+
+    // MARK: The three states
+
+    @Test func withoutGivenToAServerIsGivenWhenTheHarnessHoldsIt() {
+        let one = server("a", in: ["claude"], off: ["codex"])
+        #expect(McpHarnessBoard.state(of: one, in: "claude", gateway: .none) == .given)
+        #expect(McpHarnessBoard.state(of: one, in: "codex", gateway: .none) == .turnedOff)
+        #expect(McpHarnessBoard.state(of: one, in: "cursor", gateway: .none) == .notGiven)
+    }
+
+    @Test func givenToDecidesWhenTheListHasIt() {
+        // claude reaches it through its warp-gate entry, so it holds none.
+        let one = server("a", in: [], off: ["codex"], givenTo: ["claude"])
+        let facts = gateway(single: true, shared: [service("a")], connected: ["claude", "cursor"])
+        #expect(McpHarnessBoard.state(of: one, in: "claude", gateway: facts) == .given)
+        // Connected, but the list says it is not given: the list wins.
+        #expect(McpHarnessBoard.state(of: one, in: "cursor", gateway: facts) == .notGiven)
+        #expect(McpHarnessBoard.state(of: one, in: "codex", gateway: facts) == .turnedOff)
+    }
+
+    @Test func inSingleModeASharedServerIsGivenToEveryConnectedHarnessUntilG39() {
+        let shared = server("a", in: [], off: ["codex"])
+        let facts = gateway(single: true, shared: [service("a")], connected: ["claude", "codex"])
+        #expect(McpHarnessBoard.state(of: shared, in: "claude", gateway: facts) == .given)
+        #expect(McpHarnessBoard.state(of: shared, in: "codex", gateway: facts) == .turnedOff)
+        // A harness that holds no warp-gate entry is not reached.
+        #expect(McpHarnessBoard.state(of: shared, in: "cursor", gateway: facts) == .notGiven)
+        // Nor in `per_server` mode, where each harness holds its own entry.
+        let perServer = gateway(single: false, shared: [service("a")], connected: ["claude"])
+        #expect(McpHarnessBoard.state(of: shared, in: "claude", gateway: perServer) == .notGiven)
+    }
+
+    @Test func aGatewayThatIsOffReachesNothing() {
+        let shared = server("a", in: [])
+        let off = gateway(single: true, shared: [service("a")], connected: ["claude"], phase: .off)
+        #expect(McpHarnessBoard.state(of: shared, in: "claude", gateway: off) == .notGiven)
+    }
+
+    @Test func theSwitchOfASharedServerIsLockedOnlyBeforeG39() {
+        let facts = gateway(single: true, shared: [service("a")], connected: ["claude"])
+        let before = McpHarnessBoard.make(servers: [server("a", in: [])], harness: "claude", gateway: facts)
+        #expect(before.given.map(\.lock) == [McpHarnessBoard.singleLock])
+        #expect(McpHarnessBoard.singleLock == "Every connected harness reaches it until warp-gate filters by harness.")
+        let after = McpHarnessBoard.make(servers: [server("a", in: [], givenTo: ["claude"])], harness: "claude",
+                                         gateway: facts)
+        #expect(after.given.map(\.lock) == [nil])
+        // A copy the harness holds itself switches off as usual.
+        let own = McpHarnessBoard.make(servers: [server("b", in: ["claude"])], harness: "claude", gateway: facts)
+        #expect(own.given.map(\.lock) == [nil])
+    }
+
+    /// The invariant the page leans on: every server a harness is shown for
+    /// is in exactly one place, and the counts add up, whatever the shape.
+    @Test func everyServerIsInExactlyOnePlaceForEveryHarness() {
+        let harnesses = ["claude", "claude-desktop", "codex", "cursor"]
+        let shared = service("shared")
+        let servers = [
+            server("a", in: ["claude", "codex"]),
+            server("b", in: ["claude"], off: ["codex"]),
+            server("shared", in: [], off: ["codex"]),
+            server("remote", in: ["claude"], url: "https://x.example/mcp"),
+            server("hub-only", in: []),
+            server("loose", in: ["cursor"], inHub: false),
+        ]
+        for withGivenTo in [false, true] {
+            for single in [false, true] {
+                let facts = gateway(single: single, shared: [shared], connected: ["claude", "cursor"])
+                let listed = servers.map { server -> McpServer in
+                    guard withGivenTo else { return server }
+                    let given = harnesses.filter {
+                        McpHarnessBoard.state(of: server, in: $0, gateway: facts) == .given
+                    }
+                    return self.server(server.name, in: server.harnesses, off: server.disabledIn,
+                                       givenTo: given, url: server.url, inHub: server.inHub)
+                }
+                for harness in harnesses {
+                    let board = McpHarnessBoard.make(servers: listed, harness: harness, gateway: facts)
+                    let places = board.given.map(\.id) + board.turnedOff.map(\.id)
+                    #expect(Set(places).count == places.count)
+                    // Every hub server the harness does not have is offered.
+                    let hubMissing = listed.filter { $0.inHub && !places.contains($0.name) }.count
+                    let turnedOffInHub = board.turnedOff.filter(\.server.inHub).count
+                    #expect(board.candidates.count == hubMissing + turnedOffInHub)
+                    #expect(board.given.allSatisfy { $0.state == .given })
+                    #expect(board.turnedOff.allSatisfy { $0.state == .turnedOff })
+                }
+            }
+        }
+    }
+
+    // MARK: Rows
+
+    @Test func aRowsDetailNamesHowTheServerReachesTheHarness() {
+        let shared = service("gh", tools: 41)
+        let facts = gateway(shared: [shared])
+        let board = McpHarnessBoard.make(
+            servers: [server("gh", in: ["claude"], url: "http://127.0.0.1:8478/mcp/gh"),
+                      server("local", in: ["claude"]),
+                      server("remote", in: ["claude"], url: "https://x.example/mcp")],
+            harness: "claude", gateway: facts)
+        let details = Dictionary(uniqueKeysWithValues: board.given.map { ($0.id, $0.route.detail) })
+        #expect(details["gh"] == "Through Warp-Gate · 41 tools")
+        #expect(details["local"] == "Own copy · local")
+        #expect(details["remote"] == "Own copy · remote")
+        #expect(McpRoute.gateway(tools: 1).detail == "Through Warp-Gate · 1 tool")
+        #expect(McpRoute.gateway(tools: nil).detail == "Through Warp-Gate")
+    }
+
+    @Test func aHarnessThatTakesCommandsOnlyKeepsItsOwnCopyOfAGatewayService() {
+        let facts = gateway(shared: [service("gh")])
+        let desktop = McpHarnessBoard.make(servers: [server("gh", in: ["claude-desktop"])],
+                                           harness: "claude-desktop", gateway: facts)
+        #expect(desktop.given.map(\.route) == [.ownLocal])
+        // In `single` mode only a connected harness goes through the gate.
+        let single = gateway(single: true, shared: [service("gh")], connected: ["claude"])
+        let codex = McpHarnessBoard.make(servers: [server("gh", in: ["codex"])], harness: "codex", gateway: single)
+        #expect(codex.given.map(\.route) == [.ownLocal])
+    }
+
+    @Test func withNoWarpGateEveryServerIsAnOwnCopy() {
+        let board = McpHarnessBoard.make(
+            servers: [server("a", in: ["claude"]), server("b", in: ["claude"], url: "https://x.example/mcp")],
+            harness: "claude", gateway: .none)
+        #expect(board.given.map(\.route) == [.ownLocal, .ownRemote])
+        #expect(McpGatewayLine.of(.none).title == "Warp-Gate is not installed")
+    }
+
+    @Test func titlesComeFromTheHubAndFallBackToTheId() {
+        let facts = gateway(shared: [service("dv__github", title: "GitHub")])
+        let board = McpHarnessBoard.make(
+            servers: [server("dv__github", in: ["claude"]), server("zeta", in: ["claude"]),
+                      server("alpha", in: ["claude"])],
+            harness: "claude", gateway: facts)
+        // Sorted by the title shown, case aside.
+        #expect(board.given.map(\.title) == ["alpha", "GitHub", "zeta"])
+    }
+
+    @Test func differsFromTheHubMarksTheHarnessesOutsideTheMajority() {
+        let split = server("docs", in: ["claude", "codex", "cursor"],
+                           variants: [["claude"], ["codex", "cursor"]])
+        #expect(McpHarnessBoard.tag(of: split, in: "claude") == .differsFromHub)
+        #expect(McpHarnessBoard.tag(of: split, in: "codex") == nil)
+        #expect(McpHarnessBoard.tag(of: split, in: "cursor") == nil)
+        // A tie keeps definition A, the first one, as the reference.
+        let tie = server("docs", in: ["claude", "codex"], variants: [["claude"], ["codex"]])
+        #expect(McpHarnessBoard.tag(of: tie, in: "claude") == nil)
+        #expect(McpHarnessBoard.tag(of: tie, in: "codex") == .differsFromHub)
+        // A harness that holds nothing has nothing to differ.
+        #expect(McpHarnessBoard.tag(of: split, in: "opencode") == nil)
+    }
+
+    @Test func aServerFoundInAHarnessOnlyIsNotInTheHubYet() {
+        let loose = server("loose", in: ["cursor"], inHub: false)
+        let board = McpHarnessBoard.make(servers: [loose], harness: "cursor")
+        #expect(board.given.first?.tag == .notInHub)
+        #expect(McpRowTag.notInHub.title == "Not in the hub yet")
+        #expect(McpRowTag.differsFromHub.title == "Differs from the hub")
+        // It is nobody else's to add: no hub definition to write.
+        #expect(McpHarnessBoard.make(servers: [loose], harness: "codex").candidates.isEmpty)
+    }
+
+    @Test func aTurnedOffRowCarriesNoTag() {
+        let docs = server("docs", in: ["claude"], off: ["codex"], variants: [["claude"]])
+        let board = McpHarnessBoard.make(servers: [docs], harness: "codex")
+        #expect(board.turnedOff.map(\.tag) == [nil])
+    }
+
+    // MARK: Header, footer, rail
+
+    @Test func theHeaderCountsWhatIsOnAndTurnedOff() {
+        let servers = [server("a", in: ["claude"]), server("b", in: ["claude"]),
+                       server("c", in: [], off: ["claude"]), server("d", in: [])]
+        let board = McpHarnessBoard.make(servers: servers, harness: "claude")
+        #expect(board.summary == "2 on · 1 turned off")
+        #expect(McpHarnessBoard.make(servers: [server("a", in: ["claude"])], harness: "claude").summary == "1 on")
+        #expect(McpHarnessBoard.make(servers: [], harness: "claude").summary == "0 on")
+        // The footer counts what the sheet lists: turned off ones too.
+        #expect(board.footer(name: "Claude Code") == "2 more servers are not in Claude Code.")
+        #expect(McpHarnessBoard.make(servers: [server("a", in: [])], harness: "claude")
+            .footer(name: "Codex") == "1 more server is not in Codex.")
+        #expect(McpHarnessBoard.make(servers: [server("a", in: ["claude"])], harness: "claude")
+            .footer(name: "Codex") == "Every server in the hub is in Codex.")
+        #expect(McpHarnessBoard.make(servers: [], harness: "claude")
+            .footer(name: "Codex") == "The hub holds no servers yet.")
+    }
+
+    @Test func theRailKeepsTheUsersOrderAndCountsWhatIsGiven() {
+        let servers = [server("a", in: ["claude", "codex"]), server("b", in: ["codex"], off: ["claude"])]
+        let rail = McpHarnessBoard.rail(harnesses: ["claude", "claude-desktop", "codex", "cursor"], servers: servers,
+                                        order: ["codex", "cursor", "claude"])
+        #expect(rail.map(\.harness) == ["codex", "cursor", "claude", "claude-desktop"])
+        #expect(rail.map(\.given) == [2, 0, 1, 0])
+        #expect(rail.map(\.turnedOff) == [0, 0, 1, 0])
+    }
+
+    @Test func orderingIgnoresNamesTheListLacksAndKeepsTheRest() {
+        #expect(McpHarnessBoard.ordered(["b", "c", "a"], by: ["z", "a"]) == ["a", "b", "c"])
+        #expect(McpHarnessBoard.ordered(["b", "a"], by: []) == ["b", "a"])
+    }
+
+    @Test func aHarnessThatTakesCommandsOnlySaysSo() {
+        #expect(McpHarnessBoard.make(servers: [], harness: "claude-desktop").takesLocalOnly)
+        #expect(!McpHarnessBoard.make(servers: [], harness: "claude").takesLocalOnly)
+    }
+
+    // MARK: The gateway line
+
+    @Test func theGatewayLineReadsEachPhase() {
+        let shared = [service("a"), service("b")]
+        #expect(McpGatewayLine.of(gateway(shared: shared)).state == "On · 2 services")
+        #expect(McpGatewayLine.of(gateway(shared: shared)).arrow == .green)
+        #expect(McpGatewayLine.of(gateway(shared: [service("a")])).state == "On · 1 service")
+        #expect(McpGatewayLine.of(gateway(shared: shared)).endpoint == "http://127.0.0.1:8478/mcp")
+        #expect(McpGatewayLine.of(gateway(shared: shared, phase: .notAnswering(port: 8478))).arrow == .yellow)
+        #expect(McpGatewayLine.of(gateway(shared: shared, phase: .off)).state == "Off")
+        #expect(McpGatewayLine.of(.none).arrow == .grey)
+        #expect(McpGatewayLine.of(.loading).state == nil)
+        #expect(McpGatewayLine.of(McpGatewayFacts(phase: .failed("x"))).state == "Status unknown")
+    }
+
+    // MARK: The Add servers sheet
+
+    @Test func theSheetOffersWhatTheHarnessDoesNotHold() {
+        let facts = gateway(shared: [service("gate", title: "Gate", category: "dev")])
+        let servers = [
+            server("held", in: ["claude"]),
+            server("gate", in: [], type: "dev"),
+            server("off", in: [], off: ["claude"], type: "research"),
+            server("never", in: [], type: "social"),
+            server("loose", in: ["codex"], inHub: false),
+        ]
+        let board = McpHarnessBoard.make(servers: servers, harness: "claude", gateway: facts)
+        let list = McpAddList.make(board.candidates)
+        #expect(list.running.map(\.id) == ["gate"])
+        #expect(list.hub.map(\.id) == ["never", "off"])
+        #expect(list.total == 3)
+        #expect(list.hub.first { $0.id == "off" }?.wasTurnedOff == true)
+        #expect(list.hub.first { $0.id == "off" }?.detail == "Turned off · Research · Local")
+        #expect(list.hub.first { $0.id == "never" }?.detail == "Social · Local")
+    }
+
+    @Test func searchAndCategoryNarrowTheSheet() {
+        let servers = [server("dv__github", in: [], type: "dev"), server("so__hn", in: [], type: "social"),
+                       server("notes", in: [])]
+        let facts = gateway(shared: [service("dv__github", title: "GitHub"), service("so__hn", title: "Hacker News",
+                                                                                      category: "social")])
+        let all = McpHarnessBoard.make(servers: servers, harness: "claude", gateway: facts).candidates
+        #expect(McpAddList.make(all, query: "hack").hub.isEmpty)
+        #expect(McpAddList.make(all, query: "hack").running.map(\.id) == ["so__hn"])
+        #expect(McpAddList.make(all, category: .dev).running.map(\.id) == ["dv__github"])
+        // A category title matches too, and every word has to.
+        #expect(McpAddList.make(all, query: "social hacker").shown == 1)
+        #expect(McpAddList.make(all, category: .other).hub.map(\.id) == ["notes"])
+        let none = McpAddList.make(all, query: "zzz")
+        #expect(none.isEmpty && !none.nothingLeft && none.total == 3)
+        #expect(McpAddList.make([]).nothingLeft)
+    }
+
+    @Test func addIsDisabledForAServerAtAUrlInAHarnessThatTakesCommandsOnly() {
+        let servers = [server("remote", in: [], url: "https://x.example/mcp"), server("local", in: [])]
+        let board = McpHarnessBoard.make(servers: servers, harness: "claude-desktop")
+        let reasons = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.unavailable) })
+        #expect(reasons["remote"] == "Takes local servers only")
+        #expect(reasons["local"] == .some(nil))
+        // Any other harness takes both.
+        #expect(McpHarnessBoard.make(servers: servers, harness: "claude").candidates.allSatisfy { $0.unavailable == nil })
+    }
+
+    @Test func aTurnedOffServerAtAUrlStaysOutOfReachOfAHarnessThatTakesCommandsOnly() {
+        // Sync would skip the entry, so the sheet never runs the enable.
+        let off = server("remote", in: [], off: ["claude-desktop"], url: "https://x.example/mcp")
+        let board = McpHarnessBoard.make(servers: [off], harness: "claude-desktop")
+        #expect(board.candidates.map(\.unavailable) == ["Takes local servers only"])
+        let local = McpHarnessBoard.make(servers: [server("l", in: [], off: ["claude-desktop"])],
+                                         harness: "claude-desktop")
+        #expect(local.candidates.map(\.unavailable) == [nil])
+    }
+
+    // MARK: The switch and Add
+
+    /// A row's switch and the sheet's Add run `enable` or `disable` for the
+    /// one harness and the one server, never a bare one that would touch
+    /// every harness.
+    @Test func aSwitchRunsEnableOrDisableForThatOneHarnessAndServer() async throws {
+        let runner = FakeRunner(.init(status: 0, stdout: try fixture("swe-mcp-disable"), stderr: ""))
+        let swe = SweClient(runner: runner)
+        _ = try await swe.mcpSetEnabled(false, server: "dv__github", in: ["codex"])
+        _ = try await swe.mcpSetEnabled(true, server: "dv__github", in: ["claude-desktop"])
+        #expect(runner.calls == [["mcp", "disable", "dv__github", "--json", "--for=codex"],
+                                 ["mcp", "enable", "dv__github", "--json", "--for=claude-desktop"]])
+    }
+
+    // MARK: Decoding both shapes
+
+    @Test func theListBeforeG39HasNoGivenTo() async throws {
+        let inventory = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-list"), stderr: ""))).mcpServers(health: false)
+        #expect(inventory.servers.allSatisfy { $0.givenTo == nil })
+        let board = McpHarnessBoard.make(servers: inventory.servers, harness: "claude")
+        #expect(board.given.map(\.id) == ["fixture-http", "fixture-stdio"])
+        #expect(board.turnedOff.map(\.id) == ["fixture-hub-only"])
+        let codex = McpHarnessBoard.make(servers: inventory.servers, harness: "codex")
+        #expect(codex.given.map(\.id) == ["fixture-stdio"])
+        #expect(codex.candidates.map(\.id) == ["fixture-http", "fixture-hub-only"])
+    }
+
+    @Test func theListWithGivenToDecidesFromIt() async throws {
+        let inventory = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-list-given-to"), stderr: ""))).mcpServers(health: false)
+        let shared = try #require(inventory.servers.first { $0.name == "fixture-shared" })
+        #expect(shared.givenTo == ["claude", "claude-desktop"])
+        #expect(try #require(inventory.servers.first { $0.name == "fixture-hub-only" }).givenTo == [])
+        // claude holds nothing for it and still has it: it reaches it.
+        let claude = McpHarnessBoard.make(servers: inventory.servers, harness: "claude")
+        #expect(claude.given.map(\.id) == ["fixture-http", "fixture-shared"])
+        #expect(claude.turnedOff.isEmpty)
+        let codex = McpHarnessBoard.make(servers: inventory.servers, harness: "codex")
+        #expect(codex.given.isEmpty)
+        #expect(codex.turnedOff.map(\.id) == ["fixture-shared"])
+        // The desktop app cannot take the one at a URL.
+        let desktop = McpHarnessBoard.make(servers: inventory.servers, harness: "claude-desktop")
+        #expect(desktop.given.map(\.id) == ["fixture-shared"])
+        #expect(desktop.candidates.map { "\($0.id):\($0.unavailable ?? "-")" }
+            == ["fixture-http:Takes local servers only", "fixture-hub-only:-"])
+    }
+
+    @Test func aSavedListKeepsGivenTo() throws {
+        let data = try fixture("swe-mcp-list-given-to")
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        struct Envelope: Decodable { let data: McpInventory }
+        let inventory = try decoder.decode(Envelope.self, from: data).data
+        #expect(inventory.saved.servers.map(\.givenTo) == inventory.servers.map(\.givenTo))
+    }
+}

@@ -668,7 +668,7 @@
 
 - id: G41
   title: "Mac app: control pane (harness rail, given servers, Add servers sheet)"
-  status: todo
+  status: done
   depends_on: [G38]
   owns:
     - "app/mac/Sources/SWEApp/Pages/McpServersPage.swift"

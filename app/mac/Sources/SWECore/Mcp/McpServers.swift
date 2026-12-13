@@ -156,6 +156,11 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
     /// config and the hub keeps the copy `swe mcp enable` restores.
     /// Absent from an older swe, which decodes as nothing disabled.
     public let disabledIn: [String]
+    /// The harnesses that hold an entry for the server or reach it through
+    /// their `warp-gate` entry (G39). Absent from an swe before G39, which
+    /// leaves the control pane to work it out from `harnesses`,
+    /// `disabledIn` and the gateway (`McpHarnessBoard`).
+    public let givenTo: [String]?
     /// What the server is for (`dev`, `productivity`, `research`,
     /// `social`, `search`, `other`), set in mcp.json. Absent from a swe
     /// before the field existed.
@@ -181,7 +186,7 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
                 harnesses: [String], conflict: Bool = false, variants: [[String]]? = nil,
                 health: String? = nil, detail: String? = nil, secretsMissing: [String] = [],
                 inHub: Bool = false, savedSummary: String? = nil, remoteIn: [String]? = nil,
-                disabledIn: [String] = [], type: String? = nil) {
+                disabledIn: [String] = [], type: String? = nil, givenTo: [String]? = nil) {
         self.name = name
         self.transport = transport
         self.command = command
@@ -200,12 +205,13 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
         self.remoteIn = remoteIn
         self.disabledIn = disabledIn
         self.type = type
+        self.givenTo = givenTo
     }
 
     private enum CodingKeys: String, CodingKey {
         case name, transport, command, args, url, envKeys, headerKeys
         case harnesses, conflict, variants, health, detail
-        case secretsMissing, inHub, savedSummary, remoteIn, disabledIn, type
+        case secretsMissing, inHub, savedSummary, remoteIn, disabledIn, type, givenTo
     }
 
     public init(from decoder: Decoder) throws {
@@ -228,6 +234,7 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
         remoteIn = try container.decodeIfPresent([String].self, forKey: .remoteIn)
         disabledIn = try container.decodeIfPresent([String].self, forKey: .disabledIn) ?? []
         type = try container.decodeIfPresent(String.self, forKey: .type)
+        givenTo = try container.decodeIfPresent([String].self, forKey: .givenTo)
     }
 
     /// The server as it may be written to disk. No command line or URL:
@@ -240,7 +247,7 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
         McpServer(name: name, transport: transport, envKeys: envKeys, headerKeys: headerKeys, harnesses: harnesses,
                   conflict: conflict, variants: variants, secretsMissing: secretsMissing,
                   inHub: inHub, savedSummary: savedSummary ?? outline, remoteIn: remoteIn,
-                  disabledIn: disabledIn, type: type)
+                  disabledIn: disabledIn, type: type, givenTo: givenTo)
     }
 
     /// The program or the scheme and host, and "…" when there is more.
