@@ -358,7 +358,7 @@ class TestMirroredChat(unittest.TestCase):
             globalThis.fetch = () => new Promise(() => {});
             globalThis.authHeaders = () => ({});
             const realTimeout = globalThis.setTimeout;
-            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            globalThis.setTimeout = (fn, ms) => { if ([2000, 4000, 8000].includes(ms)) { retry = fn; return 1; } return realTimeout(fn, ms); };
             for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
             const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
               getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
@@ -371,16 +371,25 @@ class TestMirroredChat(unittest.TestCase):
             const before = { known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
               error: card.classList.contains('hidden') ? '' : card.innerHTML, retrying: !!retry,
               queue: asked.filter((a) => a.includes('/queue')).length };
+            // A dropped connection on the way keeps the retries going.
+            const realApi = globalThis.api;
+            globalThis.api = async (path) => path.startsWith("/v1/sessions?") ? { status: 0, data: null } : realApi(path);
+            const first = retry; retry = null;
+            await first();
+            await tick();
+            const keptOn = !!retry;
+            globalThis.api = realApi;
             reading = false;
             await retry();
             await tick();
-            return { before, known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
+            return { before, keptOn, known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
               errorHidden: card.classList.contains('hidden'),
               queue: asked.filter((a) => a.includes('/queue')).length };""")
         self.assertFalse(out["before"]["known"])
         self.assertEqual(out["before"]["placeholder"], "Loading…")
         self.assertIn("still reading its sessions", out["before"]["error"])
         self.assertTrue(out["before"]["retrying"])
+        self.assertTrue(out["keptOn"])
         self.assertEqual(out["before"]["queue"], 0)
         self.assertTrue(out["known"])
         self.assertEqual(out["placeholder"], "Message the session")

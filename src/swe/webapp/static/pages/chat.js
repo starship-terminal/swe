@@ -3450,7 +3450,8 @@ const SessionChat = (() => {
 
   /* The row a hub still reading answered `loading` for, asked for again
    * after 2 s, then 4, 8, 16 and every 30 s while this chat stays open
-   * (the hub gives up on a harness after 10 minutes). Once it lands, the
+   * (the hub gives up on a harness after 10 minutes), through dropped
+   * connections and 5xx answers on the way. Once it lands, the
    * reads the open skipped without it run. A stream reconnect may read
    * the row first; this still finishes the open. */
   const ROW_RETRY_MS = [2000, 4000, 8000, 16000, 30000];
@@ -3462,8 +3463,12 @@ const SessionChat = (() => {
       if (gen !== chat.gen) return;
       const status = await loadRow(gen);
       if (gen !== chat.gen) return;
-      if (status === "loading") { retryRowWhileLoading(gen, rowGiven); return; }
-      if (status !== 200 || isMirrored()) return;
+      // A dropped connection or a 5xx is asked again too; a 4xx is final.
+      if (status === "loading" || status === 0 || status >= 500) { retryRowWhileLoading(gen, rowGiven); return; }
+      if (status !== 200) return;
+      // The note a failed retry left in place of the loading one goes too.
+      $("chat-error").classList.add("hidden");
+      if (isMirrored()) return;
       if (!rowGiven) warmCommands();
       loadQueue(gen);
     }, delay);
