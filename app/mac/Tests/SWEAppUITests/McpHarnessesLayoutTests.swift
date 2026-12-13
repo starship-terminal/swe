@@ -30,6 +30,9 @@ enum McpHarnessesSample {
                         connected: single ? ["claude", "codex"] : [])
     }
 
+    /// `gateway status` failed and no service list was ever read.
+    static let unreadable = McpGatewayFacts(phase: .failed("swe: warp-gate status failed"), list: .failed)
+
     private static func server(_ name: String, in harnesses: [String], off: [String] = [], url: String? = nil,
                                inHub: Bool = true, variants: [[String]]? = nil, type: String? = nil,
                                health: String? = nil) -> McpServer {
@@ -101,6 +104,9 @@ enum McpHarnessesSample {
         State(name: "warp-gate-not-installed", gateway: .none),
         State(name: "warp-gate-off", gateway: McpHarnessesSample.gateway(phase: .off)),
         State(name: "warp-gate-single-before-g39", gateway: McpHarnessesSample.gateway(single: true)),
+        // `gateway status` failed: so__hn is marked shared by its `/mcp/<name>`
+        // URL, so its switch waits; the rest are placed by the list.
+        State(name: "warp-gate-unreadable", gateway: McpHarnessesSample.unreadable, turnedOffOpen: true),
     ]
 
     private func pane(_ state: State, panel: CGSize) -> some View {
@@ -168,6 +174,7 @@ enum McpHarnessesSample {
         var errors: [String: String] = [:]
         var busy: Set<String> = []
         var load: McpHarnessesPaneView.Load = .loaded
+        var gateway = McpHarnessesSample.gateway()
     }
 
     static let sheetStates: [SheetState] = [
@@ -179,6 +186,7 @@ enum McpHarnessesSample {
         SheetState(name: "add-sheet-reading", load: .loading),
         SheetState(name: "add-sheet-category", category: .research),
         SheetState(name: "add-sheet-local-only", harness: "claude-desktop"),
+        SheetState(name: "add-sheet-gateway-unreadable", gateway: McpHarnessesSample.unreadable),
         // The hub's servers are all in Codex already.
         SheetState(name: "add-sheet-nothing-left",
                    servers: McpHarnessesSample.servers.map { McpServer(name: $0.name, harnesses: ["codex"], inHub: true) },
@@ -186,7 +194,7 @@ enum McpHarnessesSample {
     ]
 
     private func renderSheet(_ state: SheetState, dark: Bool = false) async throws -> OffscreenRender.Result {
-        let board = McpHarnessesSample.board(state.harness, servers: state.servers)
+        let board = McpHarnessesSample.board(state.harness, gateway: state.gateway, servers: state.servers)
         var query = state.query
         var category = state.category
         let size = CGSize(width: McpAddToHarnessBody.width, height: 640)

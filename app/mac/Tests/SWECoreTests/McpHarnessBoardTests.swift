@@ -234,9 +234,10 @@ import Testing
     }
 
     @Test func aHarnessGivenAServerAndTurnedOffForItIsGivenWithALockedSwitch() {
-        // Behind a gateway that cannot filter by harness it still reaches the server.
+        // Behind a `warp-gate` entry that cannot filter by harness it still reaches the server.
         let both = server("a", in: [], off: ["codex"], givenTo: ["codex"])
-        let board = McpHarnessBoard.make(servers: [both], harness: "codex")
+        let facts = gateway(single: true, shared: [service("a")], connected: ["codex"])
+        let board = McpHarnessBoard.make(servers: [both], harness: "codex", gateway: facts)
         #expect(board.given.map(\.id) == ["a"])
         #expect(board.turnedOff.isEmpty)
         #expect(board.given.map(\.lock) == [McpHarnessBoard.singleLock])
@@ -246,7 +247,28 @@ import Testing
         #expect(McpHarnessBoard.make(servers: [off], harness: "codex").turnedOff.map(\.id) == ["a"])
     }
 
-    @Test func untilTheGatewayAnswersAServerWithoutGivenToCannotBePlaced() {
+    /// A harness on the off list that holds its own copy again (put back by
+    /// hand) is given it, and `disable` takes that copy out: the switch works.
+    @Test func anOwnCopyOnTheOffListSwitchesOffInPerServerMode() {
+        let own = server("a", in: ["codex"], off: ["codex"], givenTo: ["codex"])
+        for facts in [gateway(shared: [service("a")], connected: []), .none,
+                      // `single`, but codex holds no `warp-gate` entry.
+                      gateway(single: true, shared: [service("a")], connected: ["claude"])] {
+            let board = McpHarnessBoard.make(servers: [own], harness: "codex", gateway: facts)
+            #expect(board.given.map(\.id) == ["a"])
+            #expect(board.given.map(\.lock) == [nil])
+        }
+    }
+
+    // MARK: A gateway not read yet, or not readable (the table on McpGatewayFacts)
+
+    /// A shared server and a plain one, neither with `given_to`, that claude
+    /// does not hold; and one that claude holds.
+    private var unplaced: [McpServer] {
+        [server("shared", in: [], off: ["claude"]), server("plain", in: []), server("held", in: ["claude"])]
+    }
+
+    @Test func rowStatusStillOutWaitsForEveryServerWithoutGivenTo() {
         let plain = server("a", in: ["claude"])
         let listed = server("b", in: ["claude"], givenTo: ["claude"])
         #expect(McpGatewayFacts.loading.waits(for: [plain, listed]))
@@ -256,20 +278,152 @@ import Testing
         #expect(!gateway(shared: []).waits(for: [plain]))
     }
 
-    @Test func whenTheGatewayCannotBeReadAddIsOffForTheServersItMayRun() {
-        let facts = McpGatewayFacts(phase: .failed("no answer"),
-                                    services: ["a": service("a")], connected: [])
-        let board = McpHarnessBoard.make(servers: [server("a", in: []), server("b", in: []),
-                                                   server("c", in: [], givenTo: [])],
+    @Test func rowSingleModeWaitsForTheServiceListNotOnlyTheStatus() {
+        // The model has published the status (on, `single`) and not the list:
+        // no service and no connected harness is known yet.
+        let reading = gateway(single: true, shared: [], connected: []).with(list: .reading)
+        #expect(reading.waits(for: unplaced))
+        #expect(McpHarnessBoard.make(servers: unplaced, harness: "claude", gateway: reading)
+            .candidates.allSatisfy { $0.unavailable == McpHarnessBoard.gatewayReadingReason })
+        // Once the list is in, the shared server is placed: claude reaches it.
+        let read = gateway(single: true, shared: [service("shared")], connected: ["claude"])
+        #expect(!read.waits(for: unplaced))
+        #expect(McpHarnessBoard.state(of: unplaced[0], in: "claude", gateway: read) == .given)
+        // A list with `given_to` never waits.
+        #expect(!reading.waits(for: [server("shared", in: [], givenTo: ["claude"])]))
+    }
+
+    @Test func rowPerServerModePlacesEveryServerWhileTheListIsOut() {
+        for list in [McpGatewayRead.reading, .failed] {
+            let facts = gateway(shared: [], connected: []).with(list: list)
+            #expect(!facts.waits(for: unplaced))
+            let board = McpHarnessBoard.make(servers: unplaced, harness: "claude", gateway: facts)
+            #expect(board.given.map(\.id) == ["held"])
+            #expect(board.turnedOff.map(\.lock) == [nil])
+            #expect(board.candidates.allSatisfy { $0.unavailable == nil })
+            #expect(board.gatewayNote == nil)
+        }
+    }
+
+    @Test func rowAServerClaudeHoldsIsGivenWhateverTheGatewaySays() {
+        for facts in [McpGatewayFacts.loading, McpGatewayFacts(phase: .failed("x"), services: ["held": service("held")]),
+                      gateway(single: true).with(list: .failed)] {
+            #expect(facts.unsettled(unplaced[2], in: "claude") == nil)
+            #expect(McpHarnessBoard.state(of: unplaced[2], in: "claude", gateway: facts) == .given)
+        }
+    }
+
+    @Test func rowStatusFailedLocksOnlyTheServersMarkedShared() {
+        // The last list read (kept through the failed one) runs `shared`.
+        let facts = McpGatewayFacts(phase: .failed("no answer"), services: ["shared": service("shared")],
+                                    list: .failed)
+        #expect(!facts.waits(for: unplaced))
+        let board = McpHarnessBoard.make(servers: unplaced + [server("listed", in: [], givenTo: [])],
                                          harness: "claude", gateway: facts)
+        // Turned off, and maybe reached through the entry: the switch waits.
+        #expect(board.turnedOff.map { "\($0.id):\($0.lock ?? "-")" } == ["shared:Warp-Gate could not be read"])
         let reasons = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.unavailable) })
-        #expect(reasons["a"] == .some("Warp-Gate could not be read"))
-        #expect(reasons["b"] == .some(nil))
-        // With the list's own `given_to` the gateway is not asked.
-        #expect(reasons["c"] == .some(nil))
+        #expect(reasons["shared"] == .some("Warp-Gate could not be read"))
+        // A server the gateway never ran stays addable, and so does one the
+        // list places by `given_to`.
+        #expect(reasons["plain"] == .some(nil))
+        #expect(reasons["listed"] == .some(nil))
         #expect(board.gatewayNote?.hasPrefix("Warp-Gate could not be read") == true)
-        let listed = McpHarnessBoard.make(servers: [server("c", in: [], givenTo: [])], harness: "claude", gateway: facts)
+        let listed = McpHarnessBoard.make(servers: [server("shared", in: [], givenTo: [])], harness: "claude",
+                                          gateway: facts)
         #expect(listed.gatewayNote == nil)
+    }
+
+    @Test func rowStatusFailedWithNoListEverReadMarksSharedByTheGatewayURL() {
+        // swe too old for `gateway status`, or it failed before any list was
+        // read: only the list's own entries can mark a server shared.
+        let facts = McpGatewayFacts(phase: .failed("no answer"), list: .failed)
+        let viaGate = server("gh", in: ["codex"], url: "http://127.0.0.1:8478/mcp/gh")
+        let board = McpHarnessBoard.make(servers: [viaGate, server("plain", in: [])], harness: "claude",
+                                         gateway: facts)
+        let reasons = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.unavailable) })
+        #expect(reasons["gh"] == .some("Warp-Gate could not be read"))
+        #expect(reasons["plain"] == .some(nil))
+        // Another server's URL, or one at another host, marks nothing.
+        #expect(!McpHarnessBoard.isGatewayURL(server("gh", in: ["codex"], url: "http://127.0.0.1:8478/mcp/other")))
+        #expect(!McpHarnessBoard.isGatewayURL(server("gh", in: ["codex"], url: "https://x.example/mcp/gh")))
+        #expect(!McpHarnessBoard.isGatewayURL(server("gh", in: ["codex"], url: "http://127.0.0.1:/mcp/gh")))
+    }
+
+    @Test func rowSingleModeListFailedLocksTheServersMarkedShared() {
+        let facts = gateway(single: true, shared: [service("shared")], connected: ["claude"]).with(list: .failed)
+        let board = McpHarnessBoard.make(servers: unplaced, harness: "claude", gateway: facts)
+        // The stale list is not trusted to place it: turned off, locked.
+        #expect(board.given.map(\.id) == ["held"])
+        #expect(board.turnedOff.map(\.lock) == [McpHarnessBoard.gatewayUnreadReason])
+        let reasons = Dictionary(uniqueKeysWithValues: board.candidates.map { ($0.id, $0.unavailable) })
+        #expect(reasons.count == 2)
+        #expect(reasons["shared"] == .some(McpHarnessBoard.gatewayUnreadReason))
+        #expect(reasons["plain"] == .some(nil))
+        #expect(board.gatewayNote != nil)
+    }
+
+    @Test func rowAGatewayNotInstalledOrOffPlacesEverything() {
+        for phase in [WarpGatePhase.notInstalled, .off] {
+            let facts = McpGatewayFacts(phase: phase, single: true, services: ["shared": service("shared")],
+                                        list: .failed)
+            #expect(!facts.waits(for: unplaced))
+            #expect(unplaced.allSatisfy { facts.unsettled($0, in: "claude") == nil })
+        }
+    }
+
+    @Test func theModelsReadsMapToTheFacts() async throws {
+        let status = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-gateway-status"), stderr: ""))).gatewayStatus()
+        let services = try await SweClient(runner: FakeRunner(
+            .init(status: 0, stdout: try fixture("swe-mcp-gateway-services"), stderr: ""))).gatewayServices()
+        await MainActor.run {
+            #expect(McpGatewayFacts(WarpGateModel()) == .loading)
+            // The status is in, the list asked for.
+            #expect(McpGatewayFacts(WarpGateModel(status: status, services: nil, loading: true)).list == .reading)
+            #expect(McpGatewayFacts(WarpGateModel(status: status, services: services)).list == .read)
+            // A failed read keeps the last list for titles; it is not current.
+            let failed = McpGatewayFacts(WarpGateModel(status: status, services: services, servicesError: "x"))
+            #expect(failed.list == .failed)
+            #expect(!failed.services.isEmpty)
+            #expect(failed.services.keys.allSatisfy { !failed.serves($0) })
+            // A read cut short with nothing to show and nothing reading.
+            #expect(McpGatewayFacts(WarpGateModel(status: status, services: nil)).list == .failed)
+        }
+    }
+
+    @Test func theGatewayLineCountsOnlyAListThatIsIn() {
+        let shared = [service("a"), service("b")]
+        #expect(McpGatewayLine.of(gateway(shared: shared).with(list: .reading)).state == "On")
+        let failed = McpGatewayLine.of(gateway(shared: shared).with(list: .failed))
+        #expect(failed.state == "On · services could not be read")
+        #expect(failed.arrow == .yellow)
+    }
+
+    // MARK: The route while the gateway is unread
+
+    @Test func aHarnessHoldingTheGatewaysEntryGoesThroughItWhetherOrNotTheGatewayAnswered() {
+        // claude and codex hold swe's `/mcp/gh` URL; the desktop app its own command.
+        let gh = McpServer(name: "gh", transport: "http", url: "http://127.0.0.1:8478/mcp/gh",
+                           harnesses: ["claude", "codex", "claude-desktop"], variants: [["claude", "codex", "claude-desktop"]],
+                           inHub: true, remoteIn: ["claude", "codex"])
+        for facts in [McpGatewayFacts.loading, McpGatewayFacts(phase: .failed("x"), list: .failed),
+                      gateway(shared: [service("gh", tools: 41)]).with(list: .failed),
+                      gateway(shared: []).with(list: .reading)] {
+            #expect(McpHarnessBoard.route(of: gh, in: "claude", gateway: facts) == .gateway(tools: nil))
+            #expect(McpHarnessBoard.route(of: gh, in: "codex", gateway: facts) == .gateway(tools: nil))
+            #expect(McpHarnessBoard.route(of: gh, in: "claude-desktop", gateway: facts) == .ownLocal)
+        }
+        // With the list in, the count shows.
+        #expect(McpHarnessBoard.route(of: gh, in: "claude", gateway: gateway(shared: [service("gh", tools: 41)]))
+            == .gateway(tools: 41))
+        // A harness whose definition differs from the first holder's is not known to hold it.
+        let split = McpServer(name: "gh", transport: "http", url: "http://127.0.0.1:8478/mcp/gh",
+                              harnesses: ["claude", "cursor"], conflict: true, variants: [["claude"], ["cursor"]],
+                              inHub: true, remoteIn: ["claude", "cursor"])
+        #expect(McpHarnessBoard.route(of: split, in: "cursor", gateway: .loading) == .ownRemote)
+        // With the gateway off or missing, an own copy is all there is.
+        #expect(McpHarnessBoard.route(of: gh, in: "claude", gateway: .none) == .ownRemote)
     }
 
     @MainActor @Test func aReloadKeepsTheLastHealthResultsAndNeverProbes() async throws {
@@ -482,5 +636,14 @@ import Testing
         struct Envelope: Decodable { let data: McpInventory }
         let inventory = try decoder.decode(Envelope.self, from: data).data
         #expect(inventory.saved.servers.map(\.givenTo) == inventory.servers.map(\.givenTo))
+    }
+}
+
+private extension McpGatewayFacts {
+    /// The same facts with the service list read, still out, or failed.
+    func with(list: McpGatewayRead) -> McpGatewayFacts {
+        var copy = self
+        copy.list = list
+        return copy
     }
 }

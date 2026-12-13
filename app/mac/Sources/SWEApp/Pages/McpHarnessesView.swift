@@ -498,17 +498,33 @@ struct McpHarnessesView: View {
     @State private var busy: Set<String> = []
     @State private var error: String?
     @State private var addingTo: McpAddTarget?
-    /// When mcp.json last changed, as the last read saw it: a change the
-    /// pane's own switch made is read once, by the switch.
+    /// mcp.json's modification time that both the inventory and the
+    /// gateway have been read after: the watcher skips a change at it.
     @State private var seenStamp: Date?
+    /// The pane's own writes still running. The watcher leaves the changes
+    /// they make to `ownWrite`, which reads once they are done.
+    @State private var writing = 0
 
     private var model: McpModel { app.mcp }
 
-    private var gateway: McpGatewayFacts {
-        let warp = app.warpGate
-        guard warp.phase != .loading else { return .loading }
-        return McpGatewayFacts(status: warp.status, services: warp.services, phase: warp.phase,
-                               single: warp.isSingle)
+    private var gateway: McpGatewayFacts { McpGatewayFacts(app.warpGate) }
+
+    /// Runs one of the pane's writes (a switch, or Add in the sheet), then
+    /// takes mcp.json's time and reads the inventory and the gateway after
+    /// it. Both reads start after the time is taken, so they see every
+    /// write up to it, a terminal's included, and the watcher skips the
+    /// events the write raised instead of reading everything a second
+    /// time. A write that fails is read after too: it may have changed a
+    /// file before it stopped. Neither read probes a server's health.
+    private func ownWrite<T>(_ write: () async throws -> T) async throws -> T {
+        writing += 1
+        defer { writing -= 1 }
+        let result: Result<T, any Error>
+        do { result = .success(try await write()) } catch { result = .failure(error) }
+        seenStamp = Self.hubStamp()
+        await model.reload(swe: app.swe, for: app.swePath)
+        await app.warpGate.load(swe: app.swe)
+        return try result.get()
     }
 
     /// The folders in the servers folder, by the hub server that runs from one.
@@ -530,10 +546,9 @@ struct McpHarnessesView: View {
         busy.insert(row.id)
         defer { busy.remove(row.id) }
         do {
-            let result = try await app.swe.mcpSetEnabled(on, server: row.server.name, in: [harness])
-            // The write moved mcp.json: the watcher below need not read it again.
-            seenStamp = Self.hubStamp()
-            await model.reload(swe: app.swe, for: app.swePath)
+            let result = try await ownWrite {
+                try await app.swe.mcpSetEnabled(on, server: row.server.name, in: [harness])
+            }
             if !result.failedIn.isEmpty {
                 error = "\(HarnessMark(harness).name): \(row.title) stayed \(on ? "off" : "on")"
             }
@@ -570,17 +585,21 @@ struct McpHarnessesView: View {
             // hub's mcp.json (the off lists live there) while the pane shows.
             // Nothing else under ~/.swe decides what it draws, and the
             // app's own reads write data/ and cache/, so only this follows.
+            // A watcher: its reads hold no activity that keeps the Mac awake.
             .task {
-                let swe = AppHome.url().appending(path: ".swe")
-                // Every change reloads, a switch's own included: a newer
-                // read wins over one still probing, so no change is lost.
-                seenStamp = Self.hubStamp()
-                for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" }) {
-                    let stamp = Self.hubStamp()
-                    guard stamp != seenStamp else { continue }
-                    seenStamp = stamp
-                    await model.reload(swe: app.swe, for: app.swePath)
-                    await app.warpGate.load(swe: app.swe)
+                await CommandActivity.background {
+                    let swe = AppHome.url().appending(path: ".swe")
+                    seenStamp = Self.hubStamp()
+                    for await _ in FolderChanges.stream(root: swe, matches: { $0 == "mcp.json" }) {
+                        // A change the pane's own write made is read by
+                        // `ownWrite`; any later one has a newer time.
+                        guard writing == 0 else { continue }
+                        let stamp = Self.hubStamp()
+                        guard stamp != seenStamp else { continue }
+                        seenStamp = stamp
+                        await model.reload(swe: app.swe, for: app.swePath)
+                        await app.warpGate.load(swe: app.swe)
+                    }
                 }
             }
             .cardSheet(item: $addingTo) { target in
@@ -590,6 +609,8 @@ struct McpHarnessesView: View {
                 }, openServer: { server in
                     addingTo = nil
                     open(server)
+                }, enable: { server in
+                    try await ownWrite { try await app.swe.mcpSetEnabled(true, server: server.name, in: [target.harness]) }
                 })
             }
     }

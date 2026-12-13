@@ -13,6 +13,9 @@ struct McpAddToHarnessSheet: View {
     /// Closes the sheet and opens the server sheet: a hub server no harness
     /// holds has no row on the pane to open it from.
     var openServer: (McpServer) -> Void
+    /// `swe mcp enable --for` this harness, run by the pane, which reads
+    /// the configs and the gateway once after it.
+    var enable: (McpServer) async throws -> McpToggleResult
 
     @Environment(AppModel.self) private var app
     @Environment(\.dismissSheet) private var dismiss
@@ -28,12 +31,7 @@ struct McpAddToHarnessSheet: View {
         return McpHarnessBoard.make(servers: everything.withoutGatewayEntry.servers, harness: harness, gateway: gateway)
     }
 
-    private var gateway: McpGatewayFacts {
-        let warp = app.warpGate
-        return warp.phase == .loading
-            ? McpGatewayFacts.loading
-            : McpGatewayFacts(status: warp.status, services: warp.services, phase: warp.phase, single: warp.isSingle)
-    }
+    private var gateway: McpGatewayFacts { McpGatewayFacts(app.warpGate) }
 
     /// Catalogue entries not in the hub: what the gateway pane can install.
     private var catalogueCount: Int { app.warpGate.services?.catalogue.count ?? 0 }
@@ -44,8 +42,7 @@ struct McpAddToHarnessSheet: View {
         busy.insert(candidate.id)
         defer { busy.remove(candidate.id) }
         do {
-            let result = try await app.swe.mcpSetEnabled(true, server: candidate.server.name, in: [harness])
-            await app.mcp.reload(swe: app.swe, for: app.swePath)
+            let result = try await enable(candidate.server)
             if !result.failedIn.isEmpty { errors[candidate.id] = "\(candidate.title) stayed out of \(HarnessMark(harness).name)." }
         } catch {
             errors[candidate.id] = error.localizedDescription
