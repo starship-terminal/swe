@@ -93,8 +93,9 @@ _REQ_TIMEOUT_S = 30.0
 # keep-alive connection would be parsed out of its bytes. Up to this
 # much, within this long, is read and dropped so the connection stays
 # open; anything bigger, slower or unframed closes the connection.
-# ``_scoped_approval_device``'s answer when it already sent the 403 for
-# a live ntfy token asked to spend a choice it does not carry.
+# ``_scoped_approval_device``'s answer when it already sent its refusal:
+# the 403 for a live ntfy token asked to spend a choice it does not
+# carry, or the 425 for a kept row (the token left unspent).
 _NTFY_REFUSED = "\0ntfy-refused"
 _DRAIN_MAX = 1 << 20
 _DRAIN_S = 2.0
@@ -2049,6 +2050,19 @@ class _Handler(BaseHTTPRequestHandler):
         body = self._read_body() or {}
         rid = str(body.get("request_id") or "")
         decision = body.get("decision")
+        # A satellite row the hub keeps while that machine can't read its
+        # harness takes no approval now (425). Answered before the token
+        # is spent, so the same button works once the machine has read
+        # it; only a token that would spend gets this answer, so it
+        # tells a stranger nothing about which rows are kept.
+        if self._state.catalog.is_held(key) and \
+                self._state.approval_tokens.peek(
+                    token, key, rid, decision) == notify.SPEND_OK:
+            self._send_error(
+                425, "catalog_loading",
+                "the machine running this session is still reading it; "
+                "try again shortly")
+            return _NTFY_REFUSED
         spent = self._state.approval_tokens.consume(
             token, key, rid, decision)
         if spent == notify.SPEND_INVALID:

@@ -542,7 +542,31 @@ def satellite_files(folder: Path, now: float | None = None) -> list[Path]:
 _PANE_NAME = re.compile(r"(?:swe|qv)-[0-9a-f]{1,32}")
 
 
+# One lock per satellite file: a merge reads the stored file, keeps rows
+# from it and writes it back, so two pushes from one machine must not
+# interleave (the later write would bring back a row the earlier one
+# dropped).
+_merge_locks: dict[str, threading.Lock] = {}
+_merge_locks_guard = threading.Lock()
+
+
+def _merge_lock(home: Path | None, machine_id: str) -> threading.Lock:
+    path = str(_satellite_dir(home) / _safe_mid(machine_id))
+    with _merge_locks_guard:
+        return _merge_locks.setdefault(path, threading.Lock())
+
+
 def merge_remote_rows(
+    home: Path | None, machine_id: str, rows: list[dict],
+    loading: list[str] | None = None,
+) -> list[dict]:
+    """Persist a satellite's catalog push (``_merge_remote_rows``), one
+    merge per machine at a time."""
+    with _merge_lock(home, machine_id):
+        return _merge_remote_rows(home, machine_id, rows, loading)
+
+
+def _merge_remote_rows(
     home: Path | None, machine_id: str, rows: list[dict],
     loading: list[str] | None = None,
 ) -> list[dict]:

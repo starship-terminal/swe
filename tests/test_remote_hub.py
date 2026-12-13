@@ -756,6 +756,31 @@ class TestCatalogFailedReads(unittest.TestCase):
               {"key": "codex:b"}])
         self.assertEqual(len(tails), 2)
 
+    def test_an_ntfy_button_on_a_kept_row_waits_unspent(self):
+        state = self.srv.state
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1", [
+            {"key": "claude:a"}, {"key": "codex:b"}])
+        catalog_mod.merge_remote_rows(self.srv.home, "sat1",
+                                      [{"key": "codex:b"}],
+                                      loading=["claude"])
+        self.cat.refresh()
+        key = "claude:a@sat1"
+        self.assertTrue(self.cat.is_held(key))
+        token = state.approval_tokens.mint(key, "r1", [("allow", "Yes")])
+
+        def press(tok, decision="allow"):
+            return self.srv.request(
+                "POST", f"/v1/sessions/{key}/approval",
+                body={"request_id": "r1", "decision": decision},
+                headers={"Authorization": f"Bearer {tok}"})
+        status, data = press(token)
+        self.assertEqual(status, 425, data)
+        # Unspent: the same button is still live.
+        self.assertEqual(state.approval_tokens.peek(
+            token, key, "r1", "allow"), "ok")
+        # A token that wouldn't spend learns nothing about the row.
+        self.assertEqual(press("sk-test-bogus")[0], 401)
+
     def test_an_owed_tail_survives_a_full_queue_and_expires(self):
         state = self.srv.state
         catalog_mod.merge_remote_rows(self.srv.home, "sat1",

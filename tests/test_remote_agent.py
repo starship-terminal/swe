@@ -335,6 +335,32 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertIn("claude:a@m.1",
                       [r["key"] for r in stored["rows"] + stored["kept"]])
 
+    def test_merges_for_one_machine_never_interleave(self):
+        inside, most = [0], [0]
+        real = catalog_mod._stored_file
+        gate = threading.Lock()
+
+        def slow(*a, **kw):
+            with gate:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+            time.sleep(0.05)
+            try:
+                return real(*a, **kw)
+            finally:
+                with gate:
+                    inside[0] -= 1
+        with patch.object(catalog_mod, "_stored_file", slow):
+            ts = [threading.Thread(target=catalog_mod.merge_remote_rows,
+                                   args=(self.home, "m1", [{"key": f"c:{i}"}]),
+                                   kwargs={"loading": ["claude"]})
+                  for i in range(3)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+        self.assertEqual(most[0], 1)
+
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
         path, _stored = self._stored()
