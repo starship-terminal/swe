@@ -184,7 +184,7 @@ struct McpWarpGateView: View {
             adding: adding, addErrors: addErrors, rowErrors: rowErrors, rowNotes: rowNotes,
             harnessFailure: harnessFailure, harnessNotice: harnessNotice,
             hubRemote: hubRemote, query: $query, category: $category,
-            signIn: $signIn, unfolded: WarpGateDebug.unfolds,
+            signIn: $signIn, unfolded: WarpGateDebug.unfolds, ownCopiesUnfolded: WarpGateDebug.unfoldsOwnCopies,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
                 finishSync: { change = .finishSync },

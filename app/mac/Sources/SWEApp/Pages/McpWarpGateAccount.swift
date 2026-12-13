@@ -137,7 +137,7 @@ struct WarpGateAccountSection: View {
 /// - `bottom`: the sheet scrolled to its end;
 /// - `query:<text>`: the search field's text;
 /// - `mode`: the mode sheet;
-/// - `unfold:local|remote`: those sections unfolded;
+/// - `unfold:local|remote|own`: those sections unfolded (own is Own copies);
 /// - `add:<id>|<id>`: Install or Connect pressed on those catalogue
 ///   entries, so an add can be captured while it runs and after it failed.
 ///
@@ -177,6 +177,8 @@ enum WarpGateDebug {
     static var unfolds: Set<WarpGateSide> {
         Set((parts["unfold"] ?? "").split(separator: "|").compactMap { WarpGateSide(rawValue: String($0)) })
     }
+
+    static var unfoldsOwnCopies: Bool { (parts["unfold"] ?? "").split(separator: "|").contains("own") }
 
     static var opensModeSheet: Bool { parts["mode"] != nil }
 
