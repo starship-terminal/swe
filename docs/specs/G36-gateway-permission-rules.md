@@ -201,7 +201,11 @@ The older run must not put them back from the hub it read earlier, so on
 a real run each harness's rules are settled like this, under a lock
 beside the ledger (`mcp-permissions.json.lock`, an `flock`):
 
-1. Read the hub again: its settings and which services are shared.
+1. Read the hub again: its settings and which services are shared. When
+   it differs from the hub the run started with, read the tool indexes
+   again too: a tool's kind may have changed with the settings (a read
+   made a write, reads then allowed), and the old kind under the new
+   settings would allow a tool the hub asks about.
 2. Read the ledger again. The copy from the run's start may lack a rule
    another run recorded since, and saving it would leave that rule in a
    file with no ledger naming it.
@@ -223,7 +227,9 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    the save. A key stays only when the entry carried it at the start and
    the file still holds the same one: one given since is not carried
    over, since it may belong to another server put under the name
-   meanwhile, which this run's save replaces.
+   meanwhile, which this run's save replaces. A value other than
+   `approve` that the file holds now (the user's `prompt`) is kept as it
+   is, so the save does not undo it and sync writes no approval over it.
 5. Work out the grants from that hub and those entries, change the
    rules, save the harness file where the run or an entry format changed
    it, and save the ledger.
@@ -240,7 +246,10 @@ from the hub and the harness file it read at its start (a stale
 replaces what the newer run wrote there. The rules then follow the
 entries that save leaves and the hub as it reads now, so no rule is left
 for a tool the hub asks about, and the next sync puts the entries right.
-The tool indexes are still the ones read at the run's start.
+
+The record a run makes before its write (see "Ownership") only adds: a
+rule the ledger held stays recorded until the write that takes it out
+has gone through, so a save that fails leaves no rule without a record.
 
 ## When it runs
 

@@ -2108,6 +2108,12 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
         perm_kinds.update(mcp_permissions.prefetch(
             mcp_permissions.needs_index(hub_data, perm_on), mcp_permissions.kinds_from_gate))
 
+    # What the indexes above were read under. A run that finds the hub
+    # changed since reads them again: a tool's kind may have changed with
+    # the settings (a read made a write, reads then allowed), and the old
+    # kind under the new settings would allow what the hub asks about.
+    perm_kinds_under = _rule_state(hub_data) if hub_source else None
+
     def _perm_kinds(sid: str):
         if sid not in perm_kinds:
             perm_kinds[sid] = mcp_permissions.kinds_from_gate(sid)
@@ -2620,6 +2626,13 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_guard.enter_context(mcp_permissions.locked_ledger())
                     perm_hub = load_json(MCP_SOURCE_FILE)
                     perm_enabled, perm_shared = _rule_inputs(perm_hub)
+                    if _rule_state(perm_hub) != perm_kinds_under:
+                        perm_kinds.clear()
+                        if perm_enabled:
+                            perm_kinds.update(mcp_permissions.prefetch(
+                                mcp_permissions.needs_index(perm_hub, perm_shared),
+                                mcp_permissions.kinds_from_gate))
+                        perm_kinds_under = _rule_state(perm_hub)
                     perm_ledger = mcp_permissions.load_ledger()
                     if not (added or updated or pruned or gateway_removed or gate_changed):
                         # This run changes no entry here, so the file keeps
@@ -2656,10 +2669,14 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     # As for a rule file that cannot be read: nothing was
                     # written, what sync owned is still sync's, and
                     # ``added`` and ``removed`` say what was not done, as
-                    # far as the entries read at the start can tell.
-                    perm_change.unwritable = str(target_cfg["path"])
+                    # far as the entries read at the start can tell. Every
+                    # rule the ledger holds that is wanted no longer counts
+                    # as not removed, whether or not those entries show it.
+                    perm_wanted = perm_format.rules(perm_plan)
+                    perm_change.unwritable = str(perm_path)
                     perm_change.note = perm_blocked
                     perm_change.ours = sorted(set(perm_ledger.get(target, [])))
+                    perm_change.removed = sorted(set(perm_change.ours) - perm_wanted)
             perm_servers_changed = bool(perm_change and perm_change.changed
                                         and perm_format.writes_servers())
             row = None
@@ -2834,6 +2851,15 @@ def _rule_inputs(hub_data: dict) -> tuple[bool, list[str]]:
         n for n, cfg in servers.items() if gateway_defaults.is_shared(cfg)
         and not (n == gate_name and gateway_defaults.is_single_entry(normalize_server(cfg))))
     return gateway_defaults.settings_of(hub_data)["enabled"], shared
+
+
+def _rule_state(hub_data: dict | None) -> str:
+    """Everything in the hub the allow rules follow, as one comparable
+    value: the gateway block (on or off, mode, each service's settings)
+    and which servers are shared."""
+    enabled, shared = _rule_inputs(hub_data or {})
+    return json.dumps([enabled, shared, (hub_data or {}).get(gateway_defaults.GATEWAY_KEY)],
+                      sort_keys=True, default=str)
 
 
 def _permission_parts(change, unindexed: list[str], dry_run: bool) -> list[str]:

@@ -568,16 +568,19 @@ class CodexApproval(RuleFormat):
         return True
 
     def refresh(self, path: Path, servers: dict) -> None:
-        """Drop from each entry the approvals ``path`` no longer holds for
-        it: an approval stays only when the entry carried it at the run's
-        start and the file still holds the same one now.
+        """Bring each entry's approval keys in line with what ``path``
+        holds now, never towards more approval than the file gives.
 
-        One taken out since (by another sync, or by hand) does not go back
-        in with the save. One given since is not carried over either: it
-        may have been given for another server put under the name
-        meanwhile, which this run's save replaces. An entry the file no
-        longer holds keeps none. A file that does not parse is left to
-        the save, which refuses it."""
+        An approval stays only when the entry carried it at the run's
+        start and the file still holds the same one. One taken out since
+        (by another sync, or by hand) does not go back in with the save.
+        One given since is not carried over either: it may have been given
+        for another server put under the name meanwhile, which this run's
+        save replaces. A value other than ``approve`` that the file holds
+        now (the user's ``prompt``) is taken as it is, so the save does
+        not undo it and sync writes no approval over it. An entry the
+        file no longer holds keeps none. A file that does not parse is
+        left to the save, which refuses it."""
         from swe.mcp.codex_io import load_codex_servers
 
         try:
@@ -590,25 +593,42 @@ class CodexApproval(RuleFormat):
             now = live.get(name)
             now = now if isinstance(now, dict) else {}
             kept = copy.deepcopy(entry)
-            if self.DEFAULT_KEY in kept and kept[self.DEFAULT_KEY] != now.get(self.DEFAULT_KEY):
-                del kept[self.DEFAULT_KEY]
+            self._settle(kept, self.DEFAULT_KEY, now)
             tools = kept.get(self.TOOLS_KEY)
+            now_tools = now.get(self.TOOLS_KEY)
+            now_tools = now_tools if isinstance(now_tools, dict) else {}
+            if tools is None and any(self._refusal(t) for t in now_tools.values()):
+                tools = kept[self.TOOLS_KEY] = {}
             if isinstance(tools, dict):
-                now_tools = now.get(self.TOOLS_KEY)
-                now_tools = now_tools if isinstance(now_tools, dict) else {}
-                for tool in list(tools):
-                    table, now_table = tools[tool], now_tools.get(tool)
-                    if not isinstance(table, dict) or self.TOOL_KEY not in table:
+                for tool in sorted(set(tools) | {t for t, v in now_tools.items()
+                                                 if self._refusal(v)}):
+                    table = tools.get(tool, {})
+                    if not isinstance(table, dict):
                         continue
-                    if (isinstance(now_table, dict)
-                            and now_table.get(self.TOOL_KEY) == table[self.TOOL_KEY]):
-                        continue
-                    del table[self.TOOL_KEY]
-                    if not table:
-                        del tools[tool]
+                    now_table = now_tools.get(tool)
+                    self._settle(table, self.TOOL_KEY,
+                                 now_table if isinstance(now_table, dict) else {})
+                    if table:
+                        tools[tool] = table
+                    else:
+                        tools.pop(tool, None)
                 if not tools:
                     del kept[self.TOOLS_KEY]
             servers[name] = kept
+
+    def _refusal(self, table) -> bool:
+        """Whether a tool's table in the file says anything but approve."""
+        return (isinstance(table, dict) and self.TOOL_KEY in table
+                and table[self.TOOL_KEY] != self.APPROVE)
+
+    def _settle(self, table: dict, key: str, now: dict) -> None:
+        """One approval key of ``table`` against the file's ``now``: the
+        file's value when it is not ``approve``, the key as it is when
+        both hold the same, else no key."""
+        if key in now and now[key] != self.APPROVE:
+            table[key] = copy.deepcopy(now[key])
+        elif key in table and table[key] != now.get(key):
+            del table[key]
 
     def rules(self, plan: "Plan") -> set[str]:
         # Inside the server's own table: no name can meet another's.
@@ -839,7 +859,9 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         # Recorded before the write: a crash after it leaves a rule in the
         # ledger the file lacks, which the next run drops, never a rule in
         # the file the ledger lacks, which would then read as the user's.
-        record(sorted(ours | set(add)))
+        # So nothing is retired here either: a rule recorded before stays
+        # recorded until the write that takes it out has gone through.
+        record(sorted(set(ours_before) | set(add)))
     try:
         out.changed = fmt.apply(path, servers, add, remove, out.ours)
     except Unwritable as exc:

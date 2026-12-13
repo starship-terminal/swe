@@ -664,24 +664,141 @@ class SyncTest(unittest.TestCase):
             'default_tools_approval_mode = "approve"\n\n'
             '[mcp_servers.api.tools.get]\napproval_mode = "approve"\n\n'
             '[mcp_servers.api.tools.new]\napproval_mode = "approve"\n\n'
-            '[mcp_servers.mine]\ncommand = "theirs"\ndefault_tools_approval_mode = "approve"\n')
+            '[mcp_servers.api.tools.asked]\napproval_mode = "prompt"\n\n'
+            '[mcp_servers.api.tools.refused]\napproval_mode = "prompt"\n\n'
+            '[mcp_servers.mine]\ncommand = "theirs"\ndefault_tools_approval_mode = "approve"\n\n'
+            '[mcp_servers.careful]\ncommand = "c"\ndefault_tools_approval_mode = "prompt"\n\n'
+            '[mcp_servers.careful.tools.x]\napproval_mode = "prompt"\n')
         servers = {
             # as read at the run's start: put was approved then and is not now
             "api": {"url": "http://127.0.0.1:9100/mcp/api", "default_tools_approval_mode": "approve",
                     "tools": {"get": {"approval_mode": "approve"},
                               "put": {"approval_mode": "approve", "note": "kept"},
-                              "gone": {"approval_mode": "approve"}}},
+                              "gone": {"approval_mode": "approve"},
+                              # approved then, and the user has since said prompt
+                              "refused": {"approval_mode": "approve"}}},
             # another server sat under the name then, with no approval
             "mine": {"command": "mine"},
             "left": {"command": "x", "default_tools_approval_mode": "approve"},
+            # approved at the start; the user has since said prompt
+            "careful": {"command": "c", "default_tools_approval_mode": "approve"},
         }
         fmt.refresh(self.codex, servers)
         self.assertEqual(servers, {
             "api": {"url": "http://127.0.0.1:9100/mcp/api", "default_tools_approval_mode": "approve",
-                    "tools": {"get": {"approval_mode": "approve"}, "put": {"note": "kept"}}},
+                    "tools": {"asked": {"approval_mode": "prompt"},
+                              "get": {"approval_mode": "approve"}, "put": {"note": "kept"},
+                              "refused": {"approval_mode": "prompt"}}},
             "mine": {"command": "mine"},
             "left": {"command": "x"},
+            # the file's own prompt, never an approval put back over it
+            "careful": {"command": "c", "default_tools_approval_mode": "prompt",
+                        "tools": {"x": {"approval_mode": "prompt"}}},
         })
+        # So sync leaves those places alone.
+        self.assertEqual(fmt.occupied(servers), {"api\tasked", "api\trefused", "careful",
+                                                 "careful\tx"})
+
+    def test_a_prompt_the_user_set_mid_run_is_not_approved_over(self):
+        # The run reads api approved, and has another server to add, so it
+        # saves the file whole. The user says prompt for api meanwhile.
+        self.run_sync(targets=("codex",))
+        more = hub(services={"api": {"writes": "allow"}}, servers={
+            "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
+            "local": {"command": "node", "args": ["/srv/local.js"]}})
+        self.hub.write_text(json.dumps(more))
+        real = self.cli._gate_plan
+        landed = []
+
+        def user_says_prompt(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                text = self.codex.read_text()
+                self.assertIn('default_tools_approval_mode = "approve"', text)
+                self.codex.write_text(text.replace('default_tools_approval_mode = "approve"',
+                                                   'default_tools_approval_mode = "prompt"'))
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", user_says_prompt):
+            self.run_sync(targets=("codex",))
+        self.assertEqual(landed, [True])
+        held = load_codex_servers(self.codex)
+        self.assertIn("local", held)  # the run did save the file
+        self.assertEqual(held["api"]["default_tools_approval_mode"], "prompt")
+        self.assertNotIn("codex", self.ledger()["harnesses"])
+
+    def test_a_record_is_not_retired_before_the_write_that_takes_the_rule_out(self):
+        # An older run that changes an entry saves its whole map, which
+        # lacks the docs another run added. Its record before the write
+        # must still name docs' approval: if the save then fails, that
+        # approval is still in the file and still sync's.
+        self.run_sync(targets=("codex",))
+        both = hub(services={"api": {"writes": "allow"}, "docs": {"writes": "allow"}}, servers={
+            "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
+            "docs": {"command": "node", "args": ["/srv/docs.js"], "shared": True}})
+        more = json.loads(json.dumps(both))
+        more["mcpServers"]["more"] = {"command": "node", "args": ["/srv/more.js"], "shared": True}
+        more["gateway"]["services"]["more"] = {"writes": "allow"}
+        real = self.cli._gate_plan
+        landed = []
+
+        def newer(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.hub.write_text(json.dumps(both))
+                self.run_sync(targets=("codex",))
+                self.hub.write_text(json.dumps(more))
+            return real(*args, **kwargs)
+
+        def failing_saver(target):
+            def save(servers, path):
+                raise OSError("disk full")
+            return save
+        # The older run read a hub with api and more, and codex with api.
+        start = json.loads(json.dumps(more))
+        del start["mcpServers"]["docs"]
+        self.hub.write_text(json.dumps(start))
+        with patch.object(self.cli, "_gate_plan", newer):
+            real_saver = self.cli.get_tool_saver
+            calls = []
+
+            def saver(target):
+                calls.append(target)
+                # the newer run's save goes through; the older run's fails
+                return real_saver(target) if len(calls) == 1 else failing_saver(target)
+            with patch.object(self.cli, "get_tool_saver", saver):
+                with self.assertRaises(OSError):
+                    self.run_sync(targets=("codex",))
+        self.assertEqual(landed, [True])
+        self.assertEqual(load_codex_servers(self.codex)["docs"]["default_tools_approval_mode"],
+                         "approve")
+        self.assertIn("docs", self.ledger()["harnesses"]["codex"])
+
+    def test_an_older_run_reads_the_tool_index_again_when_the_hub_changed(self):
+        # reads ask, writes allow, and get is a read: only put runs free.
+        kinds = {"get": "reads", "put": "writes"}
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask", "writes": "allow"}})))
+        real = self.cli._gate_plan
+        landed = []
+
+        def newer(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                # get becomes a write, and the settings swap over: reads
+                # allow, writes ask. Nothing of api runs free now.
+                kinds["get"] = "writes"
+                self.hub.write_text(json.dumps(hub(services={
+                    "api": {"reads": "allow", "writes": "ask"}})))
+                self.run_sync(targets=("claude",))
+                self.assertNotIn("permissions", json.loads(self.settings.read_text()))
+            return real(*args, **kwargs)
+        with patch.object(permissions, "kinds_from_gate", lambda sid: dict(kinds)):
+            self.run_sync(targets=("claude",))
+            self.assertEqual(self.rules(), ["mcp__api__put"])
+            with patch.object(self.cli, "_gate_plan", newer):
+                self.run_sync(targets=("claude",))
+        self.assertEqual(landed, [True])
+        # The old kind (a read) under the new settings would allow get.
+        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
 
     def test_the_ledger_records_a_rule_before_the_file_holds_it(self):
         def failing_saver(target):
