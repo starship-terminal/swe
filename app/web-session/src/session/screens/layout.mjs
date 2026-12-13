@@ -2,12 +2,13 @@
 // binary (as shoot.mjs). webkit.swift runs the same checks (layout-checks.js) in WebKit.
 //
 //   pnpm exec vite --config src/session/screens/vite.config.ts &      # the screens page, port 5199
-//   node src/session/screens/layout.mjs [check ...]
+//   node src/session/screens/layout.mjs [check ...]       # the named checks (every one when none is named)
+//   node src/session/screens/layout.mjs --grid [state ...] # the room grid (room.ts): every state, size, keyboard and draft
 //
-// Each check loads a scene at a size and runs one check in the page; it prints PASS or FAIL with what it measured, and
-// the run exits 1 if any failed. `CHROME` names the binary (default: Google Chrome on macOS).
+// Each check prints PASS or FAIL with what it measured; the run exits 1 if any failed. `--shots=<dir>` saves a picture of
+// every failing cell (and of every named check). `CHROME` names the binary (default: Google Chrome on macOS).
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,8 @@ const range = (from, to, step) => {
   const widths = Array.from({ length: Math.floor((from - to) / step) + 1 }, (_, i) => from - i * step);
   return widths.at(-1) === to ? widths : [...widths, to];
 };
+/** A named cell of the room grid: a state at one size, keyboard (kb), home indicator (safe) and draft. */
+const room = (name, tray, request, width, height, kb, safe, draft) => ({ name, scene: null, tray, request, width, height, run: `room(${JSON.stringify(tray)}, ${JSON.stringify(request)}, ${kb}, ${safe}, ${JSON.stringify(draft)})` });
 
 export const CHECKS = [
   // A waiting request's answers stay whole above the bar, with the queued tray open, down to a 390x600 view (G13, 2026-12-13).
@@ -34,6 +37,24 @@ export const CHECKS = [
   { name: "page-fits-long-timeline-1280x800", scene: "tasks-long", width: 1280, height: 800, run: "pageFits()" },
   // A timeline at its end stays there while the view is dragged from 1280 to 390 wide.
   { name: "end-after-narrowing-1280-to-390", scene: "tasks-long", width: 1280, height: 800, run: "atEnd()", drag: range(1250, 390, 30) },
+  // The keyboard up (review of PR 2044, 2026-12-13): each of these clipped answers, the bar or a choice before room.ts.
+  room("room-tool-q8-open-375x603-kb260", "q8-open", "tool", 375, 603, 260, 0, "empty"),
+  room("room-plan-q1-open-390x600-kb336", "q1-open", "plan", 390, 600, 336, 34, "empty"),
+  room("room-plan-q8-open-375x603-kb336", "q8-open", "plan", 375, 603, 336, 34, "empty"),
+  room("room-tool-q1-390x664-kb336", "q1", "tool", 390, 664, 336, 34, "empty"),
+  room("room-tool-q1-375x667-kb336", "q1", "tool", 375, 667, 336, 34, "empty"),
+  room("room-error-plan-375x603-kb260", "q1-open", "error-plan", 375, 603, 260, 0, "one"),
+  room("room-error-plan-390x664-kb336", "q1-open", "error-plan", 390, 664, 336, 34, "one"),
+  room("room-orphan-375x603-kb260", "q1", "orphan", 375, 603, 260, 0, "empty"),
+  room("room-orphan-375x667-kb336", "q1", "orphan", 375, 667, 336, 34, "empty"),
+  room("room-long-draft-390x844-kb336", "none", "none", 390, 844, 336, 34, "long"),
+  room("room-long-draft-390x753-kb336", "none", "none", 390, 753, 336, 34, "long"),
+  room("room-long-draft-375x603-kb260", "none", "none", 375, 603, 260, 0, "long"),
+  room("room-plan-q1-open-long-draft-390x753-kb336", "q1-open", "plan", 390, 753, 336, 34, "long"),
+  room("room-tool-q8-open-long-draft-390x844-kb336", "q8-open", "tool", 390, 844, 336, 34, "long"),
+  room("room-choice6-q8-open-390x753-kb336", "q8-open", "choice6", 390, 753, 336, 34, "empty"),
+  room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, null),
+  room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, null),
 ];
 
 const BASE = process.env.SCREENS_URL ?? "http://localhost:5199/";
@@ -41,7 +62,11 @@ const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/M
 const PORT = Number(process.env.CDP_PORT ?? 9334);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const wanted = process.argv.slice(2);
+const args = process.argv.slice(2);
+const grid = args.includes("--grid");
+const shots = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".length) ?? null;
+if (shots !== null) mkdirSync(shots, { recursive: true });
+const wanted = args.filter((a) => !a.startsWith("--"));
 const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${PORT}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "swe-layout-"))}`, "--no-first-run", "--disable-gpu", "about:blank"], { stdio: "ignore" });
 
 async function target() {
@@ -57,7 +82,8 @@ async function target() {
   throw new Error("Chrome did not start");
 }
 
-let failed = false;
+let failed = 0;
+let passed = 0;
 try {
   const socket = new WebSocket(await target());
   await new Promise((resolve, reject) => {
@@ -81,36 +107,92 @@ try {
     });
   const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const size = (width, height) => call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
-
+  const shoot = async (name) => {
+    if (shots === null) return;
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(shots, `chrome-${name}.png`), Buffer.from(shot.data, "base64"));
+  };
+  const load = async (scene, width, height) => {
+    await size(width, height);
+    await call("Emulation.setTouchEmulationEnabled", { enabled: width < 768 });
+    await call("Page.navigate", { url: `${BASE}?scene=${scene}&theme=light` });
+    for (let i = 0; i < 100; i++) {
+      const state = await evaluate("window.__failed ? 'failed: ' + window.__failed : window.__ready === true ? 'ready' : ''");
+      if (state === "ready") {
+        await sleep(400);
+        await evaluate(SCRIPT);
+        return;
+      }
+      if (typeof state === "string" && state.startsWith("failed")) throw new Error(`scene ${scene} ${state}`);
+      await sleep(100);
+    }
+    throw new Error(`scene ${scene} was not ready after 10 seconds`);
+  };
   await call("Page.enable");
   await call("Runtime.enable");
-  for (const check of CHECKS.filter((c) => wanted.length === 0 || wanted.includes(c.name))) {
-    await size(check.width, check.height);
-    await call("Emulation.setTouchEmulationEnabled", { enabled: check.width < 768 });
-    await call("Page.navigate", { url: `${BASE}?scene=${check.scene}&theme=light` });
-    let ready = false;
-    for (let i = 0; i < 100 && !ready; i++) {
-      const state = await evaluate("window.__failed ? 'failed: ' + window.__failed : window.__ready === true ? 'ready' : ''");
-      if (state === "ready") ready = true;
-      else if (typeof state === "string" && state.startsWith("failed")) throw new Error(`scene ${check.scene} ${state}`);
-      else await sleep(100);
+
+  if (!grid) {
+    for (const check of CHECKS.filter((c) => wanted.length === 0 || wanted.includes(c.name))) {
+      await load(check.scene ?? (await sceneOf(check.request)), check.width, check.height);
+      for (const width of check.drag ?? []) {
+        await size(width, Math.round(check.height - (check.width - width) / 15));
+        await sleep(16);
+      }
+      if (check.drag) await sleep(600);
+      // Run once; `await` takes a check that returns a value and one that returns a promise alike.
+      const result = await evaluate(`(async () => JSON.stringify(await window.__layout.${check.run}))()`);
+      const ok = typeof result === "string" && result.includes('"ok":true');
+      if (ok) passed++;
+      else failed++;
+      console.log(`${ok ? "PASS" : "FAIL"} ${check.name} (Chrome) ${result}`);
+      await shoot(check.name);
     }
-    if (!ready) throw new Error(`scene ${check.scene} was not ready after 10 seconds`);
-    await sleep(500);
-    await evaluate(SCRIPT);
-    for (const width of check.drag ?? []) {
-      await size(width, Math.round(check.height - (check.width - width) / 15));
-      await sleep(16);
+  } else {
+    // The grid: one load per state, then every size, keyboard, home indicator and draft on it.
+    await load("composer-empty", 390, 844);
+    const plan = await evaluate("JSON.stringify(window.__layout.GRID)");
+    const g = JSON.parse(plan);
+    const states = [...g.trays.flatMap((tray) => g.requests.map((request) => [tray, request, g.drafts])), ...g.extra];
+    const d = new Set();
+    for (const [tray, request, drafts] of states) {
+      const state = `${request}-${tray}`;
+      if (wanted.length > 0 && !wanted.includes(state)) continue;
+      const scene = await evaluate(`window.__layout.sceneFor(${JSON.stringify(request)})`);
+      await load(scene, 390, 844);
+      await evaluate(`window.__layout.setup(${JSON.stringify(tray)}, ${JSON.stringify(request)})`);
+      for (const [width, height] of g.sizes) {
+        await size(width, height);
+        await sleep(150);
+        const raw = await call("Runtime.evaluate", { expression: `(async () => JSON.stringify(await window.__layout.cells(${JSON.stringify(g.insets)}, ${JSON.stringify(drafts)})))()`, returnByValue: true, awaitPromise: true });
+        if (typeof raw.result.value !== "string") {
+          failed++;
+          console.log(`FAIL ${state} ${width}x${height} (Chrome) the check threw: ${raw.exceptionDetails?.exception?.description ?? raw.exceptionDetails?.text ?? "no result"}`);
+          continue;
+        }
+        const cells = JSON.parse(raw.result.value);
+        for (const cell of cells) {
+          const name = `${state} ${width}x${height} kb${cell.kb} safe${cell.safe} draft-${cell.draft ?? "kept"}`;
+          if (cell.scrolls) d.add(name);
+          if (cell.ok) passed++;
+          else {
+            failed++;
+            console.log(`FAIL ${name} (Chrome) ${cell.fails.join("; ")}`);
+          }
+        }
+        // A picture of the cell that was checked last at this size, when one of them failed.
+        if (cells.some((cell) => !cell.ok)) await shoot(`${state}-${width}x${height}`);
+      }
     }
-    if (check.drag) await sleep(600);
-    // Run once; `await` takes a check that returns a value and one that returns a promise alike.
-    const result = await evaluate(`(async () => JSON.stringify(await window.__layout.${check.run}))()`);
-    const ok = typeof result === "string" && result.includes('"ok":true');
-    if (!ok) failed = true;
-    console.log(`${ok ? "PASS" : "FAIL"} ${check.name} (Chrome) ${result}`);
+    console.log(`rule D (the area above the bar scrolls) in ${d.size} cells${d.size > 0 ? `:\n  ${[...d].join("\n  ")}` : ""}`);
   }
+  console.log(`Chrome: ${passed} passed, ${failed} failed`);
   socket.close();
+
+  async function sceneOf(request) {
+    // The named room checks load their scene by the same rule as the grid.
+    return ["plan", "error-plan", "orphan", "send-menu"].includes(request) ? "plan-approval" : "composer-empty";
+  }
 } finally {
   chrome.kill();
 }
-process.exit(failed ? 1 : 0);
+process.exit(failed > 0 ? 1 : 0);

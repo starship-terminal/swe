@@ -36,13 +36,13 @@ function Section({ title, note, children }: { title: string; note?: string | nul
   );
 }
 
-/** Why a row cannot be changed now, in the selector's own sentence. */
 /** How many models the sheet lists: the agent's, and the value in force when it is not among them (it is a row of its own). */
 function modelCount(listed: number, extra: boolean): string {
   const rows = listed + (extra ? 1 : 0);
   return `${rows.toLocaleString("en-US")} ${rows === 1 ? "model" : "models"}`;
 }
 
+/** Why a row cannot be changed now, in the selector's own sentence. */
 function WhyNot({ message }: { message: string | null }) {
   return message === null ? null : (
     <p className="px-1 pb-1.5 text-xs text-secondary" data-why-not role="status">

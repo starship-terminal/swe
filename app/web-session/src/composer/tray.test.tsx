@@ -136,9 +136,9 @@ describe("the queued tray", () => {
     });
     await feed(m, queue(20)); // it was sent meanwhile
     const orphan = q(m.el, "[data-orphan]") as HTMLElement;
-    // It scrolls in an area of its own that keeps 4 rem, so its buttons stay reachable when the tray is squeezed.
-    expect(Array.from((orphan.closest("[data-orphans]") as HTMLElement).classList)).toEqual(expect.arrayContaining(["min-h-16", "overflow-y-auto"]));
-    expect((q(m.el, "[data-tray]") as HTMLElement).classList.contains("min-h-25")).toBe(true);
+    // Its words scroll in 6 rem of their own; its two buttons sit under them, outside the scrolling part, always in view.
+    expect(Array.from((q(orphan, "[data-untrusted=edit]") as HTMLElement).classList)).toEqual(expect.arrayContaining(["max-h-24", "overflow-y-auto"]));
+    expect((q(orphan, "[data-untrusted=edit]") as HTMLElement).contains(all(orphan, "button")[0] as Element)).toBe(false);
     expect(text(orphan)).toContain("left the queue before your edit was saved");
     expect(text(orphan)).toContain("then lint it, strictly");
     await click(btn(m, "Move to the message box"));
@@ -209,8 +209,8 @@ describe("the queued tray", () => {
     // The strip is below its list, so the list grows upward from it.
     expect((q(tray(m), "#sv-queue-list") as HTMLElement).compareDocumentPosition(strip(m)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const stack = q(m.el, "[data-composer-above]") as HTMLElement;
-    expect(stack.classList.contains("overflow-clip")).toBe(true); // it gives way at its top: the tray and the request's text shrink, not the answers
-    expect((stack.parentElement as HTMLElement).classList.contains("max-h-1/2")).toBe(true);
+    expect(stack.classList.contains("overflow-y-auto")).toBe(true); // a scroll area anchored at its bottom (room.ts: rule D)
+    expect((stack.parentElement as HTMLElement).classList.contains("max-h-full")).toBe(true);
   });
 
   it("starts closed, as a strip, and opens on a press", async () => {

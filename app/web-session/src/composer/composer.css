@@ -70,3 +70,18 @@
     transition: transform 160ms ease;
   }
 }
+
+/* The room the composer has, shared out by room.ts once Composer.tsx has measured it (`data-room` on the stack): the
+ * request's text, the message box and the open tray's list take the heights it gives. Until then (and where there is no
+ * layout to measure) their own caps hold (`max-h-40`, `max-h-50`, `max-h-44`). */
+.swe-sv [data-room] [data-dock-text] {
+  max-height: var(--sv-text-max);
+}
+
+.swe-sv [data-room] .sv-box {
+  max-height: var(--sv-box-max);
+}
+
+.swe-sv [data-room] [data-tray-list] {
+  max-height: var(--sv-list-max);
+}

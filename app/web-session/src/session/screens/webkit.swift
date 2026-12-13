@@ -2,11 +2,12 @@
 // with nothing to install: a WKWebView in an offscreen window, driven by the same checks as layout.mjs (Chrome).
 //
 //   pnpm exec vite --config src/session/screens/vite.config.ts &      # the screens page, port 5199
-//   swift src/session/screens/webkit.swift <out-dir> [check ...]
+//   swift src/session/screens/webkit.swift <out-dir> [check ...]          # the named checks (every one when none is named)
+//   swift src/session/screens/webkit.swift <out-dir> --grid [state ...]   # the room grid (room.ts), as layout.mjs --grid
 //
 // Each check loads a scene at a size, runs one of layout-checks.js's checks in the page, prints PASS or FAIL with what
-// it measured, and saves a picture as <out-dir>/webkit-<check>.png. It exits 1 if any check failed. With no check named,
-// every check runs. `SCREENS_URL` names the page (default http://localhost:5199/).
+// it measured, and saves a picture as <out-dir>/webkit-<check>.png (in the grid: of each size where a cell failed). It
+// exits 1 if any check failed. `SCREENS_URL` names the page (default http://localhost:5199/).
 import AppKit
 import WebKit
 
@@ -30,14 +31,44 @@ let checks: [Check] = [
     Check(name: "page-fits-long-timeline-390x750", scene: "tasks-long", width: 390, height: 750, run: "pageFits()"),
     Check(name: "end-after-narrowing-1280-to-390", scene: "tasks-long", width: 1280, height: 800, run: "atEnd()",
           drag: stride(from: 1250, through: 390, by: -30).map { CGFloat($0) } + [390]),
+    // The keyboard up (review of PR 2044, 2026-12-13): the same named cells as layout.mjs.
+    room("room-tool-q8-open-375x603-kb260", "q8-open", "tool", 375, 603, 260, 0, "empty"),
+    room("room-plan-q1-open-390x600-kb336", "q1-open", "plan", 390, 600, 336, 34, "empty"),
+    room("room-plan-q8-open-375x603-kb336", "q8-open", "plan", 375, 603, 336, 34, "empty"),
+    room("room-tool-q1-390x664-kb336", "q1", "tool", 390, 664, 336, 34, "empty"),
+    room("room-tool-q1-375x667-kb336", "q1", "tool", 375, 667, 336, 34, "empty"),
+    room("room-error-plan-375x603-kb260", "q1-open", "error-plan", 375, 603, 260, 0, "one"),
+    room("room-error-plan-390x664-kb336", "q1-open", "error-plan", 390, 664, 336, 34, "one"),
+    room("room-orphan-375x603-kb260", "q1", "orphan", 375, 603, 260, 0, "empty"),
+    room("room-orphan-375x667-kb336", "q1", "orphan", 375, 667, 336, 34, "empty"),
+    room("room-long-draft-390x844-kb336", "none", "none", 390, 844, 336, 34, "long"),
+    room("room-long-draft-390x753-kb336", "none", "none", 390, 753, 336, 34, "long"),
+    room("room-long-draft-375x603-kb260", "none", "none", 375, 603, 260, 0, "long"),
+    room("room-plan-q1-open-long-draft-390x753-kb336", "q1-open", "plan", 390, 753, 336, 34, "long"),
+    room("room-tool-q8-open-long-draft-390x844-kb336", "q8-open", "tool", 390, 844, 336, 34, "long"),
+    room("room-choice6-q8-open-390x753-kb336", "q8-open", "choice6", 390, 753, 336, 34, "empty"),
+    room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, nil),
+    room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, nil),
 ]
+
+/** The scene a room state is built over: the plan ones start from the plan approval (as layout-checks.js's sceneFor). */
+func sceneFor(_ request: String) -> String {
+    ["plan", "error-plan", "orphan", "send-menu"].contains(request) ? "plan-approval" : "composer-empty"
+}
+
+/** A named cell of the room grid: a state at one size, keyboard (kb), home indicator (safe) and draft. */
+func room(_ name: String, _ tray: String, _ request: String, _ width: CGFloat, _ height: CGFloat, _ kb: Int, _ safe: Int, _ draft: String?) -> Check {
+    let quoted = draft.map { "\"\($0)\"" } ?? "null"
+    return Check(name: name, scene: sceneFor(request), width: width, height: height, run: "room(\"\(tray)\", \"\(request)\", \(kb), \(safe), \(quoted))")
+}
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let outDir = args.first else {
     FileHandle.standardError.write("usage: swift webkit.swift <out-dir> [check ...]\n".data(using: .utf8)!)
     exit(2)
 }
-let wanted = Set(args.dropFirst())
+let grid = args.contains("--grid")
+let wanted = Set(args.dropFirst().filter { !$0.hasPrefix("--") })
 let base = ProcessInfo.processInfo.environment["SCREENS_URL"] ?? "http://localhost:5199/"
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let script = try String(contentsOf: here.appendingPathComponent("layout-checks.js"), encoding: .utf8)
@@ -81,21 +112,95 @@ final class Runner: NSObject {
         }
     }
 
-    func run(_ check: Check) async {
-        size(check.width, check.height)
-        view.load(URLRequest(url: URL(string: "\(base)?scene=\(check.scene)&theme=light")!))
+    /** Loads a scene and the checks. False when it never got ready. */
+    func load(_ scene: String, _ width: CGFloat, _ height: CGFloat, still: Bool = false) async -> Bool {
+        size(width, height)
+        view.load(URLRequest(url: URL(string: "\(base)?scene=\(scene)&theme=light")!))
         var ready = false
         for _ in 0..<100 where !ready {
             await pause(0.1)
             ready = (await eval("return window.__ready === true")) as? Bool ?? false
         }
-        guard ready else {
+        guard ready else { return false }
+        await pause(0.5)
+        // An offscreen window draws no animation frames, so what fades in or slides open would be measured (and
+        // photographed) at its first frame. The grid's cells run with every animation at its end.
+        if still { _ = await eval(stillStyle) }
+        _ = await eval(script)
+        return true
+    }
+
+    let stillStyle = "const s = document.createElement(\"style\"); s.textContent = \"*, *::before, *::after { animation: none !important; transition: none !important; }\"; document.head.append(s)"
+
+    func snapshot(_ name: String) async {
+        let shot = WKSnapshotConfiguration()
+        if let image = try? await view.takeSnapshot(configuration: shot),
+           let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("webkit-\(name).png"))
+        }
+    }
+
+    var passed = 0
+    var failures = 0
+
+    /** The room grid: one load per state, then every size, keyboard, home indicator and draft on it. */
+    func runGrid() async {
+        guard await load("composer-empty", 390, 844, still: true),
+              let plan = await eval("return JSON.stringify(window.__layout.GRID)") as? String,
+              let data = plan.data(using: .utf8),
+              let g = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sizes = g["sizes"] as? [[Double]], let insets = g["insets"], let drafts = g["drafts"] as? [String],
+              let trays = g["trays"] as? [String], let requests = g["requests"] as? [String], let extra = g["extra"] as? [[Any]]
+        else {
+            print("FAIL the grid could not be read")
+            failed = true
+            return
+        }
+        let insetsJSON = String(data: try! JSONSerialization.data(withJSONObject: insets), encoding: .utf8)!
+        var states: [(String, String, [Any])] = []
+        for tray in trays { for request in requests { states.append((tray, request, drafts)) } }
+        for e in extra { states.append((e[0] as! String, e[1] as! String, e[2] as! [Any])) }
+        var ruleD: [String] = []
+        for (tray, request, stateDrafts) in states {
+            let state = "\(request)-\(tray)"
+            if !wanted.isEmpty && !wanted.contains(state) { continue }
+            guard await load(sceneFor(request), 390, 844, still: true) else {
+                print("FAIL \(state): the scene was not ready")
+                failed = true
+                continue
+            }
+            _ = await eval("await window.__layout.setup(\"\(tray)\", \"\(request)\"); return 1")
+            let draftsJSON = String(data: try! JSONSerialization.data(withJSONObject: stateDrafts.map { $0 is NSNull ? NSNull() : $0 }), encoding: .utf8)!
+            for s in sizes {
+                size(CGFloat(s[0]), CGFloat(s[1]))
+                await pause(0.15)
+                let out = await eval("return JSON.stringify(await window.__layout.cells(\(insetsJSON), \(draftsJSON)))") as? String ?? "[]"
+                let cells = (try? JSONSerialization.jsonObject(with: out.data(using: .utf8)!) as? [[String: Any]]) ?? []
+                var any = false
+                for cell in cells {
+                    let name = "\(state) \(Int(s[0]))x\(Int(s[1])) kb\(cell["kb"] ?? 0) safe\(cell["safe"] ?? 0) draft-\(cell["draft"] as? String ?? "kept")"
+                    if cell["scrolls"] as? Bool == true { ruleD.append(name) }
+                    if cell["ok"] as? Bool == true { passed += 1 } else {
+                        failures += 1
+                        any = true
+                        print("FAIL \(name) (WebKit) \((cell["fails"] as? [String] ?? []).joined(separator: "; "))")
+                    }
+                }
+                if any { await snapshot("\(state)-\(Int(s[0]))x\(Int(s[1]))") }
+            }
+        }
+        if failures > 0 { failed = true }
+        print("rule D (the area above the bar scrolls) in \(ruleD.count) cells\(ruleD.isEmpty ? "" : ":\n  " + ruleD.joined(separator: "\n  "))")
+        print("WebKit: \(passed) passed, \(failures) failed")
+    }
+
+    func run(_ check: Check) async {
+        guard await load(check.scene, check.width, check.height, still: check.run.hasPrefix("room(")) else {
             print("FAIL \(check.name): the scene was not ready after 10 seconds")
             failed = true
             return
         }
-        await pause(0.5)
-        _ = await eval(script)
         for width in check.drag {
             size(width, check.height - (check.width - width) / 15)
             await pause(0.016)
@@ -107,14 +212,9 @@ final class Runner: NSObject {
         print("\(ok ? "PASS" : "FAIL") \(check.name) (WebKit) \(result)")
         // An offscreen window draws no animation frames: what fades in (the dock, the tray) would be photographed at its first
         // frame, unseen. The picture is taken with every animation at its end; the check above ran on the page as it was.
-        _ = await eval("const s = document.createElement(\"style\"); s.textContent = \"*, *::before, *::after { animation: none !important; transition: none !important; }\"; document.head.append(s)")
+        _ = await eval(stillStyle)
         await pause(0.2)
-        let shot = WKSnapshotConfiguration()
-        if let image = try? await view.takeSnapshot(configuration: shot),
-           let tiff = image.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent("webkit-\(check.name).png"))
-        }
+        await snapshot(check.name)
     }
 }
 
@@ -122,8 +222,12 @@ let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 Task { @MainActor in
     let runner = Runner(outDir: outDir, base: base, script: script)
-    for check in checks where wanted.isEmpty || wanted.contains(check.name) {
-        await runner.run(check)
+    if grid {
+        await runner.runGrid()
+    } else {
+        for check in checks where wanted.isEmpty || wanted.contains(check.name) {
+            await runner.run(check)
+        }
     }
     exit(runner.failed ? 1 : 0)
 }
