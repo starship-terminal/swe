@@ -119,6 +119,8 @@ function useRoom(
   const measure = useRef<() => void>(() => {});
   const stripSeen = useRef(0);
   const textSeen = useRef(0);
+  // Where the room last scrolled a question's text to (its first choice), or null when it did not.
+  const textScrolled = useRef<number | null>(null);
   measure.current = () => {
     const host = refs.host.current;
     const stack = refs.stack.current;
@@ -192,9 +194,18 @@ function useRoom(
     // The request's prose gave way entirely: its area is not drawn (and what is in it, a Details button, is out of the tab
     // order) until there is room again. A question's text never does: it scrolls to its first choice instead.
     stack.toggleAttribute("data-text-none", text !== null && result.text < 1);
-    if (text !== null && choice !== null && choice !== undefined && result.text < choiceEnd) {
-      text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
-    }
+    // When the room comes back (the keyboard goes down, the text gets smaller), a question this scrolled goes back to its
+    // top: its prompt shows again. Not when the person scrolled it further since: it stays where they left it. (A taller
+    // area holds less to scroll, so the browser may have brought it back part of the way itself.)
+    if (text !== null && choice !== null && choice !== undefined) {
+      if (result.text < choiceEnd) {
+        text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
+        textScrolled.current = text.scrollTop;
+      } else if (textScrolled.current !== null) {
+        if (text.scrollTop <= textScrolled.current + 1) text.scrollTop = 0;
+        textScrolled.current = null;
+      }
+    } else textScrolled.current = null;
     // The row being edited in view: in its list (which may be scrolled to another row), and, when the room is too short for
     // everything (rule D), in the area above the bar, whose resting place is otherwise its bottom (the answers). The person is
     // typing there. Only these two scroll areas move, never the page.

@@ -62,6 +62,13 @@ export const CHECKS = [
   room("room-plan-q1-font20-375x667-kb260", "q1", "plan", 375, 667, 260, 0, "one", 20),
   room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, null),
   room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, null),
+  // Third review: a two-choice question shows its text and both choices when it fits, and one whole choice when it does not.
+  room("room-choice2-375x667", "none", "choice2", 375, 667, 0, 34, "empty"),
+  room("room-choice2-390x844", "none", "choice2", 390, 844, 0, 34, "empty"),
+  room("room-choice2-375x667-kb336", "none", "choice2", 375, 667, 336, 0, "empty"),
+  room("room-choice2-390x844-font20", "none", "choice2", 390, 844, 0, 34, "one", 20),
+  room("room-edit-choice6-q8-390x844-kb260", "q8-open", "choice6+edit", 390, 844, 260, 0, "empty"),
+  room("room-choice6-font20-320x568-kb260", "none", "choice6", 320, 568, 260, 0, "one", 20),
 ];
 
 const BASE = process.env.SCREENS_URL ?? "http://localhost:5199/";

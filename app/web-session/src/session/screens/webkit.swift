@@ -59,6 +59,12 @@ let checks: [Check] = [
     room("room-plan-q1-font20-375x667-kb260", "q1", "plan", 375, 667, 260, 0, "one", font: 20),
     room("room-send-menu-390x600", "q1-open", "send-menu", 390, 600, 0, 34, nil),
     room("room-send-menu-390x664", "q1-open", "send-menu", 390, 664, 0, 34, nil),
+    room("room-choice2-375x667", "none", "choice2", 375, 667, 0, 34, "empty"),
+    room("room-choice2-390x844", "none", "choice2", 390, 844, 0, 34, "empty"),
+    room("room-choice2-375x667-kb336", "none", "choice2", 375, 667, 336, 0, "empty"),
+    room("room-choice2-390x844-font20", "none", "choice2", 390, 844, 0, 34, "one", font: 20),
+    room("room-edit-choice6-q8-390x844-kb260", "q8-open", "choice6+edit", 390, 844, 260, 0, "empty"),
+    room("room-choice6-font20-320x568-kb260", "none", "choice6", 320, 568, 260, 0, "one", font: 20),
 ]
 
 /** The scene a room state is built over: the plan ones start from the plan approval (as layout-checks.js's sceneFor). */
@@ -141,7 +147,10 @@ final class Runner: NSObject {
         return true
     }
 
-    let stillStyle = "const s = document.createElement(\"style\"); s.textContent = \"*, *::before, *::after { animation: none !important; transition: none !important; }\"; document.head.append(s)"
+    // With it, scroll bars as a phone has them: a Mac's overlay scroll bar, while it shows (after a scroll or a resize), takes a
+    // press at the right edge of a scroll area (a choice's corner under it reads as covered); a phone's never does. The grid's
+    // sizes are all phones.
+    let stillStyle = "const s = document.createElement(\"style\"); s.textContent = \"*, *::before, *::after { animation: none !important; transition: none !important; } ::-webkit-scrollbar { width: 0; height: 0; }\"; document.head.append(s)"
 
     func snapshot(_ name: String) async {
         let shot = WKSnapshotConfiguration()

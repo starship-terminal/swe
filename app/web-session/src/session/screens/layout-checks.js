@@ -286,16 +286,19 @@ window.__layout = {
         [r.left + inset, r.bottom - inset],
         [r.right - inset, r.bottom - inset],
       ];
+      let missed = "";
       const hits = inside && points.every(([x, y]) => {
         const at = document.elementFromPoint(x, y);
-        return at !== null && el.contains(at);
+        if (at !== null && el.contains(at)) return true;
+        missed = `${Math.round(x)},${Math.round(y)} hits ${at === null ? "nothing" : `${at.tagName.toLowerCase()} "${(at.getAttribute("aria-label") ?? at.textContent ?? "").trim().slice(0, 14)}"`}`;
+        return false;
       });
-      return { ok: inside && hits, top: Math.round(r.top), bottom: Math.round(r.bottom), seenTop: Math.round(v.top), seenBottom: Math.round(v.bottom) };
+      return { ok: inside && hits, missed, top: Math.round(r.top), bottom: Math.round(r.bottom), seenTop: Math.round(v.top), seenBottom: Math.round(v.bottom) };
     };
     const name = (el) => (el.getAttribute("aria-label") ?? (el.textContent ?? "").trim()).slice(0, 16);
     const need = (el, label, overBar = true) => {
       const w = whole(el, overBar);
-      if (!w.ok) fails.push(`${label} ${name(el)} ${w.top}..${w.bottom} seen ${w.seenTop}..${w.seenBottom}`);
+      if (!w.ok) fails.push(`${label} ${name(el)} ${w.top}..${w.bottom} seen ${w.seenTop}..${w.seenBottom}${w.missed === "" ? "" : ` at ${w.missed}`}`);
     };
     // D: the area above the bar scrolls (the stack could not fit). The checks below run at its resting position.
     const scrolls = above !== null && above.scrollHeight > above.clientHeight + 1;
@@ -308,9 +311,15 @@ window.__layout = {
     const answers = Array.from(document.querySelectorAll("[data-dock-answers] [data-option]"));
     // What cannot be: in D, a part taller than the whole area above the bar cannot be in view whole. It is then owed only to
     // be in the area (reachable by scrolling), and the cell says so (`short`): a 320x568 view with the keyboard up and a
-    // 20 px font, a menu open over a request on a short phone.
+    // 20 px font, a menu open over a request on a short phone. Only once the request's text has given way completely (it is
+    // not drawn, or a question's text is down to its floor, one whole choice): until then the text still had room to give,
+    // and the part is owed whole as everywhere else, so this cannot hide a text that kept room it should have given up.
     const short = [];
-    const fitsArea = (first, last) => !scrolls || last.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= above.clientHeight + 0.5;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const textEl = document.querySelector("[data-dock-text]");
+    const firstChoice = textEl?.querySelector("[data-choices] [data-option]") ?? null;
+    const textGone = textEl === null || textEl.getClientRects().length === 0 || textEl.clientHeight < 1 || (firstChoice !== null && textEl.clientHeight <= firstChoice.offsetHeight + 0.5 * rem + 1);
+    const fitsArea = (first, last) => !scrolls || !textGone || last.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= above.clientHeight + 0.5;
     // At rest the area shows its bottom: the dock's own bottom (its padding and border under the answers) is in what must fit.
     const dockBox = document.querySelector("[data-dock]");
     const answersFit = answers.length === 0 || dockBox === null || fitsArea(answers[0], dockBox);
@@ -327,9 +336,10 @@ window.__layout = {
     }
     // B: the heading whole, and a question keeps one whole choice (in D too; a menu the person opened, or an editor being
     // typed in, may take them). In D the heading is owed only where it can be: when the dock from its heading to its answers
-    // fits the area above the bar at all (a 320x568 view with the keyboard up and a 20 px font has no such room).
+    // fits the area above the bar at all (a 320x568 view with the keyboard up and a 20 px font has no such room), and only
+    // once the text has given way completely (as above).
     const dockEl = document.querySelector("[data-dock]");
-    const headingFits = dockEl === null || !scrolls || (() => {
+    const headingFits = dockEl === null || !scrolls || !textGone || (() => {
       const h = dockEl.querySelector("[data-dock-heading]").getBoundingClientRect();
       return dockEl.getBoundingClientRect().bottom - h.top <= above.clientHeight + 0.5;
     })();
@@ -338,7 +348,17 @@ window.__layout = {
       const heading = document.querySelector("[data-dock-heading]");
       if (heading !== null) need(heading, "heading");
       const choices = Array.from(document.querySelectorAll("[data-choices] [data-option]"));
-      if (choices.length > 0 && !choices.some((c) => whole(c).ok)) fails.push("no whole choice");
+      if (choices.length > 0 && !choices.some((c) => whole(c).ok)) {
+        const t = document.querySelector("[data-dock-text]");
+        const seen = choices.map((c) => whole(c)).map((w) => `${w.top}..${w.bottom} seen ${w.seenTop}..${w.seenBottom}${w.missed === "" ? "" : ` at ${w.missed}`}`).join(", ");
+        fails.push(`no whole choice (${seen}; text ${t?.scrollTop}/${t?.clientHeight}/${t?.scrollHeight} max ${document.querySelector(".sv-composer")?.style.getPropertyValue("--sv-text-max")})`);
+      }
+    }
+    // A question with room for its prompt and first choice shows them from the top: it is scrolled to its choice only while
+    // the room is short (nobody scrolls it in a cell).
+    if (firstChoice !== null && textEl.getClientRects().length > 0 && textEl.scrollTop > 0) {
+      const end = firstChoice.getBoundingClientRect().bottom - textEl.getBoundingClientRect().top + textEl.scrollTop + 0.25 * rem;
+      if (end + 0.5 <= textEl.clientHeight) fails.push(`question scrolled ${Math.round(textEl.scrollTop)} px though its prompt and first choice fit (${Math.round(end)} of ${textEl.clientHeight})`);
     }
     // 1: an editor open in the tray, whole with its Save and Cancel.
     if (typing) {
