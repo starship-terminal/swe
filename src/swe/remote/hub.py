@@ -243,6 +243,23 @@ class SharedEvent(dict):
         self.frame = _NO_FRAME
 
 
+def _holder_refusal(session, pids: list[int], records: dict) -> str:
+    """Continue in SWE's refusal for processes known to hold ``session``
+    (``_Handler._writer_refusal``): the Claude desktop app, by the
+    session's name there, when a trusted record says that is where it is
+    open; else a terminal, by pid."""
+    for pid in pids:
+        record = records.get(pid)
+        if record is not None and record.desktop \
+                and record.session_id == session.session_id:
+            where = f' as "{record.name}"' if record.name else ""
+            return (f"This session is open in the Claude desktop app{where}. "
+                    "Close or archive it there, then try again.")
+    listed = ", ".join(str(pid) for pid in pids)
+    return (f"{session.tool_name} still has this session open in a "
+            f"terminal (pid {listed}); quit it there, then continue here")
+
+
 def sse_frame(ev: dict) -> bytes | None:
     """``ev`` as the bytes of one SSE frame, or None when it is not served.
 
@@ -4377,29 +4394,57 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _writer_refusal(self, session) -> str | None:
         """The message to refuse Continue in SWE with while another
-        process may still write ``session``, or None. Two checks: a
-        process of the harness that names the session's id, and any
-        process of the harness running in the session's folder (a plain
-        ``claude`` typed in a terminal names nothing). A check that
-        cannot run refuses too."""
+        process may still write ``session``, or None.
+
+        Two checks. First, a process of the harness that names the
+        session's id in its arguments: it always blocks. Second, any
+        process of the harness running in the session's folder, since a
+        plain ``claude`` typed in a terminal names nothing. A check that
+        cannot run refuses too.
+
+        For Claude Code, the per-process records it keeps under
+        ``<config dir>/sessions/<pid>.json``
+        (``supervise.claude_process_records`` has the format) narrow the
+        folder check: a process whose trusted record names another
+        session does not block, so several desktop-app sessions open in
+        one repo no longer block each other. A process whose trusted
+        record names this session blocks, and the message says where it
+        is open (the Claude desktop app, by the session's name there, or
+        a terminal, by pid). A process with no record, or one that fails
+        any check (unreadable, malformed, a pid not its filename's, a
+        ``procStart`` that is not the live process's), blocks as if no
+        records existed. The message lists only the pids that block."""
+        home = self._state.home
+        tool = session.tool_name
         writers = supervise._local_writer_pids(session)
         if writers:
-            pids = ", ".join(str(pid) for pid in writers)
-            return (f"{session.tool_name} still has this session open in a "
-                    f"terminal (pid {pids}); quit it there, then continue "
-                    "here")
+            return _holder_refusal(
+                session, writers,
+                supervise.session_process_records(session, writers, home))
         try:
-            folder_writers = supervise.local_folder_writer_pids(
-                session, self._state.home)
+            folder_writers = supervise.local_folder_writer_pids(session, home)
         except supervise.WriterCheckFailed:
-            return (f"SWE could not check whether a {session.tool_name} "
+            return (f"SWE could not check whether a {tool} "
                     f"process is still running in {session.path}. Close it "
                     "if it is, then try again.")
-        if folder_writers:
-            pids = ", ".join(str(pid) for pid in folder_writers)
-            return (f"A {session.tool_name} process is still running in "
-                    f"{session.path} (pid {pids}). Close it, then continue.")
-        return None
+        records = supervise.session_process_records(
+            session, folder_writers, home)
+        blocking = [pid for pid in folder_writers
+                    if pid not in records
+                    or records[pid].session_id == session.session_id]
+        if not blocking:
+            return None
+        holders = [pid for pid in blocking if pid in records]
+        if holders:
+            return _holder_refusal(session, holders, records)
+        if len(blocking) == 1:
+            return (f"A {tool} process running in {session.path} may have "
+                    f"this session open; close it, then continue "
+                    f"(pid {blocking[0]}).")
+        pids = ", ".join(str(pid) for pid in blocking)
+        return (f"{len(blocking)} {tool} processes running in {session.path} "
+                f"may have this session open; close them, then continue "
+                f"(pids {pids}).")
 
     def _writers_or_refuse(self, session) -> None:
         message = self._writer_refusal(session)

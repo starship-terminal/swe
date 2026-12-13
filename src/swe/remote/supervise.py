@@ -39,8 +39,11 @@ launching a second run, and ``reap_kept`` closes one nobody uses.
 
 from __future__ import annotations
 
+import calendar
 import collections
 import contextlib
+import dataclasses
+import datetime
 import fcntl
 import hashlib
 import json
@@ -1638,6 +1641,143 @@ def local_folder_writer_pids(session: Session, home: Path | None = None,
         pid for pid, cwd in _process_cwds(candidates).items()
         if os.path.realpath(cwd) == want
     )
+
+
+# -- Claude Code's per-process records -------------------------------------
+
+CLAUDE_DESKTOP_ENTRYPOINT = "claude-desktop"
+
+_LSTART_MONTHS = {name: i for i, name in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+     "Nov", "Dec"), start=1)}
+# How far a record's procStart may sit from the live start time, in
+# seconds: both are whole seconds off the same clock.
+_START_SLACK_S = 1
+
+
+@dataclasses.dataclass(frozen=True)
+class ClaudeProcessRecord:
+    """What a trusted ``<config dir>/sessions/<pid>.json`` says."""
+
+    pid: int
+    session_id: str
+    entrypoint: str = ""
+    name: str = ""
+
+    @property
+    def desktop(self) -> bool:
+        return self.entrypoint == CLAUDE_DESKTOP_ENTRYPOINT
+
+
+def _parse_lstart(text) -> int | None:
+    """``"Sun Dec 13 05:36:48 2026"`` (``ps -o lstart`` in UTC, English
+    names) as epoch seconds, or None for anything else. Read by hand
+    rather than with ``strptime``, whose month names follow the locale."""
+    if not isinstance(text, str):
+        return None
+    parts = text.split()
+    if len(parts) != 5 or parts[1] not in _LSTART_MONTHS:
+        return None
+    try:
+        hour, minute, second = (int(x) for x in parts[3].split(":"))
+        when = datetime.datetime(int(parts[4]), _LSTART_MONTHS[parts[1]],
+                                 int(parts[2]), hour, minute, second)
+    except ValueError:
+        return None
+    return calendar.timegm(when.timetuple())
+
+
+def _start_times(pids: list[int]) -> dict[int, int]:
+    """When each of ``pids`` started, as epoch seconds, from ``ps -o
+    lstart`` read in UTC. A pid ``ps`` does not report (gone, or hidden)
+    is left out, and a ``ps`` that cannot run reports none: a record
+    whose process cannot be placed is not trusted."""
+    if not pids:
+        return {}
+    env = dict(os.environ, TZ="UTC0", LC_ALL="C", LANG="C")
+    try:
+        done = subprocess.run(
+            ["ps", "-o", "pid=,lstart=", "-p", ",".join(map(str, pids))],
+            capture_output=True, text=True, timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found = {}
+    for line in done.stdout.splitlines():
+        pid_s, _, rest = line.strip().partition(" ")
+        started = _parse_lstart(rest)
+        if pid_s.isdigit() and started is not None:
+            found[int(pid_s)] = started
+    return {pid: found[pid] for pid in pids if pid in found}
+
+
+def claude_config_dir(session: Session, home: Path | None = None) -> Path:
+    """The config dir a Claude Code process holding ``session`` runs
+    under: the session's account home (what ``CLAUDE_CONFIG_DIR`` is set
+    to when SWE resumes it, ``resume.account_env``), else ``~/.claude``."""
+    if session.account_home:
+        return Path(session.account_home)
+    return (Path(home) if home is not None else Path.home()) / ".claude"
+
+
+def claude_process_records(
+    pids: list[int], config_dir: Path
+) -> dict[int, ClaudeProcessRecord]:
+    """The records of ``pids`` that can be trusted, by pid.
+
+    Claude Code writes one file per live process at
+    ``<config dir>/sessions/<pid>.json``, for example::
+
+        {"pid": 22936, "sessionId": "8d1af3b5-...", "cwd": "/Users/.../swe",
+         "startedAt": 1797140220586, "procStart": "Sun Dec 13 05:36:48 2026",
+         "kind": "interactive", "entrypoint": "claude-desktop",
+         "name": "Software license status", "status": "idle"}
+
+    ``procStart`` is the process's start time as ``ps -o lstart`` prints
+    it in UTC; ``entrypoint`` is ``claude-desktop`` for a session the
+    Claude desktop app runs, and ``name`` is that session's title there.
+    The format is undocumented and may change, so a record counts only
+    when every check holds: the file reads as a JSON object, its ``pid``
+    is the integer its filename names, it has a non-empty string
+    ``sessionId``, and its ``procStart`` parses and matches the live
+    process's start time (a file left by an earlier process that had the
+    same pid does not). Any other file, or none, is left out, and the
+    caller treats that process as if no records existed.
+    """
+    candidates: dict[int, tuple[int, ClaudeProcessRecord]] = {}
+    for pid in pids:
+        try:
+            raw = json.loads((Path(config_dir) / "sessions" / f"{pid}.json")
+                             .read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        sid = raw.get("sessionId")
+        started = _parse_lstart(raw.get("procStart"))
+        if type(raw.get("pid")) is not int or raw["pid"] != pid \
+                or not isinstance(sid, str) or not sid or started is None:
+            continue
+        entry, name = raw.get("entrypoint"), raw.get("name")
+        candidates[pid] = (started, ClaudeProcessRecord(
+            pid, sid, entry if isinstance(entry, str) else "",
+            name.strip() if isinstance(name, str) else ""))
+    if not candidates:
+        return {}
+    live = _start_times(sorted(candidates))
+    return {pid: record for pid, (started, record) in candidates.items()
+            if pid in live and abs(live[pid] - started) <= _START_SLACK_S}
+
+
+def session_process_records(
+    session: Session, pids: list[int], home: Path | None = None
+) -> dict[int, ClaudeProcessRecord]:
+    """:func:`claude_process_records` for ``pids``, read from
+    ``session``'s config dir. Only Claude Code writes these records: any
+    other harness gets none, so its processes are judged as before."""
+    if session.tool_name != "claude" or not pids:
+        return {}
+    return claude_process_records(pids, claude_config_dir(session, home))
 
 
 def detach(home: Path | None, session_key: str) -> bool:

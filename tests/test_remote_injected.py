@@ -2,8 +2,11 @@
 
 import json
 import unittest
+from pathlib import Path
 
 from swe.remote import injected, protocol, tail
+
+FIXTURE = Path(__file__).parent / "fixtures" / "transcripts" / "claude-slash-command.jsonl"
 
 
 def _m(kind, text):
@@ -50,6 +53,37 @@ class CleanTest(unittest.TestCase):
         text = "<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>541</command-args>"
         self.assertEqual(injected.clean(_m("user", text))["text"], "/review 541")
         self.assertIsNone(injected.clean(_m("user", "<local-command-stdout></local-command-stdout>")))
+
+    def test_command_tags_alone_never_reach_the_chat(self):
+        # What a decoder that strips <command-name> and <command-message>
+        # leaves behind, or a journal written before this fix holds: no
+        # line can be made of it, so it goes.
+        for residue in ("<command-args>claude-opus-5-5</command-args>",
+                        "<command-args></command-args>",
+                        "<command-message>model</command-message>",
+                        "<command-message>model</command-message>\n<command-args>x</command-args>",
+                        "<local-command-caveat>Caveat: run locally.</local-command-caveat>"):
+            self.assertIsNone(injected.clean(_m("user", residue)), residue)
+            ev = protocol.event("message.appended", "claude:s", "m", _m("user", residue))
+            self.assertIsNone(injected.clean_event(ev), residue)
+        # A name alone, or the tags in another order, is still the command.
+        self.assertEqual(injected.clean(_m("user", "<command-name>/model</command-name>"))["text"], "/model")
+        text = "<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>claude-opus-5-5</command-args>"
+        self.assertEqual(injected.clean(_m("user", text))["text"], "/model claude-opus-5-5")
+        out = injected.clean(_m("user", "<local-command-stdout>Set model to `claude-opus-5-5`</local-command-stdout>"))
+        self.assertEqual((out["kind"], out["text"]), ("system", "Set model to `claude-opus-5-5`"))
+
+    def test_typed_command_reads_a_claude_record_content(self):
+        whole = "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>claude-opus-5-5</command-args>"
+        self.assertEqual(injected.typed_command(whole), "/model claude-opus-5-5")
+        blocks = [{"type": "text", "text": "<command-name>/review</command-name>"},
+                  {"type": "text", "text": "<command-args>541</command-args>"}]
+        self.assertEqual(injected.typed_command(blocks), "/review 541")
+        self.assertEqual(injected.typed_command("<command-args>x</command-args>"), "")
+        for other in ("Fix the bug", "see <command-name>/x</command-name>", [],
+                      [{"type": "text", "text": "<command-name>/x</command-name>"},
+                       {"type": "image", "source": {}}], None, 3):
+            self.assertIsNone(injected.typed_command(other), other)
 
     def test_codex_instruction_injections_are_dropped(self):
         self.assertIsNone(injected.clean(_m("user", "# AGENTS.md instructions for /Users/k/proj\n\n<INSTRUCTIONS>\nrules\n</INSTRUCTIONS>")))
@@ -117,6 +151,29 @@ class DecodeTest(unittest.TestCase):
     def test_claude_user_record_is_cleaned_on_decode(self):
         rec = {"type": "user", "message": {"role": "user", "content": "<system-reminder>ignore</system-reminder>"}}
         self.assertEqual(tail.decode_record("claude", rec), [])
+
+    WANT = [("user", "Use the bigger model for this one."),
+            ("assistant", "Switch with /model and I will pick it up."),
+            ("user", "/model claude-opus-5-5"),
+            ("user", "/compact"),
+            ("user", "Now carry on with the plan.")]
+
+    def test_a_slash_command_in_a_claude_transcript_reads_as_typed(self):
+        # The shape Claude Code writes for `/model claude-opus-5-5`: a
+        # caveat (isMeta), the command record, its stdout. Before the fix
+        # the timeline showed `<command-args>claude-opus-5-5</command-args>`
+        # and an empty `<command-args></command-args>` for /compact.
+        out = []
+        for line in FIXTURE.read_text().splitlines():
+            out.extend(tail.decode_record("claude", json.loads(line)))
+        self.assertEqual([(m["kind"], m["text"]) for m in out], self.WANT)
+
+    def test_the_tailer_reads_the_same_timeline(self):
+        src = tail.JsonlTailSource(FIXTURE, "claude")
+        msgs = src.poll()
+        self.assertEqual([(m["kind"], m["text"]) for m in msgs], self.WANT)
+        self.assertFalse([m for m in msgs if "<command-" in m["text"]
+                          or "<local-command" in m["text"]])
 
 
 if __name__ == "__main__":
