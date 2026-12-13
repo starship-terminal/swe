@@ -297,6 +297,30 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
             self.home)], ["codex:x@m1"])
 
+    def test_a_kept_row_is_observed_and_never_an_approval(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a", "ownership": "attached", "mode": "tmux",
+             "tmux": "swe-0a", "status": "approval"},
+            {"key": "codex:x", "status": "approval"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "codex:x", "status": "approval"}], loading=["claude"])
+        kept = self._stored()[1]["kept"][0]
+        self.assertEqual((kept["ownership"], kept["status"]),
+                         ("observed", None))
+        for field in ("mode", "tmux"):
+            self.assertNotIn(field, kept)
+        cat = catalog_mod.Catalog(self.home, "localmid",
+                                  fetch_sessions=lambda: [],
+                                  status_of=lambda ss: [])
+        cat.refresh()
+        row = cat.row_for("claude:a@m1")
+        self.assertIsNotNone(row)
+        self.assertNotIn(catalog_mod.HELD, row)
+        # A pending request on a kept row isn't an inbox approval; the
+        # pushed row's is.
+        items = cat.inbox(pending={"claude:a@m1": "r1", "codex:x@m1": "r2"})
+        self.assertEqual([i["key"] for i in items], ["codex:x@m1"])
+
     def test_a_pre_suffix_file_lends_rows_not_timers(self):
         folder = catalog_mod._satellite_dir(self.home)
         folder.mkdir(parents=True)

@@ -40,6 +40,13 @@ KEEP_FAILED_S = 600.0
 # The field a satellite row the hub kept (``merge_remote_rows``) carries
 # in its stored file: when it stops being listed (epoch s). Never sent.
 KEPT_UNTIL = "_kept_until"
+# Marks a kept satellite row on its way from load_remote_rows to the
+# catalog, which notes its key (``Catalog._held``) and drops the field.
+HELD = "_held"
+# The fields only a session this machine can drive carries: a kept row is
+# observed, since nothing can confirm a keeper still holds it.
+_DRIVE_FIELDS = ("mode", "state", "caps", "adapter", "control",
+                 "control_reason", "tmux", "kept")
 
 # Follow-ups, errors and interrupts leave the inbox this long after the
 # session's last activity; pending approvals never do.
@@ -606,7 +613,11 @@ def merge_remote_rows(
             harness = protocol.split_remote_key(
                 str(row.get("key") or ""))[0].partition(":")[0]
             at = loading_since.get(harness, now)
-            kept.append({**row, "status": None,
+            # Observed, too: no write is accepted for a session the
+            # satellite can't see now (409 not_attached, never "gone").
+            held = {k: v for k, v in row.items() if k not in _DRIVE_FIELDS}
+            kept.append({**held, "status": None,
+                         "ownership": protocol.OWNERSHIP_OBSERVED,
                          KEPT_UNTIL: at + KEEP_FAILED_S})
     path = _satellite_dir(home)
     try:
@@ -696,7 +707,8 @@ def load_remote_rows(home: Path | None) -> list[dict]:
             until = r.get(KEPT_UNTIL) if isinstance(r, dict) else None
             if not isinstance(until, (int, float)) or until < now:
                 continue
-            out.append({k: v for k, v in r.items() if k != KEPT_UNTIL})
+            out.append({**{k: v for k, v in r.items() if k != KEPT_UNTIL},
+                        HELD: True})
     return out
 
 
@@ -958,6 +970,10 @@ class Catalog:
         # When each harness whose parser is failing began to (``*``:
         # the whole read), for KEEP_FAILED_S.
         self._failing_since: dict[str, float] = {}
+        # Satellite rows the hub kept while their harness loads there
+        # (merge_remote_rows): listed, but never evidence of a waiting
+        # approval.
+        self._held: set[str] = set()
 
     def refresh(self) -> list[dict]:
         """Re-list sessions, reclassify statuses, rebuild rows."""
@@ -1021,7 +1037,10 @@ class Catalog:
                 pass  # the list without keeper fields beats no list
         # Satellite sessions travel as row dicts (no Session object — the
         # satellite owns execution); remote entries stay out of tail_rows.
+        held: set[str] = set()
         for row in load_remote_rows(self.home):
+            if row.pop(HELD, False):
+                held.add(str(row.get("key") or ""))
             rows.append((
                 str(row.get("key") or ""), None, row,
                 str(row.get("status") or ""),
@@ -1045,6 +1064,7 @@ class Catalog:
                     row["status"] = fresh[0] or None
                     rows[i] = (key, session, row, fresh[0])
             self._table = (rows, _index_of(rows))
+            self._held = held
             # After the rows: a reader that sees a harness read sees
             # its rows too (``unread`` is checked before ``row_for``).
             self._never_read = never_read
@@ -1297,8 +1317,11 @@ class Catalog:
         cutoff = now - INBOX_MAX_AGE_S
         midnight = _local_midnight(now)
         items = []
+        held = self._held
         for _key, _s, row, status in self._rows:
-            rid = pending.get(row["key"])
+            # A kept row says nothing about a prompt: the request stays
+            # pending, so the satellite's next full read brings it back.
+            rid = None if row["key"] in held else pending.get(row["key"])
             last = _num(row.get("last_active_at"))
             if rid is not None:
                 status = "approval"
