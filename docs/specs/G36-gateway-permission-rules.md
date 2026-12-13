@@ -192,7 +192,7 @@ nothing, and the ledger keeps what sync owned, so a later `ask` still
 takes the old rule out.
 
 A ledger that exists and cannot be read or parsed, or holds no
-`harnesses` map, stops a real run before it writes the harness it has
+`harnesses` map of rule lists, stops a real run before it writes the harness it has
 reached: read as empty, every rule sync wrote would pass for the user's
 and stay, and the next record would replace the file and lose the other
 harnesses' records. The run ends with the reason and what to do (fix the

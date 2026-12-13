@@ -795,8 +795,12 @@ def read_ledger(path: Path | None = None) -> dict[str, list[str]]:
         raise CorruptConfigurationError(
             f"{path} holds no harnesses map: it records the allow rules swe wrote. "
             "Fix the file, or remove it to treat every rule in place as your own.")
-    return {h: [r for r in rules if isinstance(r, str)]
-            for h, rules in harnesses.items() if isinstance(rules, list)}
+    for harness, rules in harnesses.items():
+        if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+            raise CorruptConfigurationError(
+                f"{path} holds no rule list for {harness}: it records the allow rules swe "
+                "wrote. Fix the file, or remove it to treat every rule in place as your own.")
+    return {harness: list(rules) for harness, rules in harnesses.items()}
 
 
 def load_ledger(path: Path | None = None) -> dict[str, list[str]]:

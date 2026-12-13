@@ -723,7 +723,9 @@ class SyncTest(unittest.TestCase):
             "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
             "local": {"command": "node", "args": ["/srv/local.js"]}})))
         before = (self.settings.read_text(), self.claude.read_text(), self.codex.read_text())
-        for broken in ("{ half written", '{"schema": 1}', "[]"):
+        for broken in ("{ half written", '{"schema": 1}', "[]",
+                       '{"harnesses": {"claude": null, "codex": ["api"]}}',
+                       '{"harnesses": {"claude": ["mcp__api__*", 7]}}'):
             with self.subTest(broken=broken):
                 ledger.write_text(broken)
                 with self.assertRaises(CorruptConfigurationError) as caught:
