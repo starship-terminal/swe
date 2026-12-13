@@ -717,13 +717,19 @@ def _add(args: list[str]) -> int:
             # A new server is in the hub and no harness file knows it yet.
             _sync_hint([ids[0]])
             return 0
-        proc = _run_gate(["add", ids[0], *flags, "--json"], _BUILD_TIMEOUT_S)
+        # Relayed: the progress lines and, for a service that signs in,
+        # the sign-in address reach stderr as warp-gate prints them, and a
+        # stop goes on to warp-gate. warp-gate bounds each build step.
+        status, out = _run_gate_relayed("add", ["add", ids[0], *flags, "--json"], "capture")
         # The reason names the step that failed and the log file.
-        data = _built_json("add", proc)
+        data = _built_json("add", subprocess.CompletedProcess(
+            ["add"], status, out.decode("utf-8", errors="replace"), ""))
     except GateError as exc:
         return _refuse(str(exc), json_view)
-    # The progress lines, which warp-gate keeps off stdout.
-    sys.stderr.write(proc.stderr or "")
+    except BrokenPipeError:
+        _silence(sys.stdout)
+        _silence(sys.stderr)
+        return 1
     # A new server is in the hub and no harness file knows it yet.
     emit({**data, "sync": sync_command([ids[0]])})
     return 0
@@ -786,6 +792,7 @@ def _exit_status(returncode: int) -> int:
 # it started that still holds its output open; and that warp-gate gets to
 # end on its own when swe itself has to stop.
 _DRAIN_S = 2.0
+_DRAIN_MAX_S = 60.0
 _STOP_GRACE_S = 5.0
 # warp-gate's exit status for a run that was stopped.
 _STOPPED = 130
@@ -813,8 +820,14 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
     ``--events``) or ``capture`` (returned whole: ``--json``). stderr is
     relayed as it arrives, except argparse's refusal of a command or flag
     this warp-gate was built before, which is replaced by a plain line.
-    Reading stops shortly after warp-gate exits, even if a process it
-    started still holds its output open.
+    After warp-gate exits, reading goes on while lines keep coming, and
+    stops once nothing came for 2 s (a process it started holds its output
+    open), so no last line is dropped.
+
+    A swe killed with SIGKILL cannot stop warp-gate: it runs in its own
+    process group and goes on until its own browser timeout. Every other
+    way swe ends (a signal, a closed output, an error) stops warp-gate's
+    whole group first.
 
     Returns ``(exit status, captured stdout)``.
     """
@@ -840,6 +853,9 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
 
     previous = {}
     if threading.current_thread() is threading.main_thread():
+        # A stop that came while swe was still starting (`swe.cli` holds
+        # it for a sign-in command, see `_EarlyStop` there).
+        early.extend(getattr(signal.getsignal(signal.SIGINT), "seen", ()))
         for signum in _FORWARDED:
             previous[signum] = signal.signal(signum, forward)
     try:
@@ -865,6 +881,18 @@ def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str) -> tuple[int,
             signal.signal(signum, handler)
 
 
+def _signal_group(proc: subprocess.Popen, signum: int) -> None:
+    """``signum`` to warp-gate's process group (its own, from
+    ``process_group=0``), else to warp-gate alone."""
+    try:
+        os.killpg(proc.pid, signum)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.send_signal(signum)
+        except (ProcessLookupError, OSError):
+            pass
+
+
 def _relay(sub: str, command: list[str], proc: subprocess.Popen,
            stdout_mode: str) -> tuple[int, str]:
     """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
@@ -885,10 +913,15 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
     writing = threading.Lock()
     out_stream, err_stream = sys.stdout, sys.stderr
 
+    # When a line last came off a pipe or was written on.
+    activity = [time.monotonic()]
+
     def write(stream, data: bytes) -> bool:
         """Writes ``data`` on; False once nobody reads it any more."""
         with writing:
-            return _write_line(stream, data)
+            written = _write_line(stream, data)
+            activity[0] = time.monotonic()
+            return written
 
     def _write_line(stream, data: bytes) -> bool:
         if done.is_set():
@@ -915,6 +948,7 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
                 holding = line.startswith(b"usage:")
             if holding:
                 held.append(line)
+                activity[0] = time.monotonic()
             elif not write(err_stream, line):
                 return
 
@@ -922,6 +956,7 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         for line in iter(proc.stdout.readline, b""):
             if stdout_mode == "capture":
                 captured.append(line)
+                activity[0] = time.monotonic()
             elif not write(out_stream, line):
                 return
 
@@ -934,12 +969,18 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         while proc.poll() is None:
             if closed.wait(0.1):
                 raise BrokenPipeError("swe's output was closed")
-        # One deadline for both readers, from when warp-gate exited.
-        deadline = time.monotonic() + _DRAIN_S
-        for reader in readers:
-            reader.join(max(0.0, deadline - time.monotonic()))
-        # A reader still running is blocked reading a pipe something else
-        # holds; one in the middle of a write is let finish it.
+        # After warp-gate exits, its last lines are still written on as
+        # long as they keep coming: reading stops only once the readers
+        # have been idle for _DRAIN_S (a process warp-gate left behind
+        # holds a pipe open and says nothing), and within _DRAIN_MAX_S in
+        # all. A line being written is let finish.
+        stop_at = time.monotonic() + _DRAIN_MAX_S
+        while any(reader.is_alive() for reader in readers):
+            now = time.monotonic()
+            if now >= stop_at or now - activity[0] >= _DRAIN_S:
+                break
+            for reader in readers:
+                reader.join(0.05)
         with writing:
             done.set()
         if closed.is_set():
@@ -950,11 +991,12 @@ def _relay(sub: str, command: list[str], proc: subprocess.Popen,
         # writes nothing from here on.
         done.set()
         if proc.poll() is None:
-            proc.terminate()
+            # warp-gate's whole process group: what it started goes too.
+            _signal_group(proc, signal.SIGTERM)
             try:
                 proc.wait(_STOP_GRACE_S)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _signal_group(proc, signal.SIGKILL)
                 proc.wait()
     returncode = proc.returncode
     out = b"".join(captured)
