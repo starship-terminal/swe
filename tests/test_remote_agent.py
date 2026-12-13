@@ -239,6 +239,20 @@ class TestRemoteCatalog(unittest.TestCase):
         catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
         self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
                          ["codex:x@m1"])
+        # claude's rows are gone, its timer isn't: another "*", then a
+        # push naming claude with a claude row, keeps the old time, so
+        # that row isn't kept once the push lacks it.
+        expired = self._stored()[1]["loading_since"]["claude"]
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:b"}, {"key": "codex:x"}],
+            loading=["claude"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual([r["key"] for r in self._stored()[1]["rows"]],
+                         ["codex:x@m1"])
 
     def test_a_stale_file_brings_nothing_back(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])

@@ -575,9 +575,12 @@ def merge_remote_rows(
              if isinstance(at, (int, float))}
     # Each harness has its own 10 minutes, kept through "*" (nothing
     # read) and back: under "*" every harness the stored rows hold is
-    # loading, each from when it began (now, for one read until now).
+    # loading, each from when it began (now, for one read until now), and
+    # every timer already running carries on, even one whose rows have
+    # gone, so a later push naming it doesn't start it over.
     loading = list(loading or [])
-    if "*" in loading:
+    wildcard = "*" in loading
+    if wildcard:
         loading = sorted({
             protocol.split_remote_key(str(r.get("key") or ""))[0]
             .partition(":")[0]
@@ -585,6 +588,8 @@ def merge_remote_rows(
                 stored.get("rows"), list) else []) if isinstance(r, dict)
         } | {h for h in loading if h != "*"})
     loading_since = {h: since.get(h, now) for h in loading}
+    if wildcard:
+        loading_since = {**since, **loading_since}
     keep = {h for h in loading
             if now - loading_since[h] <= KEEP_FAILED_S}
     if keep:
