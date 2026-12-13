@@ -1411,6 +1411,98 @@ class TestAgentCommandStream(unittest.TestCase):
         self.assertEqual(self.srv.state.launch_view(lid)["state"],
                          "failed")
 
+    def _queue_pr_launch(self, mid=None):
+        """A queued no-ack PR-checkout launch: (journal event, launch id)."""
+        mid = mid or self.mid
+        lid = self.srv.state.new_launch(mid, "claude", self.PR_CWD)
+        ev = self.srv.state.queue_command(mid, "launch", "", {
+            "cwd": self.PR_CWD, "harness": "claude", "prompt": "hi",
+            "launch_id": lid})
+        return ev, lid
+
+    def _state_of(self, lid):
+        return self.srv.state.launches[lid]["state"]
+
+    def test_gated_decides_first_then_an_ungated_stream_overlaps(self):
+        """An agent upgrade can leave the old ungated stream subscribed
+        beside the new gated one: the launch the gated stream took
+        goes to the ungated one only as ``launch_withheld``, the record
+        is left pending, and adoption still settles it started."""
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        late = state.command_frame(self.mid, ev, False)
+        self.assertEqual(late["data"], {"op": hub.WITHHELD_OP,
+                                        "command_id": ev["data"]
+                                        ["command_id"]})
+        self.assertEqual(self._state_of(lid), "pending")
+        # A replay to the upgraded (gated) satellite gets it again.
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        state.emit("_global", protocol.event(
+            "session.launched", "claude:s1", self.mid, {"launch_id": lid}))
+        self.assertEqual(self._state_of(lid), "started")
+
+    def test_ungated_decides_first_then_a_gated_stream(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        settles = []
+        real = state.settle_launch
+
+        def counting(launch_id, **fields):
+            if fields.get("state") == "failed":
+                settles.append(launch_id)
+            return real(launch_id, **fields)
+
+        with patch.object(state, "settle_launch", side_effect=counting):
+            for gated in (False, True, False, True):
+                self.assertEqual(state.command_frame(self.mid, ev, gated)
+                                 ["data"]["op"], hub.WITHHELD_OP, gated)
+        self.assertEqual(settles, [lid])
+        self.assertEqual(self._state_of(lid), "failed")
+
+    def test_other_machines_never_evict_a_decision(self):
+        state = self.srv.state
+        ev, lid = self._queue_pr_launch()
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+        for n in range(5000):
+            other = protocol.command("launch", "", "sat-b", f"cb{n}", {
+                "cwd": self.PR_CWD, "harness": "claude"})
+            other["seq"] = n + 1
+            state.command_frame("sat-b", other, False)
+        self.assertEqual(len(state._sat_decisions["sat-b"]), 5000)
+        # sat-m1's record still says delivered: ungated gets the stub
+        # and the launch stays pending; gated still gets the launch.
+        self.assertEqual(state.command_frame(self.mid, ev, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid), "pending")
+        self.assertEqual(state.command_frame(self.mid, ev, True)["data"]
+                         ["op"], "launch")
+
+    def test_decisions_go_once_the_satellite_acks_past_them(self):
+        """Pruned by the ack floor, never by a count: a decision at or
+        under the floor is dropped, one above it stays; a frame at or
+        under the floor with no record decides nothing and settles
+        nothing, and an ungated stream still gets only the stub."""
+        state = self.srv.state
+        ev1, lid1 = self._queue_pr_launch()
+        ev2, _lid2 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev1, True)
+        state.command_frame(self.mid, ev2, True)
+        with state._cmd_lock:
+            state._sat_acked[self.mid] = ev1["seq"]
+        ev3, _lid3 = self._queue_pr_launch()
+        state.command_frame(self.mid, ev3, True)
+        kept = state._sat_decisions[self.mid]
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+        self.assertIn(ev2["data"]["command_id"], kept)
+        self.assertEqual(state.command_frame(self.mid, ev1, False)["data"]
+                         ["op"], hub.WITHHELD_OP)
+        self.assertEqual(self._state_of(lid1), "pending")
+        self.assertNotIn(ev1["data"]["command_id"], kept)
+
     def test_commands_requires_machine_param(self):
         status, _ = self.srv.request(
             "GET", "/v1/agent/commands", headers=self.srv.sat_auth)

@@ -1034,10 +1034,24 @@ acknowledgement (trust_checkout)." It goes out as a `launch_withheld`
 command carrying only its `command_id`: the journal is append-only and
 the satellite's done cursor is contiguous, so a seq it never saw would
 stall its backlog floor, while an older satellite answers an unknown
-op with a failed result that acks the seq and starts nothing. The hub
-remembers what it withheld, so a later replay of the same command, even
-to a gated request, is withheld again (until the hub restarts; a gated
-satellite then checks the PR itself). Every other command, a launch
+op with a failed result that acks the seq and starts nothing. The
+first command stream to reach such a launch decides for it, once:
+delivered when that request is gated, withheld when it is not. Every
+later frame of the command follows that record, on any stream (an
+agent upgrade can leave the old ungated stream open beside the new
+one for a while). A withheld command reaches every stream as
+`launch_withheld`, and only the deciding frame settles the launch
+`failed`. A delivered command goes again to a gated stream (a replay
+the agent dedupes) and as `launch_withheld` to an ungated one, which
+leaves the launch record alone so the session's adoption can still
+settle it started. The hub keeps these records per machine, in memory,
+until the satellite's acknowledged floor (its contiguous done floor,
+the one `MAX_SAT_PENDING` counts from) passes the command, since a
+reconnect replays only what lies above that floor; other machines'
+launches never push one out. A frame at or under the floor with no
+record decides and settles nothing. After a hub restart the records
+are gone: an ungated request still gets only `launch_withheld`, and a
+gated satellite checks the PR itself. Every other command, a launch
 with the acknowledgement and a launch into any other folder included,
 is delivered as journaled.
 

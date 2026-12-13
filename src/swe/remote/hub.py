@@ -230,8 +230,6 @@ _SAT_PREFIX = "_sat_"
 # it carries nothing but the command id, and a satellite answers it as
 # an unknown op, which acks its seq and starts nothing.
 WITHHELD_OP = "launch_withheld"
-# How many withheld command ids a hub remembers, oldest dropped first.
-_WITHHELD_MAX = 4096
 
 
 def old_satellite_note(cwd: str, name: str) -> str:
@@ -517,11 +515,12 @@ class HubState:
         # failed (the launch, or the satellite's command, said no).
         self.launches: dict[str, dict] = {}
         self._launch_lock = threading.Lock()
-        # command_id -> True for every PR-checkout launch the delivery
-        # check withheld from a satellite (``command_frame``): a later
-        # replay of the same command is withheld too, gated or not.
-        # Insertion-ordered so the oldest go first past the cap.
-        self._withheld_cmds: dict[str, bool] = {}
+        # machine -> {command_id: (decision, seq)}: what the first command
+        # stream to reach a gated PR-checkout launch decided for it,
+        # "delivered" or "withheld" (``command_frame``), so every later
+        # frame of that command follows it. Under ``_cmd_lock``, beside
+        # the ack floor it is pruned by.
+        self._sat_decisions: dict[str, dict[str, tuple[str, int]]] = {}
         # One id per hub process, in ``GET /v1/status`` and every
         # snapshot: a client that sees it change knows the hub
         # restarted (it then asks again about what it sent).
@@ -1199,18 +1198,38 @@ class HubState:
         to a satellite).
 
         A ``launch`` without ``trust_checkout: true`` whose ``cwd``
-        reads as a PR checkout is withheld unless the request taking it
-        said ``checkout_gate`` (``gated``): a satellite without the gate
-        would start the harness whatever the PR. The stored machine row
-        is not consulted; a stale ``checkout_gate`` there decides
-        nothing. A withheld launch is settled ``failed`` with the
-        update note, remembered so a later replay is withheld too (even
-        to a gated request), and sent as a ``launch_withheld`` command
-        carrying only its id: the journal is append-only and the
-        satellite's done cursor is contiguous, so a seq it never sees
-        would stall its floor. An older satellite answers that op with
-        "unknown op", which acks the seq and starts nothing. Everything
-        else goes as journaled."""
+        reads as a PR checkout is checked; everything else goes as
+        journaled. The first command stream to reach such a launch
+        decides, once and under ``_cmd_lock``: ``delivered`` when the
+        request taking it said ``checkout_gate`` (``gated``), else
+        ``withheld``. Every later frame of that command, replayed or
+        live, on any stream (an agent upgrade can leave the old ungated
+        stream subscribed beside the new one), follows the record:
+
+        - withheld: every stream gets ``launch_withheld``; only the
+          deciding frame settles the launch ``failed`` (update note).
+        - delivered: a gated stream gets the launch again (the agent
+          dedupes a replay); an ungated stream gets ``launch_withheld``
+          and the launch record is left alone, so the gated satellite's
+          ``session.launched`` can still settle it started.
+
+        So an ungated request never receives the launch itself, and a
+        satellite without the gate can't start the harness whatever
+        the PR. The stored machine row is not consulted; a stale
+        ``checkout_gate`` there decides nothing.
+
+        Decisions are kept per machine while the command can replay:
+        one at or under the satellite's ack floor (``_sat_acked``, the
+        contiguous done floor the agent reports, which also bounds
+        ``MAX_SAT_PENDING``) is done there and a reconnect replays only
+        what lies above it, so it is dropped. Other machines' launches
+        never evict it.
+
+        ``launch_withheld`` carries only the command id: the journal is
+        append-only and the satellite's done cursor is contiguous, so a
+        seq it never sees would stall its floor. An older satellite
+        answers that op with "unknown op", which acks the seq and
+        starts nothing."""
         if ev.get("type") != "command":
             return ev
         data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
@@ -1220,17 +1239,32 @@ class HubState:
         if not manage.looks_like_pr_checkout(cwd):
             return ev
         cid = str(data.get("command_id") or "")
-        with self._launch_lock:
-            withheld = cid in self._withheld_cmds
-            if gated and not withheld:
-                return ev
-            if not withheld:
-                self._withheld_cmds[cid] = True
-                while len(self._withheld_cmds) > _WITHHELD_MAX:
-                    self._withheld_cmds.pop(
-                        next(iter(self._withheld_cmds)))
+        seq = ev.get("seq") if isinstance(ev.get("seq"), int) else 0
+        with self._cmd_lock:
+            decisions = self._sat_decisions.setdefault(mid, {})
+            floor = self._sat_acked.get(mid, 0)
+            for done in [c for c, (_d, s) in decisions.items()
+                         if 0 < s <= floor and c != cid]:
+                del decisions[done]
+            recorded = decisions.get(cid)
+            # A frame at or under the floor with no record: the
+            # satellite already finished that seq and its decision was
+            # dropped. Nothing new is decided or settled; an ungated
+            # stream still never gets the launch.
+            done_here = recorded is None and 0 < seq <= floor
+            first = recorded is None and not done_here
+            if recorded is not None:
+                decision = recorded[0]
+            elif gated:
+                decision = "delivered"
+            else:
+                decision = "withheld"
+            if first:
+                decisions[cid] = (decision, seq)
+        if decision == "delivered" and gated:
+            return ev
         lid = str(data.get("launch_id") or "")
-        if lid:
+        if decision == "withheld" and first and lid:
             row = catalog_mod.load_machines(self.home).get(mid) or {}
             self.settle_launch(lid, state="failed", note=old_satellite_note(
                 cwd, str(row.get("name") or mid)))
