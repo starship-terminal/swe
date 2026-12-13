@@ -139,5 +139,82 @@ class TestSync(_Base):
         self.assertEqual([c[:2] for c in fake.calls()], [["api", "user/orgs"]])
 
 
+class TestPrCheckoutOf(_Base):
+    """``pr_checkout_of`` reads ``pr_worktree_path``'s folder name back:
+    the hub's launch gate uses it to tell a PR checkout from any other
+    folder."""
+
+    def test_round_trips_the_names_pr_worktree_path_builds(self):
+        for repo, number in (("o/r", 5), ("acme-co/my__repo", 12),
+                             ("o/foo-pr1", 7), ("O/Repo.js", 123456789)):
+            with self.subTest(repo=repo):
+                path = manage.pr_worktree_path(repo, number, self.home)
+                self.assertEqual(manage.pr_checkout_of(path, self.home),
+                                 (repo, number))
+
+    def test_a_folder_inside_the_checkout_counts(self):
+        path = Path(manage.pr_worktree_path("o/r", 5, self.home))
+        (path / "pkg" / "sub").mkdir(parents=True)
+        self.assertEqual(manage.pr_checkout_of(str(path / "pkg" / "sub"),
+                                               self.home), ("o/r", 5))
+
+    def test_a_symlinked_spelling_counts(self):
+        path = Path(manage.pr_worktree_path("o/r", 5, self.home))
+        path.mkdir(parents=True)
+        link = self.home / "elsewhere"
+        link.symlink_to(path)
+        self.assertEqual(manage.pr_checkout_of(str(link), self.home),
+                         ("o/r", 5))
+
+    def test_other_folders_are_not_pr_checkouts(self):
+        trees = manage.worktrees_dir(self.home)
+        for cwd in (str(trees), str(trees.parent), str(self.home),
+                    manage.issue_worktree_path("o/r", 5, self.home),
+                    str(trees / "o__r-prx"), str(trees / "o__r-pr"),
+                    str(trees / "no-separator-pr5"),
+                    str(trees / "o_x__r-pr5"),
+                    "/tmp/o__r-pr5", "/"):
+            with self.subTest(cwd=cwd):
+                self.assertIsNone(manage.pr_checkout_of(cwd, self.home))
+
+    def test_another_case_on_a_case_insensitive_disk_counts(self):
+        """macOS's default disk opens ``.SWE/Worktrees/O__R-PR5`` as the
+        same folder, and realpath keeps the case it was given: the
+        inode walk still finds the checkout."""
+        path = Path(manage.pr_worktree_path("o/r", 5, self.home))
+        (path / "pkg").mkdir(parents=True)
+        rel = path.relative_to(self.home)
+        upper = self.home / str(rel).upper() / "PKG"
+        if not upper.is_dir():
+            self.skipTest("this disk is case-sensitive")
+        self.assertEqual(manage.pr_checkout_of(str(upper), self.home),
+                         ("O/R", 5))
+
+
+class TestLooksLikePrCheckout(unittest.TestCase):
+    """The hub's string check on a satellite's ``cwd``: it can't stat
+    that disk, so it reads the path as text."""
+
+    def test_pr_checkout_paths(self):
+        for cwd in ("/Users/u/.swe/worktrees/o__r-pr5",
+                    "/Users/u/.swe/worktrees/o__r-pr5/",
+                    "/home/u/.swe/worktrees/acme-co__my__repo-pr12/src",
+                    "/home/u/.SWE/WORKTREES/O__R-PR5",
+                    "/home/u/x/../.swe/worktrees/o__r-pr5",
+                    "//home//u/.swe/worktrees/o__r-pr5"):
+            with self.subTest(cwd=cwd):
+                self.assertTrue(manage.looks_like_pr_checkout(cwd))
+
+    def test_other_paths(self):
+        for cwd in ("/", "/Users/u/src/app", "/Users/u/.swe/worktrees",
+                    "/Users/u/.swe/worktrees/o__r-issue5",
+                    "/Users/u/.swe/worktrees/o__r-pr5/../o__r-issue5",
+                    "/Users/u/worktrees/o__r-pr5",
+                    "/Users/u/.swe/data/o__r-pr5",
+                    "/Users/u/.swe/worktrees/o_x__r-pr5"):
+            with self.subTest(cwd=cwd):
+                self.assertFalse(manage.looks_like_pr_checkout(cwd))
+
+
 if __name__ == "__main__":
     unittest.main()

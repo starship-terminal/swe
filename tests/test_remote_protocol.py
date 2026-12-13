@@ -154,7 +154,8 @@ class TestCommandValidation(unittest.TestCase):
         self.assertEqual(out, {"machine": "", "harness": "codex",
                                "cwd": "/srv/app", "prompt": "go",
                                "model": None, "effort": None,
-                               "yolo": False, "provider": None})
+                               "yolo": False, "provider": None,
+                               "trust_checkout": False})
         bad = [
             {"harness": "Bad Name", "cwd": "/a", "prompt": "go"},
             {"harness": ["claude"], "cwd": "/a", "prompt": "go"},
@@ -195,6 +196,20 @@ class TestCommandValidation(unittest.TestCase):
                     protocol.parse_launch_command(
                         {"harness": "claude", "cwd": "/a", "prompt": "go",
                          "yolo": bad})
+
+    def test_launch_trust_checkout_is_a_strict_bool(self):
+        for value, want in ((None, False), (False, False), (True, True)):
+            with self.subTest(trust_checkout=value):
+                out = protocol.parse_launch_command(
+                    {"harness": "claude", "cwd": "/a", "prompt": "go",
+                     "trust_checkout": value})
+                self.assertIs(out["trust_checkout"], want)
+        for bad in ("true", "yes", 1, 0, [], {}):
+            with self.subTest(trust_checkout=bad):
+                with self.assertRaises(ValueError):
+                    protocol.parse_launch_command(
+                        {"harness": "claude", "cwd": "/a", "prompt": "go",
+                         "trust_checkout": bad})
 
     def test_launch_model_and_effort(self):
         out = protocol.parse_launch_command(
