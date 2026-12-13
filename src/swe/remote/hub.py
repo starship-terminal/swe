@@ -2921,9 +2921,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._slash_commands(key)
                 return
             if sep and action in {"events", "messages", "snapshot"}:
-                row = self._known_row(key)
-                if row is None:
+                if self._known_row(key) is None:
                     return
+                row, held = self._state.catalog.row_held(key)
+                row = row or {}
                 # Sessions past the background tail cap get a tailer on
                 # demand so an opened chat isn't an empty journal.
                 session = self._state.catalog.session_for(key)
@@ -2931,7 +2932,11 @@ class _Handler(BaseHTTPRequestHandler):
                     self._state.tail_manager.ensure(
                         key, session, str(row.get("status") or "")
                     )
-                elif row.get("remote") and row.get("machine_id"):
+                elif row.get("remote") and row.get("machine_id") \
+                        and not held:
+                    # A kept row (its satellite can't read the harness
+                    # now) is read from the hub's own history: no tail
+                    # is asked of the satellite for it.
                     # A satellite session has no local Session to tail —
                     # ask its agent to start one instead.
                     self._state.queue_tail(

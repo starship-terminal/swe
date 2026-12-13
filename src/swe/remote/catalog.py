@@ -43,10 +43,6 @@ KEPT_UNTIL = "_kept_until"
 # Marks a kept satellite row on its way from load_remote_rows to the
 # catalog, which notes its key (``Catalog._held``) and drops the field.
 HELD = "_held"
-# The fields only a session this machine can drive carries: a kept row is
-# observed, since nothing can confirm a keeper still holds it.
-_DRIVE_FIELDS = ("mode", "state", "caps", "adapter", "control",
-                 "control_reason", "tmux", "kept")
 
 # Follow-ups, errors and interrupts leave the inbox this long after the
 # session's last activity; pending approvals never do.
@@ -613,11 +609,11 @@ def merge_remote_rows(
             harness = protocol.split_remote_key(
                 str(row.get("key") or ""))[0].partition(":")[0]
             at = loading_since.get(harness, now)
-            # Observed, too: no write is accepted for a session the
-            # satellite can't see now (409 not_attached, never "gone").
-            held = {k: v for k, v in row.items() if k not in _DRIVE_FIELDS}
-            kept.append({**held, "status": None,
-                         "ownership": protocol.OWNERSHIP_OBSERVED,
+            # Its ownership stays as it was: nothing ended the attachment,
+            # and a client reads a change to observed as a handback (it
+            # drops staged files). The hub refuses writes to a kept row
+            # instead (425 catalog_loading, hub.py).
+            kept.append({**row, "status": None,
                          KEPT_UNTIL: at + KEEP_FAILED_S})
     path = _satellite_dir(home)
     try:

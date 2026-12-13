@@ -297,7 +297,7 @@ class TestRemoteCatalog(unittest.TestCase):
         self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
             self.home)], ["codex:x@m1"])
 
-    def test_a_kept_row_is_observed_and_never_an_approval(self):
+    def test_a_kept_row_keeps_its_ownership_and_is_never_an_approval(self):
         catalog_mod.merge_remote_rows(self.home, "m1", [
             {"key": "claude:a", "ownership": "attached", "mode": "tmux",
              "tmux": "swe-0a", "status": "approval"},
@@ -305,10 +305,10 @@ class TestRemoteCatalog(unittest.TestCase):
         catalog_mod.merge_remote_rows(self.home, "m1", [
             {"key": "codex:x", "status": "approval"}], loading=["claude"])
         kept = self._stored()[1]["kept"][0]
-        self.assertEqual((kept["ownership"], kept["status"]),
-                         ("observed", None))
-        for field in ("mode", "tmux"):
-            self.assertNotIn(field, kept)
+        # Nothing ended the attachment: a change to observed would read as
+        # a handback on a client. Only the status is unknown.
+        self.assertEqual((kept["ownership"], kept["mode"], kept["status"]),
+                         ("attached", "tmux", None))
         cat = catalog_mod.Catalog(self.home, "localmid",
                                   fetch_sessions=lambda: [],
                                   status_of=lambda ss: [])

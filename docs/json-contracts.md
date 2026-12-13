@@ -119,9 +119,11 @@ gone. A harness whose parser fails on a later read keeps its rows from the
 last read that listed them, and a read that fails whole keeps every row,
 for up to 10 minutes of failing; past that the rows go. A satellite row the
 hub keeps that way (its satellite hasn't read the harness yet) is listed
-observed and without a status; a `POST` to it other than `pin`, `title`,
-`read` or `task` answers `425 catalog_loading` until the satellite's next
-full read, and a pending approval on it isn't shown as one.
+as it was but without a status (its ownership stays: nothing ended an
+attachment); a `POST` to it other than `pin`, `title`, `read` or `task`
+answers `425 catalog_loading` until the satellite's next full read, a
+chat read of it is served from the hub's history without asking the
+satellite for a tail, and a pending approval on it isn't shown as one.
 
 | Route | Returns |
 |---|---|

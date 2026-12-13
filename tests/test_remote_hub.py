@@ -708,10 +708,21 @@ class TestCatalogFailedReads(unittest.TestCase):
         push([{"key": "codex:b"}], loading_harnesses=["claude"])
         key = "claude:a@sat1"
         self.assertTrue(self.cat.is_held(key))
-        # The open chat hears the demotion.
-        self.assertIn((key, "observed"), [
-            (k, e["data"].get("ownership")) for k, e in events
-            if e.get("type") == "session.ownership"])
+        # Nothing ended the attachment: no ownership event, which a
+        # client would read as a handback.
+        self.assertEqual(self.cat.row_for(key)["ownership"], "attached")
+        self.assertEqual([e for _k, e in events
+                          if e.get("type") == "session.ownership"], [])
+        # A chat read is served from the hub's history; no tail is asked
+        # of a satellite that can't read the harness.
+        tails = []
+        self.srv.state.queue_tail = lambda *a, **kw: tails.append(a)
+        status, _ = self.srv.request(
+            "GET", f"/v1/sessions/{key}/messages", headers=self.auth)
+        self.assertEqual((status, tails), (200, []))
+        status, _ = self.srv.request(
+            "GET", "/v1/sessions/codex:b@sat1/messages", headers=self.auth)
+        self.assertEqual((status, len(tails)), (200, 1))
         for action, body in (("message", {"text": "hi"}),
                              ("control", {"op": "attach"}),
                              ("fork", {"prompt": "go"})):
