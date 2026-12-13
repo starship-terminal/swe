@@ -338,6 +338,20 @@ class _Folders:
         self.chain = []
 
 
+def _surely_gone(path: str) -> bool:
+    """Whether nothing is at ``path``. Only a look that says so counts:
+    one that is refused (a folder that may be listed and not searched)
+    leaves the path there for all a checkpoint can tell, where
+    ``os.path.lexists`` would call it absent."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _fsync_dir(path: Path | str) -> None:
     """Sync a folder, so the renames and new names in it survive a power
     loss."""
@@ -1607,7 +1621,7 @@ class Checkpoints:
                     # Listed, still there, yet no entry: a folder (a
                     # submodule), a file it could not read, anything
                     # else. Not seen, so never recorded as absent.
-                    if hidden is not None and os.path.lexists(
+                    if hidden is not None and not _surely_gone(
                             os.path.join(self.root, rel)):
                         hidden.append(rel)
                     continue

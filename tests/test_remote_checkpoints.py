@@ -471,6 +471,33 @@ class TestFileClock(CpCase):
                 self.skipTest("this file system keeps no birth time")
             self.assertGreaterEqual(born, now, name)
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "root looks through a folder it may not search")
+    def test_a_file_the_checkpoint_could_not_look_at_is_kept(self):
+        # The folder can be listed and not searched: the scan gets the
+        # name and no stat. That is not "absent": the file is unseen,
+        # so a restore keeps it even when its birth time passes (here
+        # it is born at the checkpoint's own time on the file clock).
+        self.put("a.txt", "a\n")
+        self.put("d/original.txt", "here all along\n")
+        os.chmod(self.root / "d", 0o644)
+        self.addCleanup(os.chmod, self.root / "d", 0o755)
+        cp = self.points()
+        self.frozen(cp)
+
+        def agent():
+            os.chmod(self.root / "d", 0o755)
+            self.put("a.txt", "b\n")
+        cid, changes = self.turn(cp, "t1", agent)
+        by = {f["path"]: f for f in changes["files"]}
+        self.assertEqual(sorted(by), ["a.txt", "d/original.txt"])
+        self.assertTrue(by["d/original.txt"]["unsure"])
+        done = self.restore(cp, cid)
+        self.assertEqual(done.kept, [("d/original.txt", cp_mod.KEPT_UNSEEN)])
+        self.assertEqual((self.root / "d/original.txt").read_bytes(),
+                         b"here all along\n")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a\n")
+
     def test_a_snapshot_is_dated_by_the_file_clock(self):
         self.put("a.txt", "a\n")
         cp = self.points()
