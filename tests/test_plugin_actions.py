@@ -229,6 +229,17 @@ class CodexTomlEditTest(_ActionHome, unittest.TestCase):
         self.assertEqual(self.config().read_bytes(), b'[plugins."tool@mk"]\r\nenabled = false\r\n')
         self.assertEqual(stat.S_IMODE(self.config().stat().st_mode), 0o600)
 
+    def test_a_config_readable_by_others_ends_private(self):
+        """config.toml holds the MCP servers sync writes, resolved tokens
+        included: the edit takes group and other access off, never adds."""
+        for before, after in ((0o644, 0o600), (0o640, 0o600), (0o400, 0o400)):
+            with self.subTest(mode=oct(before)):
+                self.write('[plugins."tool@mk"]\nenabled = true\n')
+                self.config().chmod(before)
+                set_codex_enabled(self.home, "tool@mk", False)
+                self.assertEqual(stat.S_IMODE(self.config().stat().st_mode), after)
+                self.config().chmod(0o600)
+
     def test_a_symlinked_config_is_edited_at_its_target(self):
         real = self.home / "dotfiles" / "config.toml"
         real.parent.mkdir()

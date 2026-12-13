@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from swe.find.plugin_drift import _harness_env, took_too_long
-from swe.paths import cache_dir_for, expand_user
+from swe.paths import cache_dir_for, expand_user, private_mode
 from swe.plugins.models import ActionResult
 from swe.plugins.catalog import ACTIONABLE, CONTROLLABLE, READERS, _public
 
@@ -400,7 +400,9 @@ def _set_codex_enabled(home: Path, ref: str, value: bool) -> Path:
         # Codex may have rewritten the file since it was read; never clobber that.
         if target.read_bytes() != raw:
             raise ActionError(f"{target} changed while it was being edited; try again")
-        mode = stat.S_IMODE(target.stat().st_mode)
+        # config.toml holds the MCP servers `swe mcp sync` writes, with
+        # resolved tokens: it ends private, as sync's own write leaves it.
+        mode = private_mode(stat.S_IMODE(target.stat().st_mode))
         fd, tmp = tempfile.mkstemp(prefix=".config.toml.", dir=target.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
