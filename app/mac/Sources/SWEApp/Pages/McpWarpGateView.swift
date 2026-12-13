@@ -95,12 +95,19 @@ struct McpWarpGateView: View {
         guard start, model.signingIn == nil else { return }
         let id = service.id
         Task {
-            let outcome = await model.signIn(id, swe: app.swe)
-            if outcome == .signedIn, let owed = model.owed, owed.service == id {
-                previewIfFree(owed)
-            }
+            // The model holds the request, not this view: the view showing
+            // when the sign-in ends opens the preview.
+            if await model.signIn(id, swe: app.swe) == .signedIn { model.previewAfterSignIn = id }
         }
         WarpGateDebug.signInStarted(id, model: model)
+    }
+
+    /// The owed sync's preview for a service just signed in, if its debt
+    /// is still there and no other preview is open.
+    private func takePreviewAfterSignIn() {
+        guard let id = model.previewAfterSignIn else { return }
+        model.previewAfterSignIn = nil
+        if let owed = model.owed, owed.service == id { previewIfFree(owed) }
     }
 
     /// The hub's servers reached at a URL, from the grid's own read: swe
@@ -142,6 +149,7 @@ struct McpWarpGateView: View {
         // Modal: once confirm is pressed the sheet stays until the change
         // and its sync are over, so their result is never lost.
         .cardSheet(item: $change, modal: true) { WarpGateChangeSheet(change: $0, model: model) }
+        .onChange(of: model.previewAfterSignIn, initial: true) { takePreviewAfterSignIn() }
         .task { await openDebugState() }
     }
 

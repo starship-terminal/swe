@@ -406,7 +406,7 @@ enum OffscreenRender {
             ("service-key-missing", service(WarpGateSample.linear, tools: linearTools,
                                             setting: "MCP_LINEAR_API_KEY")),
             ("service-error", service(WarpGateSample.linear, tools: linearTools)),
-            ("service-tool-open", service(WarpGateSample.notion, tools: tools, open: ["API-patch-page"])),
+            ("service-tool-open", service(WarpGateSample.notion, tools: tools, open: ["API-patch-page"], kinds: [.writes])),
             ("service-off-stateful", service(WarpGateSample.playwright, tools: WarpGateTools(service: "dv__playwright", tools: nil))),
             ("service-signed-in", service(WarpGateSample.wispr, tools: tools)),
             ("service-not-signed-in", service(WarpGateSample.asana, tools: WarpGateTools(service: "pd__asana", tools: nil))),
@@ -472,7 +472,7 @@ enum WarpGateRunSample {
         run.apply(.step(id: "register", n: 2, status: .done, detail: "new client for this sign-in"))
         run.apply(.step(id: "browser", n: 3, status: .waiting, detail: "opening your browser"))
         run.apply(.url(URL(string: "https://mcp.asana.com/authorize?client_id=fake-client")!, timeoutSeconds: 300),
-                  now: Date().addingTimeInterval(-42))
+                  uptime: ProcessInfo.processInfo.systemUptime - 42)
         return run
     }
 

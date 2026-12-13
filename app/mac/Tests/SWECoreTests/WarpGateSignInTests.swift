@@ -15,10 +15,10 @@ import Testing
     }
 
     static func replay(_ name: String, action: WarpGateSignInAction = .login,
-                       now: Date = Date(timeIntervalSince1970: 0)) throws -> WarpGateSignInRun {
+                       uptime: TimeInterval = 0) throws -> WarpGateSignInRun {
         var run = WarpGateSignInRun(action: action, service: "pd__wispr")
         for line in try lines(name) {
-            if let event = WarpGateSignInEvent.parse(line) { run.apply(event, now: now) }
+            if let event = WarpGateSignInEvent.parse(line) { run.apply(event, uptime: uptime) }
         }
         return run
     }
@@ -144,6 +144,17 @@ import Testing
         #expect(kept.buttons.contains(.signOut))
     }
 
+    /// A declared sign-in or sign-out written onto the row before the
+    /// list is read again carries its date (or drops it).
+    @Test func aDeclaredChangeOnTheRowCarriesItsDate() {
+        let out = WarpGateService(id: "s", title: "S", category: "productivity", source: "builtin", signedIn: false)
+        #expect(out.withSignedIn(true, at: 1765000000).signedInAt == 1765000000)
+        let since = out.withSignedIn(true, at: 1700000000)
+        #expect(since.withSignedIn(true).signedInAt == 1700000000)
+        #expect(since.withSignedIn(false, at: 1765000000).signedInAt == nil)
+        #expect(since.withSignedIn(false).signedIn == false)
+    }
+
     @Test func theSplitterAndParserTakeOddInput() {
         let text = #"{"event": "step", "id": "save", "n": 4, "status": "done", "detail": ""}"# + "\r\n"
             + #"{"event": "url", "url": "https://a.test/x", "timeout_s": 300}"#
@@ -179,7 +190,7 @@ import Testing
         #expect(run.ended && !run.browserWaiting)
         #expect(run.steps.map(\.status) == [.done, .done, .done, .done, .done, .done, .done])
         #expect(run.steps[0].detail == "auth.example.test")
-        #expect(run.secondsLeft(now: Date()) == nil)
+        #expect(run.secondsLeft() == nil)
     }
 
     @Test func aFailedStepIsTheReason() throws {
@@ -199,22 +210,22 @@ import Testing
     @Test func theBrowserClockCountsDownFromTheURL() throws {
         var run = WarpGateSignInRun(action: .login, service: "pd__wispr")
         let lines = try Self.lines("swe-mcp-gateway-login-events")
-        let start = Date(timeIntervalSince1970: 1000)
+        let start: TimeInterval = 1000
         // Up to the url event: the browser step waits.
-        for line in lines.prefix(5) { run.apply(WarpGateSignInEvent.parse(line)!, now: start) }
+        for line in lines.prefix(5) { run.apply(try #require(WarpGateSignInEvent.parse(line)), uptime: start) }
         #expect(run.browserWaiting)
-        #expect(run.secondsLeft(now: start) == 300)
-        #expect(run.secondsLeft(now: start.addingTimeInterval(61.5)) == 239)
-        #expect(run.secondsLeft(now: start.addingTimeInterval(400)) == 0)
+        #expect(run.secondsLeft(uptime: start) == 300)
+        #expect(run.secondsLeft(uptime: start + 61.5) == 239)
+        #expect(run.secondsLeft(uptime: start + 400) == 0)
         #expect(WarpGateSignInRun.clock(238) == "3:58 left")
         #expect(WarpGateSignInRun.clock(5) == "0:05 left")
         #expect(run.outcome == .running)
         // The browser step done: nothing waits.
-        run.apply(.step(id: "browser", n: 3, status: .done, detail: nil), now: start)
-        #expect(!run.browserWaiting && run.secondsLeft(now: start) == nil)
+        run.apply(.step(id: "browser", n: 3, status: .done, detail: nil), uptime: start)
+        #expect(!run.browserWaiting && run.secondsLeft(uptime: start) == nil)
     }
 
-    @Test func aRunWithNoDeclaredStateSaysWhy() {
+    @Test func aRunWithNoDeclaredStateSaysWhy() throws {
         var silent = WarpGateSignInRun(action: .login, service: "pd__wispr")
         silent.end(status: 1, stderr: "")
         #expect(silent.outcome == .failed("The sign-in ended without a result."))
@@ -228,7 +239,7 @@ import Testing
         #expect(missing.outcome == .failed(SweError.notInstalled("swe").localizedDescription))
 
         // A declared state wins over whatever came after.
-        var declared = try! Self.replay("swe-mcp-gateway-login-events")
+        var declared = try Self.replay("swe-mcp-gateway-login-events")
         declared.end(status: 1, stderr: "late")
         declared.fail("later")
         #expect(declared.outcome == .signedIn)
@@ -243,12 +254,14 @@ import Testing
     static func runs() throws -> [(String, WarpGateSignInRun?)] {
         var waiting = WarpGateSignInRun(action: .login, service: "pd__wispr")
         for line in try lines("swe-mcp-gateway-login-events").prefix(5) {
-            waiting.apply(WarpGateSignInEvent.parse(line)!, now: Date())
+            waiting.apply(try #require(WarpGateSignInEvent.parse(line)))
         }
+        let firstIn = try #require(lines("swe-mcp-gateway-login-events").first)
+        let firstOut = try #require(lines("swe-mcp-gateway-logout-events").first)
         var starting = WarpGateSignInRun(action: .login, service: "pd__wispr")
-        starting.apply(WarpGateSignInEvent.parse(try lines("swe-mcp-gateway-login-events")[0])!)
+        starting.apply(try #require(WarpGateSignInEvent.parse(firstIn)))
         var signingOut = WarpGateSignInRun(action: .logout, service: "pd__wispr")
-        signingOut.apply(WarpGateSignInEvent.parse(try lines("swe-mcp-gateway-logout-events")[0])!)
+        signingOut.apply(try #require(WarpGateSignInEvent.parse(firstOut)))
         func declared(_ action: WarpGateSignInAction, _ state: String, signedInAt: Int? = nil) -> WarpGateSignInRun {
             var run = WarpGateSignInRun(action: action, service: "pd__wispr")
             run.apply(.state(WarpGateSignInResult(state: state, service: "pd__wispr",
@@ -671,11 +684,9 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let running = Task { await model.signIn("pd__wispr", swe: swe) }
-        var waited = 0
-        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 3000 {
-            try await Task.sleep(for: .milliseconds(10))
-            waited += 1
-        }
+        // A Cancel that never comes (a failed check) still ends the fake.
+        defer { runner.interrupt() }
+        try #require(await observe { model.signIns["pd__wispr"]?.browserWaiting == true })
         #expect(model.signingIn == "pd__wispr")
         let waiting = try #require(model.signIns["pd__wispr"])
         #expect(WarpGateAccount.of(signedIn: false, signedInAt: nil, run: waiting)?.buttons == [.openPage, .cancel])
@@ -729,21 +740,19 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
         let model = WarpGateModel()
         let swe = SweClient(runner: runner)
         let running = Task { await model.signIn("pd__wispr", swe: swe) }
-        var waited = 0
-        while model.signIns["pd__wispr"]?.browserWaiting != true, waited < 3000 {
-            try await Task.sleep(for: .milliseconds(10))
-            waited += 1
+        // Every way out lets the fake go: a failed check must not leave
+        // it parked.
+        defer {
+            runner.interrupt()
+            runner.release()
         }
+        try #require(await observe { model.signIns["pd__wispr"]?.browserWaiting == true })
         // Running: clearing it does nothing.
         model.clearSignIn("pd__wispr")
         #expect(model.signIns["pd__wispr"] != nil)
         model.cancelSignIn("pd__wispr")
         // The state line is in, the process not over yet.
-        waited = 0
-        while model.signIns["pd__wispr"]?.ended != true, waited < 3000 {
-            try await Task.sleep(for: .milliseconds(10))
-            waited += 1
-        }
+        try #require(await observe { model.signIns["pd__wispr"]?.ended == true })
         #expect(model.signingIn == "pd__wispr")
         model.clearSignIn("pd__wispr")
         #expect(model.signIns["pd__wispr"] == nil)
@@ -886,21 +895,24 @@ final class SignInRunner: CommandRunning, StreamingCommandRunning, @unchecked Se
             while [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
             exit 3
             """#.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let runner = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])
+        // Run as /bin/sh's argument, never executed itself; it ends on its
+        // own after 20 s, which bounds the run if no SIGINT reaches it.
+        var viaShell = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])
+        viaShell.interpreter = "/bin/sh"
+        let runner = viaShell
         let seen = LineLog()
+        let arrived = CountGate()
         let handle = HandleBox()
         let result = try await withThrowingTaskGroup(of: CommandResult?.self) { group in
             group.addTask {
                 try await runner.stream(["mcp", "gateway", "login", "pd__wispr", "--events"],
-                                        started: { handle.set($0) }, line: { seen.add($0) })
+                                        started: { handle.set($0) },
+                                        line: { seen.add($0); Task { await arrived.bump() } })
             }
             group.addTask {
-                var waited = 0
-                while seen.count < 2, waited < 1000 {
-                    try await Task.sleep(for: .milliseconds(10))
-                    waited += 1
-                }
+                // Two lines in: the url line is whole. A wait that times
+                // out interrupts anyway, and the line count fails below.
+                _ = await arrived.reach(2)
                 handle.interrupt()
                 return nil
             }
@@ -927,8 +939,9 @@ extension WarpGateSignInProcessTests {
         let marker = folder.appending(path: "ran")
         let script = folder.appending(path: "swe")
         try "#!/bin/sh\ntouch '\(marker.path)'\n".write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let runner = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])
+        var viaShell = ProcessRunner(executable: script.path, environment: ["PATH": "/usr/bin:/bin"])
+        viaShell.interpreter = "/bin/sh"
+        let runner = viaShell
         let result = try await runner.stream(["mcp"], started: { $0.interrupt() }, line: { _ in })
         #expect(result.status == WarpGateSignInRun.stoppedStatus)
         #expect(!FileManager.default.fileExists(atPath: marker.path))

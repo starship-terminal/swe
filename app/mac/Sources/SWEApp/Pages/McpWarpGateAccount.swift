@@ -96,7 +96,7 @@ struct WarpGateAccountSection: View {
                         Spacer(minLength: 8)
                         if step.id == "browser", let run = running, run.browserWaiting {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
-                                if let left = run.secondsLeft(now: context.date) {
+                                if let left = run.secondsLeft() {
                                     Text(WarpGateSignInRun.clock(left))
                                         .font(Theme.caption).foregroundStyle(Theme.textSecondary).monospacedDigit()
                                 }

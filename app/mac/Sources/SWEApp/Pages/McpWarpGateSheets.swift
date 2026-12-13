@@ -375,9 +375,17 @@ struct WarpGateServiceBody: View {
         }
     }
 
+    /// The row says no one is signed in and the Account section has not
+    /// just confirmed a sign-in (the list read after it can lag behind).
+    private var awaitingSignIn: Bool {
+        guard service.needsSignIn else { return false }
+        if case .signedIn? = account { return false }
+        return true
+    }
+
     private var facts: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if service.needsSignIn {
+            if awaitingSignIn {
                 // Not an error to fix in a terminal: the Account section
                 // below starts it.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -396,7 +404,8 @@ struct WarpGateServiceBody: View {
                 Facts(label: "State", value: mark.word, arrow: mark.arrow)
             }
             if !service.needsSignIn, let error = service.error, !error.isEmpty {
-                // The message of a service in error, under its state.
+                // The message of a service in error, under its state (not
+                // the row's "not signed in", which Account answers).
                 Text(error)
                     .font(Theme.caption).foregroundStyle(Theme.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -574,9 +583,12 @@ struct WarpGateServiceBody: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(listed?.isEmpty ?? true)
+                // While a search runs, a row with a match stays open (its
+                // own open or closed state comes back after the search),
+                // so the disclosure offers nothing to do.
+                .disabled(listed?.isEmpty ?? true || searching)
                 .accessibilityLabel("\(kind.title), \(listed.map { "\($0.count) tools" } ?? "not listed yet")")
-                .accessibilityHint(open ? "Hides the tool names" : "Shows the tool names")
+                .accessibilityHint(searching ? "" : open ? "Hides the tool names" : "Shows the tool names")
                 Spacer(minLength: 8)
                 if busy == .permission(kind) { ProgressView().controlSize(.small) }
                 SelectMenu(options: WarpGatePermission.allCases.map { ($0, $0.title) },

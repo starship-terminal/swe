@@ -335,8 +335,9 @@ public struct WarpGateSignInRun: Equatable, Sendable {
     public private(set) var steps: [WarpGateSignInStep] = []
     /// The address the browser step opened.
     public private(set) var url: URL?
-    /// When the browser step began waiting, for its clock.
-    public private(set) var urlSince: Date?
+    /// When the browser step began waiting, for its clock: seconds of
+    /// system uptime, which a change of the wall clock does not move.
+    public private(set) var urlSince: TimeInterval?
     public private(set) var timeoutSeconds: Int?
     /// The declared end, once the last event is in.
     public private(set) var result: WarpGateSignInResult?
@@ -409,9 +410,9 @@ public struct WarpGateSignInRun: Equatable, Sendable {
 
     /// Whole seconds before warp-gate gives up on the browser, or nil
     /// when nothing is waiting or no limit was given.
-    public func secondsLeft(now: Date) -> Int? {
+    public func secondsLeft(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
         guard browserWaiting, let urlSince, let timeoutSeconds else { return nil }
-        return max(0, timeoutSeconds - Int(now.timeIntervalSince(urlSince).rounded(.down)))
+        return max(0, timeoutSeconds - Int((uptime - urlSince).rounded(.down)))
     }
 
     /// "4:59 left".
@@ -419,7 +420,8 @@ public struct WarpGateSignInRun: Equatable, Sendable {
         String(format: "%d:%02d left", seconds / 60, seconds % 60)
     }
 
-    public mutating func apply(_ event: WarpGateSignInEvent, now: Date = Date()) {
+    public mutating func apply(_ event: WarpGateSignInEvent,
+                               uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard !ended else { return }
         switch event {
         case .start(_, _, let listed):
@@ -434,7 +436,7 @@ public struct WarpGateSignInRun: Equatable, Sendable {
             }
         case .url(let address, let timeout):
             url = address
-            urlSince = now
+            urlSince = uptime
             timeoutSeconds = timeout
         case .state(let declared):
             result = declared
@@ -484,21 +486,24 @@ public struct WarpGateSignInRun: Equatable, Sendable {
 }
 
 extension WarpGateServices {
-    /// The same list with one service's `signed_in` set.
-    func withSignedIn(_ signedIn: Bool, for id: String) -> WarpGateServices {
+    /// The same list with one service's `signed_in` set, and its sign-in
+    /// date: the declared one (or the one it had) once signed in, none once
+    /// signed out.
+    func withSignedIn(_ signedIn: Bool, signedInAt: Int? = nil, for id: String) -> WarpGateServices {
         WarpGateServices(endpoint: endpoint, mode: mode, reachable: reachable,
-                         services: services.map { $0.id == id ? $0.withSignedIn(signedIn) : $0 },
+                         services: services.map { $0.id == id ? $0.withSignedIn(signedIn, at: signedInAt) : $0 },
                          catalogue: catalogue, connected: connected)
     }
 }
 
 extension WarpGateService {
-    func withSignedIn(_ signedIn: Bool) -> WarpGateService {
+    func withSignedIn(_ signedIn: Bool, at declared: Int? = nil) -> WarpGateService {
         WarpGateService(id: id, title: title, description: description, category: category, source: source,
                         on: on, gateable: gateable, whyNot: whyNot, state: state, error: error, tools: tools,
                         toolsUnlisted: toolsUnlisted, indexedAt: indexedAt, expose: expose, keys: keys,
                         calls: calls, callErrors: callErrors, lastCall: lastCall, dir: dir, icon: icon,
-                        reads: reads, writes: writes, signedIn: signedIn, signedInAt: signedInAt, kind: kind,
+                        reads: reads, writes: writes, signedIn: signedIn,
+                        signedInAt: signedIn ? declared ?? signedInAt : nil, kind: kind,
                         auth: auth, developer: developer, homepage: homepage, host: host)
     }
 }
@@ -797,7 +802,9 @@ extension ProcessRunner: StreamingCommandRunning {
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Signing in")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         let process = Process()
-        let launch = Self.launchPlan(executable: executable, arguments: arguments)
+        let launch = interpreter.map { (url: URL(fileURLWithPath: $0), arguments: [executable] + arguments,
+                                        isDirect: false) }
+            ?? Self.launchPlan(executable: executable, arguments: arguments)
         process.executableURL = launch.url
         process.arguments = launch.arguments
         process.environment = env
