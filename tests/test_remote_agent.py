@@ -146,6 +146,229 @@ class TestRemoteCatalog(unittest.TestCase):
         loaded = catalog_mod.load_remote_rows(self.home)
         self.assertEqual([r["key"] for r in loaded], ["claude:a@m1"])
 
+    def test_merge_keeps_stored_rows_of_harnesses_still_loading(self):
+        # A satellite that has just started, or whose parser fails,
+        # pushes a list without those sessions: they are not gone.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "claude:b"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m2", [{"key": "claude:z"}])
+
+        def keys(mid="m1"):
+            return sorted(r["key"] for r in catalog_mod.load_remote_rows(
+                self.home) if r["machine_id"] == mid)
+        out = catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "codex:y", "title": "new"}],
+            loading=["claude"])
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # A row the push carries wins over the stored one.
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:a", "title": "fresh"}],
+            loading=["*"])
+        rows = {r["key"]: r for r in catalog_mod.load_remote_rows(self.home)}
+        self.assertEqual(rows["claude:a@m1"]["title"], "fresh")
+        self.assertEqual(keys(), ["claude:a@m1", "claude:b@m1", "codex:y@m1"])
+        # Read everything: the push is the whole truth again.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}],
+                                      loading=[])
+        self.assertEqual(keys(), ["claude:a@m1"])
+        # Another machine's rows are never touched.
+        self.assertEqual(keys("m2"), ["claude:z@m2"])
+
+    def _stored(self, mid="m1"):
+        path = catalog_mod._satellite_dir(self.home) / f"{mid}.json"
+        return path, json.loads(path.read_text())
+
+    def _stored_keys(self, mid="m1"):
+        """Every row the file holds, the push's and those kept."""
+        _path, stored = self._stored(mid)
+        return [r["key"] for r in stored["rows"] + stored.get("kept", [])]
+
+    def test_stored_rows_go_after_ten_minutes_of_loading(self):
+        # A satellite whose agent restarts more often than its own
+        # KEEP_FAILED_S never gives up; the hub's own clock does.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude", stored["loading_since"])
+        self.assertIn("claude:a@m1", self._stored_keys())
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        _path, stored = self._stored()
+        self.assertEqual(self._stored_keys(), ["codex:x@m1"])
+        # Read again, a later loading run counts afresh.
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}])
+        self.assertEqual(self._stored()[1]["loading_since"], {})
+
+    def test_the_ten_minutes_carry_through_nothing_read(self):
+        # "*" for nine minutes, then "claude": not ten more minutes.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        self.assertEqual(sorted(stored["loading_since"]), ["claude", "codex"])
+        stored["loading_since"] = {
+            h: at - 540 for h, at in stored["loading_since"].items()}
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        self.assertIn("claude:a@m1", self._stored_keys())
+        self.assertLess(stored["loading_since"]["claude"], time.time() - 500)
+        # And back through "*" again, the claude time holds.
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        path, stored = self._stored()
+        stored["loading_since"] = {
+            h: at - 120 for h, at in stored["loading_since"].items()}
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+
+    def test_under_nothing_read_each_harness_has_its_own_ten_minutes(self):
+        # claude has failed for longer than ten minutes; codex was read
+        # just now. A restart ("*") drops claude's rows, not codex's.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        path, stored = self._stored()
+        stored["loading_since"]["claude"] -= catalog_mod.KEEP_FAILED_S + 1
+        path.write_text(json.dumps(stored))
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+        # claude's rows are gone, its timer isn't: another "*", then a
+        # push naming claude with a claude row, keeps the old time, so
+        # that row isn't kept once the push lacks it.
+        expired = self._stored()[1]["loading_since"]["claude"]
+        catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(
+            self.home, "m1", [{"key": "claude:b"}, {"key": "codex:x"}],
+            loading=["claude"])
+        self.assertEqual(self._stored()[1]["loading_since"]["claude"], expired)
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        self.assertEqual(self._stored_keys(),
+                         ["codex:x@m1"])
+
+    def test_a_pre_suffix_file_stands_in_for_the_first_push(self):
+        # "m.1" was stored as m_1.json before ids got a hash suffix; the
+        # hub still lists it until a push writes the suffixed name.
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({"rows": [
+            {"key": "claude:a@m.1", "machine_id": "m.1"},
+            {"key": "claude:z@m_1", "machine_id": "m_1"}]}))
+        out = catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                            loading=["claude"])
+        # Its own row stays; the other machine's never comes along.
+        self.assertEqual(sorted(r["key"] for r in out),
+                         ["claude:a@m.1", "codex:x@m.1"])
+
+    def test_a_kept_row_goes_after_ten_minutes_with_no_push(self):
+        # A satellite that pushes once while loading and then goes quiet:
+        # the reader drops the kept row when its 10 minutes are up.
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a"}, {"key": "codex:x"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        listed = catalog_mod.load_remote_rows(self.home)
+        self.assertEqual(sorted(r["key"] for r in listed),
+                         ["claude:a@m1", "codex:x@m1"])
+        # The deadline is the hub's own field, never listed.
+        self.assertTrue(all(catalog_mod.KEPT_UNTIL not in r for r in listed))
+        path, stored = self._stored()
+        # Kept rows live apart from the push's, which an older hub reads
+        # alone; their status is unknown, so they carry none.
+        self.assertEqual([r["key"] for r in stored["rows"]], ["codex:x@m1"])
+        self.assertEqual([(r["key"], r["status"]) for r in stored["kept"]],
+                         [("claude:a@m1", None)])
+        for r in stored["kept"]:
+            r[catalog_mod.KEPT_UNTIL] = time.time() - 1
+        path.write_text(json.dumps(stored))
+        self.assertEqual([r["key"] for r in catalog_mod.load_remote_rows(
+            self.home)], ["codex:x@m1"])
+
+    def test_a_kept_row_keeps_its_ownership_and_is_never_an_approval(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "claude:a", "ownership": "attached", "mode": "tmux",
+             "tmux": "swe-0a", "status": "approval"},
+            {"key": "codex:x", "status": "approval"}])
+        catalog_mod.merge_remote_rows(self.home, "m1", [
+            {"key": "codex:x", "status": "approval"}], loading=["claude"])
+        kept = self._stored()[1]["kept"][0]
+        # Nothing ended the attachment: a change to observed would read as
+        # a handback on a client. Only the status is unknown.
+        self.assertEqual((kept["ownership"], kept["mode"], kept["status"]),
+                         ("attached", "tmux", None))
+        cat = catalog_mod.Catalog(self.home, "localmid",
+                                  fetch_sessions=lambda: [],
+                                  status_of=lambda ss: [])
+        cat.refresh()
+        row = cat.row_for("claude:a@m1")
+        self.assertIsNotNone(row)
+        self.assertNotIn(catalog_mod.HELD, row)
+        # A pending request on a kept row isn't an inbox approval; the
+        # pushed row's is.
+        items = cat.inbox(pending={"claude:a@m1": "r1", "codex:x@m1": "r2"})
+        self.assertEqual([i["key"] for i in items], ["codex:x@m1"])
+
+    def test_a_pre_suffix_file_lends_rows_not_timers(self):
+        folder = catalog_mod._satellite_dir(self.home)
+        folder.mkdir(parents=True)
+        (folder / "m_1.json").write_text(json.dumps({
+            "rows": [{"key": "claude:a@m.1", "machine_id": "m.1"}],
+            "loading_since": {"claude": time.time() - 3600}}))
+        catalog_mod.merge_remote_rows(self.home, "m.1", [{"key": "codex:x"}],
+                                      loading=["claude"])
+        stored = json.loads(
+            (folder / f"{catalog_mod._safe_mid('m.1')}.json").read_text())
+        self.assertGreater(stored["loading_since"]["claude"], time.time() - 60)
+        self.assertIn("claude:a@m.1",
+                      [r["key"] for r in stored["rows"] + stored["kept"]])
+
+    def test_merges_for_one_machine_never_interleave(self):
+        inside, most = [0], [0]
+        real = catalog_mod._stored_file
+        gate = threading.Lock()
+
+        def slow(*a, **kw):
+            with gate:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+            time.sleep(0.05)
+            try:
+                return real(*a, **kw)
+            finally:
+                with gate:
+                    inside[0] -= 1
+        with patch.object(catalog_mod, "_stored_file", slow):
+            ts = [threading.Thread(target=catalog_mod.merge_remote_rows,
+                                   args=(self.home, "m1", [{"key": f"c:{i}"}]),
+                                   kwargs={"loading": ["claude"]})
+                  for i in range(3)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+        self.assertEqual(most[0], 1)
+
+    def test_a_stale_file_brings_nothing_back(self):
+        catalog_mod.merge_remote_rows(self.home, "m1", [{"key": "claude:a"}])
+        path, _stored = self._stored()
+        old = time.time() - catalog_mod.SATELLITE_FILE_MAX_AGE_S - 60
+        os.utime(path, (old, old))
+        out = catalog_mod.merge_remote_rows(self.home, "m1", [], loading=["*"])
+        self.assertEqual(out, [])
+
     def test_merge_keeps_only_pane_names_supervise_makes(self):
         """A satellite's tmux name lands in web markup and a pasted shell
         line, so anything but ``swe-<hex>`` (or a pre-rename satellite's
@@ -1787,6 +2010,40 @@ class TestAgentEdges(unittest.TestCase):
             self.assertTrue(ag._push_catalog())
         self.assertEqual(calls[0][1], "/v1/agent/catalog")
         self.assertEqual(calls[0][3]["machine_id"], ag.machine_id)
+        self.assertEqual(calls[0][3]["loading_harnesses"], [])
+
+    def test_push_catalog_sends_rows_and_loading_from_one_read(self):
+        # A keeper launch's refresh can land between two reads; the push
+        # takes the pair from one (under the catalog lock).
+        ag = self._agent()
+        ag.catalog._fetch = lambda: []
+        ag.catalog._status_of = lambda ss: []
+        pair = ([{"key": "codex:x"}], ["claude"])
+        ag.catalog.rows_and_loading = lambda: pair
+        ag.catalog.loading_harnesses = lambda: ["read apart"]
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["rows"], [{"key": "codex:x"}])
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["claude"])
+
+    def test_push_catalog_names_harnesses_this_machine_hasnt_read(self):
+        from swe.sessions import failures
+        ag = self._agent()
+
+        def fetch():
+            failures.record("codex", RuntimeError("bad transcript"))
+            return []
+        ag.catalog._fetch = fetch
+        ag.catalog._status_of = lambda ss: []
+        calls = []
+        with patch.object(
+            agent_mod, "_post",
+            side_effect=lambda *a: (calls.append(a) or (200, {}))):
+            ag._push_catalog()
+        self.assertEqual(calls[0][3]["loading_harnesses"], ["codex"])
 
     def test_push_catalog_trims_oldest_rows_to_fit(self):
         # Rows over the hub's 4 MiB body cap were refused whole, every
@@ -1795,6 +2052,7 @@ class TestAgentEdges(unittest.TestCase):
         rows = [{"key": f"k{i}", "title": "t" * 100_000}
                 for i in range(60)]
         ag.catalog.refresh = lambda: rows
+        ag.catalog.rows_and_loading = lambda: (rows, [])
         ag._refresh_launchable = lambda: False
         sent = []
 
@@ -1815,8 +2073,10 @@ class TestAgentEdges(unittest.TestCase):
     def test_fit_rows_is_exact_at_the_cap(self):
         ag = self._agent()
         rows = [{"key": f"k{i}"} for i in range(3)]
-        exact = len(json.dumps({"machine_id": ag.machine_id, "rows": rows},
-                               ensure_ascii=False).encode())
+        exact = len(json.dumps({
+            "machine_id": ag.machine_id, "rows": rows,
+            "loading_harnesses": ag.catalog.loading_harnesses(),
+        }, ensure_ascii=False).encode())
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact):
             self.assertEqual(ag._fit_rows(rows), rows)
         with patch.object(agent_mod, "CATALOG_BODY_MAX", exact - 1), \

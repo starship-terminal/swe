@@ -176,23 +176,47 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual(d["services"], [])
         self.assertIn("services", d["error"])
 
-    def test_a_url_service_stays_out_of_the_gate_whatever_warp_gate_says(self):
-        """warp-gate now serves a URL entry, but swe's share still refuses
-        one, so its On switch would only fail: it is listed as not through."""
+    def test_a_hosted_service_warp_gate_serves_is_offered_like_a_stdio_server(self):
+        """swe's share takes a URL entry warp-gate serves, so an off one is
+        listed with the services and its On switch works."""
         servers = self.hub_data()["mcpServers"]
         servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web"), svc("notion", on=True))
         d = self.get()
-        self.assertEqual([(s["id"], s["why_not"]) for s in d["not_through"]], [("web", "url")])
-        self.assertEqual([s["id"] for s in d["services"]], ["notion"])
+        self.assertEqual([s["id"] for s in d["services"]], ["notion", "web"])
+        self.assertEqual(d["not_through"], [])
 
-    def test_a_url_entry_reads_as_url_even_when_warp_gate_gives_another_reason(self):
+    def test_a_url_entry_share_refuses_is_not_through_the_gate_with_swes_reason(self):
+        """A URL marked sse, or one with its own oauth key that warp-gate
+        does not sign in to, is not gateable whatever warp-gate says."""
         servers = self.hub_data()["mcpServers"]
-        servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
+        servers["old"] = {"url": "https://old.example.com/sse", "type": "sse"}
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        servers["both"] = {"command": "node", "url": "https://both.example.com/mcp"}
+        self.write_hub(servers, self.hub_data()["gateway"])
+        self.services(svc("old"), svc("signin"), svc("both"))
+        d = self.get()
+        self.assertEqual([(s["id"], s["gateable"], s["why_not"]) for s in d["not_through"]],
+                         [("both", False, "invalid"), ("old", False, "sse"),
+                          ("signin", False, "oauth")])
+        self.assertEqual([s["id"] for s in d["services"]], [])
+
+    def test_a_hosted_service_warp_gate_signs_in_to_is_offered(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["signin"] = {"url": "https://signin.example.com/mcp", "oauth": {"clientId": "x"}}
+        self.write_hub(servers, {**self.hub_data()["gateway"],
+                                 "services": {"signin": {"auth": "oauth"}}})
+        self.services(svc("signin"))
+        self.assertEqual([s["id"] for s in self.get()["services"]], ["signin"])
+
+    def test_warp_gates_own_refusal_keeps_its_reason(self):
+        servers = self.hub_data()["mcpServers"]
+        servers["web"] = {"url": "https://mcp.example.com/mcp"}
         self.write_hub(servers, self.hub_data()["gateway"])
         self.services(svc("web", gateable=False, why_not="oauth"))
-        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]], [("web", "url")])
+        self.assertEqual([(s["id"], s["why_not"]) for s in self.get()["not_through"]],
+                         [("web", "oauth")])
 
     def test_no_secret_value_is_in_the_payload(self):
         self.services(svc("notion", on=True, keys=[{"name": "NOTION_TOKEN", "saved": True}]))
@@ -236,7 +260,9 @@ class TestServerLogos(unittest.TestCase):
         self.assertEqual(f("tinyfish"), "harness-tinyfish-color.svg")  # the id itself
         self.assertEqual(f("so__reddit"), "harness-reddit.svg")  # after the prefix
         self.assertEqual(f("rf__youtube", "no-such-logo"), "harness-youtube.svg")  # an icon with no file
-        for none in ("sources", "constellations", "rf__lazyweb", "pd__fathom", "dv__playwright", ""):
+        self.assertEqual(f("pd__fathom"), "harness-fathom-color.svg")  # a catalogue logo added later
+        self.assertEqual(f("dv__playwright"), "harness-playwright-color.svg")
+        for none in ("sources", "constellations", "rf__lazyweb", "pd__wispr", "rf__deepwiki", ""):
             self.assertIsNone(f(none), none)
 
     def test_an_icon_is_a_logo_id_never_a_path(self):
@@ -265,11 +291,14 @@ class TestGateLogosOnThePage(GateHome, unittest.TestCase):
     def test_services_and_catalogue_take_warp_gates_icon(self):
         self.services(svc("notion", icon="github"), svc("so__reddit"),
                       catalogue=[{"id": "rf__phunt", "title": "Product Hunt", "icon": "producthunt"},
-                                 {"id": "dv__playwright", "title": "Playwright", "icon": "playwright"}])
+                                 {"id": "dv__playwright", "title": "Playwright", "icon": "playwright"},
+                                 {"id": "pd__wispr", "title": "Wispr Flow", "icon": "wispr"}])
         d = self.get()
         icons = {s["id"]: s["icon"] for s in d["services"] + d["catalogue"]}
         self.assertEqual(icons, {"notion": "harness-github.svg", "so__reddit": "harness-reddit.svg",
-                                 "rf__phunt": "harness-producthunt.svg", "dv__playwright": None})
+                                 "rf__phunt": "harness-producthunt.svg",
+                                 "dv__playwright": "harness-playwright-color.svg",
+                                 "pd__wispr": None})  # no logo shipped: the page draws a letter
 
     def test_per_harness_rows_carry_the_logo(self):
         rows = {s["name"]: s["icon"] for s in mcp.get(self.ctx, {})["servers"]}
@@ -310,6 +339,24 @@ class TestAssumeFlags(GateHome, unittest.TestCase):
         d = self.get()
         self.assertEqual((d["state"], d["services"]), ("unreadable", []))
         self.assertTrue(d["error"])
+
+    def test_a_hub_that_breaks_after_the_status_read_is_still_unreadable(self):
+        from swe.configuration import CorruptConfigurationError
+
+        real, calls = gc.current_settings, []
+
+        def second_read_breaks():
+            # gateway_status() reads the settings first; the page's own
+            # read of the sign-in marks is the second.
+            calls.append(1)
+            if len(calls) == 2:
+                raise CorruptConfigurationError("mcp.json: not JSON")
+            return real()
+
+        with patch.object(gc, "current_settings", side_effect=second_read_breaks):
+            d = self.get()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((d["state"], d["services"]), ("unreadable", []))
 
     def test_a_command_that_raises_is_a_failure_with_its_message(self):
         def boom():
@@ -1274,6 +1321,115 @@ class TestSharingWhereACopyIsHeld(GateHome, unittest.TestCase):
             self.assertIn("no harness file changes", plan["note"])
 
 
+# What sync grants on the one entry while a service allows reads (G36):
+# the tools that read warp-gate's own index.
+DISCOVERY_RULES = ["mcp__warp-gate__get_tool_schemas", "mcp__warp-gate__list_services",
+                   "mcp__warp-gate__search_tools"]
+
+
+class TestAllowRulesInThePlan(GateHome, unittest.TestCase):
+    """The harness allow rules a sync writes (G36) are part of what the
+    sheet shows, and a rule the sync could not take out is a harness that
+    did not update: the page owes the sync until it can."""
+
+    def setUp(self):
+        super().setUp()
+        # A hosted service not shared yet, whose stored reads are ask;
+        # claude holds the one entry, and the call_read_tool rule an
+        # earlier sync wrote while every service allowed its reads.
+        hub = self.hub_data()
+        hub["mcpServers"]["hosted"] = {"url": "https://mcp.example.com/mcp"}
+        hub["gateway"]["services"] = {"hosted": {"reads": "ask"}}
+        self.write_hub(hub["mcpServers"], hub["gateway"])
+        entry = {"url": f"http://127.0.0.1:{self.port}/mcp"}
+        self.claude.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
+        self.cursor.write_text(json.dumps({"mcpServers": {"warp-gate": entry}}))
+        self.rules = self.home / ".claude" / "settings.json"
+        self.rules.parent.mkdir()
+        self.before = ["Bash(ls)", "mcp__warp-gate__call_read_tool", *DISCOVERY_RULES]
+        self.rules.write_text(json.dumps({"permissions": {"allow": self.before}}))
+        ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"schema": 1, "harnesses": {"claude": self.before[1:]}}))
+        self.change = {"kind": "service", "id": "hosted", "on": True}
+
+    def allowed(self):
+        return json.loads(self.rules.read_text())["permissions"]["allow"]
+
+    def row(self, reply, harness="claude"):
+        return next(r for r in reply["harnesses"] if r["harness"] == harness)
+
+    def test_the_preview_and_the_result_say_which_rules_change(self):
+        plan = self.post("gateway_preview", {"change": self.change})
+        self.assertEqual(self.row(plan)["rules"]["removed"], ["mcp__warp-gate__call_read_tool"])
+        self.assertIsNone(self.row(plan)["rules"]["unwritable"])
+        # Codex has a rule format and nothing to change; nothing for a
+        # harness with none would be None.
+        self.assertEqual(self.row(plan, "codex")["rules"],
+                         {"path": "~/.codex/config.toml", "added": [], "removed": [],
+                          "unwritable": None})
+        self.assertEqual(self.row(plan)["rules"]["path"], "~/.claude/settings.json")
+        self.assertIsNone(self.row(plan, "cursor")["rules"]["unwritable"])
+        reply = self.post("gateway_apply", {"change": self.change,
+                                            "fingerprint": plan["fingerprint"]})
+        self.assertEqual((reply["error"], reply["failed"]), (None, []))
+        self.assertEqual(self.row(reply)["rules"]["removed"], ["mcp__warp-gate__call_read_tool"])
+        self.assertEqual(self.allowed(), ["Bash(ls)", *DISCOVERY_RULES])
+
+    def test_a_rule_file_edited_after_the_preview_is_a_different_plan(self):
+        plan = self.post("gateway_preview", {"change": self.change})
+        self.rules.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
+        with self.assertRaises(PageError) as caught:
+            self.post("gateway_apply", {"change": self.change, "fingerprint": plan["fingerprint"]})
+        self.assertEqual(caught.exception.code, "plan_changed")
+
+    def test_a_rule_that_could_not_be_taken_out_is_a_harness_that_did_not_update(self):
+        plan = self.post("gateway_preview", {"change": self.change})
+        self.rules.chmod(0o400)
+        self.addCleanup(self.rules.chmod, 0o600)
+        reply = self.post("gateway_apply", {"change": self.change,
+                                            "fingerprint": plan["fingerprint"]})
+        # The hub did change, and the rule is still in force.
+        self.assertTrue(self.hub_data()["mcpServers"]["hosted"]["shared"])
+        self.assertEqual(self.allowed(), self.before)
+        self.assertEqual([f["harness"] for f in reply["failed"]], ["claude"])
+        for said in (reply["error"], reply["failed"][0]["error"]):
+            self.assertTrue(said.startswith("Claude Code: could not take "), said)
+            self.assertIn("mcp__warp-gate__call_read_tool", said)
+            self.assertIn("~/.claude/settings.json", said)
+            self.assertNotIn(str(self.home), said)
+        rules = self.row(reply)["rules"]
+        self.assertEqual((rules["removed"], rules["unwritable"]),
+                         (["mcp__warp-gate__call_read_tool"], "~/.claude/settings.json"))
+        # The harnesses after it were still synced.
+        self.assertEqual([r["harness"] for r in reply["harnesses"]], ["claude", "cursor", "codex"])
+
+        # Writable again: the sync the page owes takes the rule out.
+        self.rules.chmod(0o600)
+        owed = {"kind": "sync", "id": "hosted", "scope": "gateway"}
+        again = self.post("gateway_preview", {"change": owed})
+        self.assertEqual(self.row(again)["rules"]["removed"], ["mcp__warp-gate__call_read_tool"])
+        done = self.post("gateway_apply", {"change": owed, "fingerprint": again["fingerprint"]})
+        self.assertEqual((done["error"], done["failed"]), (None, []))
+        self.assertEqual(self.allowed(), ["Bash(ls)", *DISCOVERY_RULES])
+
+    def test_a_rule_that_could_not_be_added_fails_nothing(self):
+        # The other way round: nothing of sync's is left in force.
+        hub = self.hub_data()
+        hub["gateway"]["services"] = {}
+        self.write_hub(hub["mcpServers"], hub["gateway"])
+        self.rules.write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
+        (self.home / ".swe" / "data" / "mcp-permissions.json").unlink()
+        plan = self.post("gateway_preview", {"change": self.change})
+        self.assertIn("mcp__warp-gate__call_read_tool", self.row(plan)["rules"]["added"])
+        self.rules.chmod(0o400)
+        self.addCleanup(self.rules.chmod, 0o600)
+        reply = self.post("gateway_apply", {"change": self.change,
+                                            "fingerprint": plan["fingerprint"]})
+        self.assertEqual((reply["error"], reply["failed"]), (None, []))
+        self.assertEqual(self.row(reply)["rules"]["unwritable"], "~/.claude/settings.json")
+
+
 class TestGateRoutes(GateHome, HubBase):
     def origin(self):
         return f"http://127.0.0.1:{self.srv.port}"
@@ -1562,6 +1718,74 @@ class TestGateScript(unittest.TestCase):
         self.assertIn("last change to Notion", sheet[0])
         self.assertEqual(sheet[2], "Warp-Gate stops serving Notion. Nothing else in their configs changes.")
         self.assertNotIn("copy", sheet[3])
+
+    def test_a_mode_row_says_what_happens_to_the_allow_rules(self):
+        got = self.run_js("""
+          const row = (o) => gateModeRow({ entry: null, local_only: false, added: [], updated: [], removed: [], skipped: [], ...o });
+          const rules = (o) => ({ path: "~/.claude/settings.json", added: [], removed: [], unwritable: null, ...o });
+          process.stdout.write(JSON.stringify([
+            row({ entry: "added", removed: ["a"], rules: rules({ added: ["x", "y"], removed: ["z"] }) }),
+            row({ entry: "kept", rules: rules({ removed: ["z"] }) }),
+            row({ entry: null, rules: rules({ added: ["x"] }) }),
+            row({ entry: "off", rules: rules({ removed: ["z"] }) }),
+            row({ entry: "kept", rules: rules({ removed: ["mcp__api__*"], unwritable: "~/.claude/settings.json" }) }),
+            row({ entry: "kept", rules: rules() }), row({ entry: "kept", rules: null })]));""")
+        self.assertEqual(got, [
+            {"text": "Adds warp-gate, removes 1 per-server entry, adds 2 allow rules, removes 1 allow rule",
+             "skipped": False, "changes": True, "stuck": False},
+            # the rules alone change: not a row that stays the same
+            {"text": "Already has warp-gate, removes 1 allow rule", "skipped": False, "changes": True,
+             "stuck": False},
+            {"text": "Adds 1 allow rule", "skipped": False, "changes": True, "stuck": False},
+            {"text": "Skipped: disconnected; removes 1 allow rule", "skipped": False, "changes": True,
+             "stuck": False},
+            # a rule that cannot come out: no file change, and never drawn as unchanged
+            {"text": "Already has warp-gate, cannot write its allow rules in ~/.claude/settings.json "
+                     "(mcp__api__* would still be allowed without a prompt)",
+             "skipped": False, "changes": False, "stuck": True},
+            {"text": "Already has warp-gate", "skipped": False, "changes": False},
+            {"text": "Already has warp-gate", "skipped": False, "changes": False}])
+
+    def test_a_plan_row_says_what_happens_to_the_allow_rules(self):
+        got = self.run_js("""
+          const row = (rules, changes = false) => ({ harness: "claude", path: "~/.claude.json", entry: "kept",
+            changes, added: [], updated: [], pruned: [], skipped: [], unsupported: [], services: [],
+            removed: [], via_gateway: [], rules });
+          globalThis.Fmt = { mark: (h) => ({ name: h }), logo: () => "" };
+          const rule = "mcp__warp-gate__call_read_tool";
+          const none = row(null), same = row({ added: [], removed: [], unwritable: null });
+          const moves = row({ path: "~/.claude/settings.json", added: ["mcp__api__get"], removed: [rule], unwritable: null });
+          const codex = row({ path: "~/.claude.json", added: ["mcp__api__get"], removed: [], unwritable: null });
+          const stuck = row({ added: [], removed: [rule], unwritable: "~/.claude/settings.json" });
+          const unadded = row({ added: [rule], removed: [], unwritable: "~/.claude/settings.json" });
+          process.stdout.write(JSON.stringify({
+            lines: [none, same, moves, codex].map((r) => gatePlanLines(r, false)),
+            shown: [none, same, moves, stuck, unadded].map((r) => gateRowShown(r)),
+            changes: [none, same, moves, stuck, unadded].map((r) => gateRowChanges(r)),
+            stuck: [moves, stuck, unadded].map((r) => gateRulesStuck(r)),
+            before: gatePlanLines(stuck, false), after: gatePlanLines(stuck, true),
+            unadded: gatePlanLines(unadded, true),
+            badges: [moves, stuck, row(null, true), none].map((r) => gatePlanRowHtml(r, true).match(/class="badge[^"]*">([^<]*)</)[1]),
+            file: [moves, codex, row(null, true), row(moves.rules, true)].map((r) => gatePlanRowHtml(r, false).includes(">File<")),
+          }));""")
+        rule = "mcp__warp-gate__call_read_tool"
+        self.assertEqual(got["lines"], [[], [], [["Allow rules in", "~/.claude/settings.json"],
+                                                 ["Adds allow rules", "mcp__api__get"],
+                                                 ["Removes allow rules", rule]],
+                                        # in the file the row already names
+                                        [["Adds allow rules", "mcp__api__get"]]])
+        self.assertEqual(got["shown"], [False, False, True, True, True])
+        self.assertEqual(got["changes"], [False, False, True, False, False])
+        self.assertEqual(got["stuck"], [False, True, False])
+        self.assertEqual(got["before"], [["Cannot write its allow rules in", "~/.claude/settings.json"],
+                                         ["Would still be allowed without a prompt", rule]])
+        self.assertEqual(got["after"], [["Could not write its allow rules in", "~/.claude/settings.json"],
+                                        ["Still allowed without a prompt", rule]])
+        self.assertEqual(got["unadded"], [["Could not write its allow rules in", "~/.claude/settings.json"],
+                                          ["Add by hand", rule]])
+        self.assertEqual(got["badges"], ["Updated", "Not updated", "Updated", "Unchanged"])
+        # The config file is named when it changes, or when it holds the rules.
+        self.assertEqual(got["file"], [False, True, True, True])
 
     def test_the_view_opens_on_the_last_one_used_and_on_per_harness_the_first_time(self):
         got = self.run_js("""

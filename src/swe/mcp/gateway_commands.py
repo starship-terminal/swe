@@ -3,25 +3,33 @@ the commands that drive the ``warp-gate`` binary.
 
 The daemon itself is the standalone ``warp-gate`` package
 (``starship-terminal/warp-gate``): it runs each ``"shared": true`` stdio
-server once and serves it as streamable HTTP on 127.0.0.1, at
+server once, or holds the one session to a shared hosted service reached
+at a URL, and serves it as streamable HTTP on 127.0.0.1, at
 ``/mcp/<name>`` and through one endpoint at ``/mcp``, installed as a
 LaunchAgent by ``warp-gate install``. swe keeps the manifest side:
 ``share``/``unshare`` edit ``"shared"`` in mcp.json, ``swe mcp sync``
 writes the gateway URLs, and ``status`` reads the daemon's ``/status``
 endpoint.
 
-``services``, ``tools``, ``set``, ``add``, ``update``, ``mode``,
-``install`` and ``uninstall`` run the ``warp-gate`` found on PATH against
-swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
-it: with no binary on PATH each of them says so and exits 1.
+``services``, ``tools``, ``set``, ``add``, ``update``, ``login``,
+``logout``, ``mode``, ``install`` and ``uninstall`` run the ``warp-gate``
+found on PATH against swe's hub file and pass on what it prints. swe ports none of warp-gate's logic and does not bundle
+it: with no binary on PATH each of them says so and exits 1. ``services
+--json`` adds one verdict of swe's own (``judge_service``): an entry
+``share`` refuses is not gateable.
 """
 
 from __future__ import annotations
 
+import collections
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -130,10 +138,14 @@ def _share(args: list[str], shared: bool) -> int:
         print(c("red", f"not in the hub: {', '.join(unknown)}"), file=sys.stderr)
         return 1
     if shared:
-        remote = [n for n in names if not servers[n].get("command") or servers[n].get("url")]
-        if remote:
-            print(c("red", f"only stdio servers can be shared; reached at a URL: "
-                           f"{', '.join(remote)}"), file=sys.stderr)
+        # A stdio server or a hosted service reached at a URL, whichever
+        # warp-gate would serve once shared (``gw.unservable``).
+        settings = current_settings()
+        refused = [f"{n} {gw.unservable_words(why, n, servers[n])}"
+                   for n, why in ((n, gw.unservable(servers[n], settings, n)) for n in names)
+                   if why]
+        if refused:
+            print(c("red", "cannot share: " + "; ".join(refused)), file=sys.stderr)
             return 1
         risky = [n for n in names if gw.looks_stateful(n, servers[n])]
         if risky and not force:
@@ -411,6 +423,57 @@ def connection_rows(registry: dict | None = None) -> list[dict]:
     return rows
 
 
+def judge_service(row: dict, hub: dict, settings: dict) -> dict:
+    """warp-gate's ``services --json`` row with swe's own verdict on top:
+    a hub entry warp-gate would not serve once shared
+    (``gw.unservable``) is ``gateable: false`` with that word, so a view
+    never offers a switch ``swe mcp gateway share`` refuses. swe only
+    takes gating away: what warp-gate refuses stays refused, with its
+    own reason."""
+    entry = hub.get(row.get("id")) if isinstance(row.get("id"), str) else None
+    if entry is None or row.get("gateable") is False:
+        return row
+    why = gw.unservable(entry, settings, row["id"])
+    return {**row, "gateable": False, "why_not": why} if why else row
+
+
+def reached_at(server) -> str | None:
+    """The host a hub entry reached at a URL calls, or None: the host
+    alone, never the path or the query, which can carry a key."""
+    from urllib.parse import urlsplit
+
+    url = server.get("url") if isinstance(server, dict) else None
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    # A ``${NAME}`` reference resolves only when warp-gate starts it.
+    return host if host and "$" not in host and "{" not in host else None
+
+
+def _with_hosts(data: dict) -> dict:
+    """warp-gate's services data with ``host`` on each service row whose
+    hub entry is reached at a URL: what the app's "Reached at" shows."""
+    from swe.mcp.cli import get_hub_servers
+
+    try:
+        hub = get_hub_servers()
+    except CorruptConfigurationError:
+        return data
+    rows = data.get("services")
+    if not isinstance(rows, list):
+        return data
+    data = dict(data)
+    def host(row) -> str | None:
+        sid = row.get("id") if isinstance(row, dict) else None
+        return reached_at(hub.get(sid)) if isinstance(sid, str) else None
+
+    data["services"] = [{**row, "host": host(row)} if host(row) else row for row in rows]
+    return data
+
+
 def _services(args: list[str]) -> int:
     args, json_view = take_json_flag(list(args))
     if args:
@@ -424,7 +487,13 @@ def _services(args: list[str]) -> int:
         return _refuse(str(exc), json_view)
     rows = connection_rows()
     if json_view:
-        emit({**data, "connected": rows})
+        from swe.mcp.cli import get_hub_servers
+
+        hub, settings = get_hub_servers(), current_settings()
+        if isinstance(data.get("services"), list):
+            data["services"] = [judge_service(r, hub, settings) if isinstance(r, dict) else r
+                                for r in data["services"]]
+        emit({**_with_hosts(data), "connected": rows})
         return 1 if status else 0
     code = _pass_on("services", proc)
     if code:
@@ -640,35 +709,59 @@ def _run_gate_live(argv: list[str], timeout: float) -> int:
         raise GateError(f"could not run {binary}: {exc}") from exc
 
 
+# What ``add`` passes on besides the id: ``--force`` for a service that
+# looks stateful, and for a service warp-gate signs in to, ``--no-sign-in``
+# (add it marked, sign in later with ``login``) or ``--no-browser`` (print
+# the sign-in address only).
+ADD_FLAGS = ("--force", "--no-sign-in", "--no-browser")
+
+
 def _add(args: list[str]) -> int:
     """``swe mcp gateway add <catalogue id>``: warp-gate pulls and builds
-    a built-in service's code, writes its hub entry and turns it on.
+    a built-in service's code, writes its hub entry and turns it on. For
+    a hosted service that needs a browser sign-in, warp-gate runs it
+    too, unless ``--no-sign-in``.
 
     Only the catalogue form is passed on. A server of your own goes in
     with ``swe mcp add``, which owns the hub's checks and its secrets,
     and is shared with ``swe mcp gateway share``.
     """
     args, json_view = take_json_flag(list(args))
-    flags = [a for a in args if a == "--force"]
+    flags = [a for a in args if a in ADD_FLAGS]
     ids = [a for a in args if not a.startswith("-")]
     if len(ids) != 1 or len(flags) + len(ids) != len(args):
-        return _usage("swe mcp gateway add <catalogue id> [--force] [--json]", json_view)
+        return _usage("swe mcp gateway add <catalogue id> [--force] [--no-sign-in] "
+                      "[--no-browser] [--json]", json_view)
     try:
         if not json_view:
-            if _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S):
+            status = _run_gate_live(["add", ids[0], *flags], _BUILD_TIMEOUT_S)
+            if status == 2 and set(flags) & {"--no-sign-in", "--no-browser"}:
+                # argparse's status: a warp-gate from before these flags
+                # said so above, in its own words.
+                print(c("red", "if warp-gate did not know --no-sign-in or --no-browser above: "
+                               "update warp-gate, then run this again"), file=sys.stderr)
+            if status:
                 return 1
             # A new server is in the hub and no harness file knows it yet.
             _sync_hint([ids[0]])
             return 0
-        proc = _run_gate(["add", ids[0], *flags, "--json"], _BUILD_TIMEOUT_S)
+        # Relayed: the progress lines and, for a service that signs in,
+        # the sign-in address reach stderr as warp-gate prints them, and a
+        # stop goes on to warp-gate. The build keeps its time limit, the
+        # browser sign-in inside it included.
+        status, out, err = _run_gate_relayed("add", ["add", ids[0], *flags, "--json"], "capture",
+                                             timeout=_BUILD_TIMEOUT_S)
         # The reason names the step that failed and the log file.
-        data = _built_json("add", proc)
+        data = _built_json("add", subprocess.CompletedProcess(
+            ["add"], status, out.decode("utf-8", errors="replace"), err))
+        # A new server is in the hub and no harness file knows it yet.
+        emit({**data, "sync": sync_command([ids[0]])})
     except GateError as exc:
         return _refuse(str(exc), json_view)
-    # The progress lines, which warp-gate keeps off stdout.
-    sys.stderr.write(proc.stderr or "")
-    # A new server is in the hub and no harness file knows it yet.
-    emit({**data, "sync": sync_command([ids[0]])})
+    except BrokenPipeError:
+        _silence(sys.stdout)
+        _silence(sys.stderr)
+        return 1
     return 0
 
 
@@ -706,6 +799,395 @@ def _update(args: list[str]) -> int:
     sys.stderr.write(proc.stderr or "")
     emit(data)
     return 0
+
+
+# -- login / logout -------------------------------------------------------
+
+# The flags each sign-in command passes on besides ``--json`` and
+# ``--events``: ``--no-browser`` prints the sign-in address and opens no
+# browser.
+SIGN_IN_FLAGS = {"login": ("--no-browser",), "logout": ()}
+# The two output forms, one at a time: ``--json`` is warp-gate's one
+# document on stdout (the steps on stderr as they happen), ``--events``
+# its JSON Lines as they happen.
+SIGN_IN_FORMS = ("--json", "--events")
+
+
+def _exit_status(returncode: int) -> int:
+    """A child's status as a shell reports it: 128 + N for signal N."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+# Seconds the relay keeps reading after warp-gate exits, for a process
+# it started that still holds its output open; and that warp-gate gets to
+# end on its own when swe itself has to stop.
+_DRAIN_S = 2.0
+_DRAIN_MAX_S = 60.0
+_STOP_GRACE_S = 5.0
+# The stderr lines a captured run keeps for its failure's reason.
+_KEPT_ERR_LINES = 60
+# warp-gate's exit status for a run that was stopped.
+_STOPPED = 130
+# The signals passed on to warp-gate: Ctrl-C, a stop request, and a
+# closed terminal (as a stop request).
+_FORWARDED = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+                   if hasattr(signal, name))
+
+
+def _run_gate_relayed(sub: str, argv: list[str], stdout_mode: str,
+                      timeout: float | None = None) -> tuple[int, bytes, str]:
+    """Run ``warp-gate <argv>`` and relay it while it runs, for a command
+    that waits on the user (a browser sign-in): no time limit, and SIGINT,
+    SIGTERM or SIGHUP sent to swe goes on to warp-gate, which ends the run
+    as ``stopped`` and still prints how it ended.
+
+    warp-gate runs in a process group of its own, so a Ctrl-C at the
+    terminal reaches it once, through swe, rather than twice. The handlers
+    are in place before it starts: a signal that comes first means it
+    never starts, and the run ends with the stopped status and no output.
+    A signal that comes while it is being started is passed on to it as
+    soon as it exists, and warp-gate ends the run as ``stopped``. If swe
+    has to stop anyway (its output closed, an error, ``timeout`` seconds
+    gone), warp-gate is stopped too, never left waiting on the browser.
+    stdin is closed: the sign-in reads nothing from the terminal.
+
+    ``stdout_mode``: ``inherit`` (the text form, straight to the
+    terminal), ``lines`` (each line written on as it arrives, flushed:
+    ``--events``) or ``capture`` (returned whole: ``--json``). stderr is
+    relayed as it arrives, except argparse's refusal of a command or flag
+    this warp-gate was built before, which is replaced by a plain line.
+    After warp-gate exits, reading goes on while lines keep coming, and
+    stops once nothing came, and nothing was being written, for 2 s
+    since the later of its exit and the last line (a process it started holds its output open), or 60 s after
+    its exit in all.
+
+    A swe killed with SIGKILL cannot stop warp-gate: it runs in its own
+    process group and goes on until its own browser timeout. Every other
+    way swe ends (a signal, a closed output, an error) stops warp-gate's
+    whole group first.
+
+    Returns ``(exit status, captured stdout, stderr)``; stderr is kept
+    (its last lines) only in ``capture`` mode, for the failure's reason.
+    """
+    from swe.mcp.cli import MCP_SOURCE_FILE
+
+    # warp-gate is a Python program: unbuffered, its lines reach a pipe
+    # as it prints them.
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    child: list[subprocess.Popen] = []
+    early: list[int] = []
+    # The stops passed on to warp-gate: what it started goes too, even
+    # once warp-gate itself has ended cleanly.
+    forwarded: list[int] = []
+
+    def forward(signum, _frame) -> None:
+        if not child:
+            early.append(signum)
+            return
+        forwarded.append(signum)
+        try:
+            # warp-gate stops cleanly on SIGINT and SIGTERM; a closed
+            # terminal asks it to stop the same way.
+            child[0].send_signal(signal.SIGTERM if signum == getattr(signal, "SIGHUP", None)
+                                 else signum)
+        except (ProcessLookupError, OSError):
+            pass
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in _FORWARDED:
+            previous[signum] = signal.signal(signum, forward)
+        # A stop that came while swe was still starting (`swe.early_stop`
+        # holds it for a sign-in command). Read after
+        # `forward` is in, so a signal in between lands in one or the
+        # other, never in neither.
+        held = {id(h): h for h in previous.values()}
+        for handler in held.values():
+            early.extend(getattr(handler, "seen", ()))
+    try:
+        # Stopped before warp-gate started: nothing ran, nothing to say
+        # (not even that warp-gate is missing).
+        if early:
+            return _STOPPED, b"", ""
+        binary = warp_gate_path()
+        if early:
+            return _STOPPED, b"", ""
+        if binary is None:
+            raise GateError(NOT_ON_PATH)
+        command = [binary, *argv, f"--manifest={MCP_SOURCE_FILE}"]
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                    stdout=None if stdout_mode == "inherit" else subprocess.PIPE,
+                                    stderr=subprocess.PIPE, env=env, process_group=0)
+        except OSError as exc:
+            raise GateError(f"could not run {binary}: {exc}") from exc
+        child.append(proc)
+        for signum in early:
+            forward(signum, None)
+        return _relay(sub, command, proc, stdout_mode, timeout, forwarded)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _signal_group(proc: subprocess.Popen, signum: int) -> None:
+    """``signum`` to warp-gate's process group (its own, from
+    ``process_group=0``), else to warp-gate alone."""
+    try:
+        os.killpg(proc.pid, signum)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.send_signal(signum)
+        except (ProcessLookupError, OSError):
+            pass
+
+
+def _end_group(pgid: int, deadline: float) -> None:
+    """Waits until process group ``pgid`` is empty or ``deadline`` passes,
+    then kills what is left of it."""
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def _relay(sub: str, command: list[str], proc: subprocess.Popen, stdout_mode: str,
+           timeout: float | None = None, forwarded: list[int] | None = None) -> tuple[int, bytes, str]:
+    """``_run_gate_relayed``'s reading and waiting, once warp-gate runs.
+
+    The pipes are read as bytes, so the machine forms go on exactly as
+    warp-gate wrote them (line endings included). Each reader writes to
+    the streams swe had when the run began, and nothing after the relay
+    returns, even if a process warp-gate left behind still holds a pipe.
+    """
+    # argparse's refusal starts with its usage line and comes before
+    # anything else: held until the exit status says what it was.
+    held: list[bytes] = []
+    captured: list[bytes] = []
+    # capture mode: stderr's last lines, for the failure's reason.
+    kept_err: collections.deque[bytes] = collections.deque(maxlen=_KEPT_ERR_LINES)
+    closed = threading.Event()
+    done = threading.Event()
+    # Held while a line is being written on: a write that has begun is
+    # finished (or fails) before the relay returns its status.
+    writing = threading.Lock()
+    out_stream, err_stream = sys.stdout, sys.stderr
+
+    # When a line last came off a pipe or was written on.
+    activity = [time.monotonic()]
+
+    def write(stream, data: bytes) -> bool:
+        """Writes ``data`` on; False once nobody reads it any more."""
+        with writing:
+            written = _write_line(stream, data)
+            activity[0] = time.monotonic()
+            return written
+
+    def _write_line(stream, data: bytes) -> bool:
+        if done.is_set():
+            return True
+        try:
+            buffer = getattr(stream, "buffer", None)
+            if buffer is not None:
+                stream.flush()
+                buffer.write(data)
+                buffer.flush()
+            else:
+                stream.write(data.decode("utf-8", errors="replace"))
+                stream.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            # Nobody reads any more: swe stops, and warp-gate with it.
+            closed.set()
+            return False
+        return True
+
+    def relay_stderr() -> None:
+        holding = None
+        for line in iter(proc.stderr.readline, b""):
+            if done.is_set():
+                # The relay has returned: nothing is kept or written on.
+                return
+            if holding is None:
+                holding = line.startswith(b"usage:")
+            if holding:
+                held.append(line)
+                activity[0] = time.monotonic()
+                continue
+            if stdout_mode == "capture":
+                kept_err.append(line)
+            if not write(err_stream, line):
+                return
+
+    def relay_stdout() -> None:
+        for line in iter(proc.stdout.readline, b""):
+            if done.is_set():
+                return
+            if stdout_mode == "capture":
+                captured.append(line)
+                activity[0] = time.monotonic()
+            elif not write(out_stream, line):
+                return
+
+    readers = [threading.Thread(target=relay_stderr, daemon=True)]
+    if stdout_mode != "inherit":
+        readers.append(threading.Thread(target=relay_stdout, daemon=True))
+    finished = False
+    deadline = None if timeout is None else time.monotonic() + timeout
+    try:
+        for reader in readers:
+            reader.start()
+        while proc.poll() is None:
+            if closed.wait(0.1):
+                raise BrokenPipeError("swe's output was closed")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise GateError(f"warp-gate {sub} did not finish in {timeout:.0f}s")
+        # The idle window starts no earlier than warp-gate's exit: a quiet
+        # warp-gate still leaves 2 s for what it started to say its last.
+        activity[0] = max(activity[0], time.monotonic())
+        # After warp-gate exits, its last lines are still written on as
+        # long as they keep coming: reading stops only once the readers
+        # have been idle for _DRAIN_S (a process warp-gate left behind
+        # holds a pipe open and says nothing), and within _DRAIN_MAX_S in
+        # all. A line being written is let finish.
+        stop_at = time.monotonic() + _DRAIN_MAX_S
+        while any(reader.is_alive() for reader in readers):
+            now = time.monotonic()
+            if now >= stop_at:
+                break
+            # Idle means nothing came and nothing is being written: a
+            # reader that pauses holds a write, and the lines after it
+            # are still owed.
+            if now - activity[0] >= _DRAIN_S and not writing.locked():
+                break
+            for reader in readers:
+                reader.join(0.05)
+        with writing:
+            done.set()
+        if closed.is_set():
+            # The last lines could not be written on.
+            raise BrokenPipeError("swe's output was closed")
+        finished = True
+    finally:
+        # A reader still blocked on a pipe something else holds open
+        # writes and keeps nothing from here on.
+        done.set()
+        if proc.poll() is None:
+            # warp-gate's whole process group: what it started goes too.
+            _signal_group(proc, signal.SIGTERM)
+            try:
+                proc.wait(_STOP_GRACE_S)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc, signal.SIGKILL)
+                proc.wait()
+            # Something it started can outlive it (one that ignores
+            # SIGTERM): whatever is left of the group after the grace
+            # period is killed.
+            _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
+        elif not finished or forwarded:
+            # warp-gate is done but swe stops early (its output closed
+            # while the last lines came), or warp-gate ended because it
+            # was asked to stop: what it started goes too.
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+            else:
+                _end_group(proc.pid, time.monotonic() + _STOP_GRACE_S)
+    returncode = proc.returncode
+    out = b"".join(captured)
+    said = b"".join(held).decode("utf-8", errors="replace")
+    if said and returncode == 2 and not out:
+        failed = subprocess.CompletedProcess(command, 2, "", said)
+        raise GateError(_failure(sub, failed))
+    err_stream.write(said)
+    return _exit_status(returncode), out, b"".join(kept_err).decode("utf-8", errors="replace")
+
+
+def _sign_in(sub: str, args: list[str]) -> int:
+    """``swe mcp gateway login|logout <id>``: warp-gate's sign-in or
+    sign-out of a hosted service, passed through as it prints it.
+
+    The output is warp-gate's own, unchanged: its steps and one declared
+    state (``signed in``, ``not signed in``, ``stopped``, ``no sign-in
+    needed``, ``signed out`` or ``sign-out incomplete``), and its exit
+    status by that state (0, 1 or 130). warp-gate keeps the sign-in in
+    ``~/.warp-gate/oauth`` and never prints a token, a code or a query
+    value; swe reads none of it and logs nothing.
+    """
+    flags = SIGN_IN_FLAGS[sub]
+    forms = [a for a in args if a in SIGN_IN_FORMS]
+    machine = bool(forms)
+    usage = (f"swe mcp gateway {sub} <id>{''.join(f' [{f}]' for f in flags)} "
+             "[--json|--events]")
+    ids = [a for a in args if not a.startswith("-")]
+    passed = [a for a in args if a in flags]
+    if (len(ids) != 1 or len(forms) > 1 or len(set(passed)) != len(passed)
+            or len(ids) + len(forms) + len(passed) != len(args)):
+        if machine:
+            print(f"Usage: {usage}", file=sys.stderr)
+            return 1
+        return _usage(usage, machine)
+    mode = {"--json": "capture", "--events": "lines"}.get(forms[0] if forms else "", "inherit")
+    try:
+        code, captured, _ = _run_gate_relayed(sub, [sub, ids[0], *passed, *forms], mode)
+        if captured:
+            buffer = getattr(sys.stdout, "buffer", None)
+            if buffer is not None:
+                sys.stdout.flush()
+                buffer.write(captured)
+                buffer.flush()
+            else:
+                sys.stdout.write(captured.decode("utf-8", errors="replace"))
+                sys.stdout.flush()
+    except GateError as exc:
+        if machine:
+            # Plain words for a program reading stderr.
+            print(str(exc), file=sys.stderr)
+            return 1
+        return _refuse(str(exc), machine)
+    except BrokenPipeError:
+        # The reader went away; warp-gate was stopped with swe. Nothing
+        # more can reach it, so both streams go nowhere rather than fail
+        # again when Python flushes them on the way out.
+        _silence(sys.stdout)
+        _silence(sys.stderr)
+        return 1
+    except OSError as exc:
+        # The document could not be written (a full disk): say so once.
+        _silence(sys.stdout)
+        try:
+            print(f"could not write the result: {exc.strerror or exc}", file=sys.stderr)
+        except OSError:
+            pass
+        return 1
+    return code
+
+
+def _silence(stream) -> None:
+    """Points ``stream``'s descriptor at the null device, after its
+    reader went away. Only the process's own stdout and stderr, as the
+    CLI has them: a stream put in their place (a web request's capture)
+    is left as it is, and so is one with no descriptor."""
+    if stream is not sys.__stdout__ and stream is not sys.__stderr__:
+        return
+    try:
+        fd = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+    except (OSError, ValueError, AttributeError):
+        # Best effort: the failure is reported by the caller's status.
+        return
+    try:
+        os.dup2(null, fd)
+    except OSError:
+        pass
+    finally:
+        os.close(null)
 
 
 # -- connect / disconnect -------------------------------------------------
@@ -851,6 +1333,8 @@ def cmd_gateway(args: list[str]) -> int:
         "set": _set,
         "add": _add,
         "update": _update,
+        "login": lambda a: _sign_in("login", a),
+        "logout": lambda a: _sign_in("logout", a),
         "mode": _mode,
         "install": lambda a: _install(a, "install"),
         "uninstall": lambda a: _install(a, "uninstall"),

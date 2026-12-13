@@ -222,6 +222,54 @@ import Testing
         }
     }
 
+    /// A share whose sync finished everything but one harness's allow
+    /// rules: the file was read-only, so a rule swe wrote for the one
+    /// entry is still there and reads of the new service run without the
+    /// prompt its `reads: ask` wants. swe exits 1 with its report. The
+    /// sync stays owed, and the message names the file and the rule.
+    @Test func aSyncThatLeftAnAllowRuleInPlaceStaysOwed() async throws {
+        let stuck = #"""
+            {"source": "swe", "dry_run": false, "selected": ["pd__notion"], "adopted": [],
+             "targets": [{"name": "claude", "added": [], "updated": [], "skipped": [], "pruned": [],
+                          "gateway_entry": null, "gateway_services": [], "gateway_removed": [],
+                          "permissions": {"added": [], "removed": ["mcp__warp-gate__call_read_tool"],
+                                          "unwritable": "/Users/k/.claude/settings.json", "unindexed": []}},
+                         {"name": "cursor", "added": [], "updated": ["pd__notion"], "skipped": [], "pruned": [],
+                          "gateway_entry": null, "gateway_services": [], "gateway_removed": [],
+                          "permissions": {"added": [], "removed": [], "unwritable": null, "unindexed": []}}]}
+            """#
+        for status: Int32 in [1, 0] {  // swe now, and a swe from before it failed such a run
+            let runner = ScriptedRunner([
+                (["mcp", "gateway", "status"], envelope(Self.statusOn)),
+                (["mcp", "gateway", "services"], try reply("swe-mcp-gateway-services")),
+                (["mcp", "gateway", "share"],
+                 envelope(#"{"action": "share", "changed": ["pd__notion"], "sync": "swe mcp sync swe --all --only=pd__notion --gateway-only"}"#)),
+                (["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion", "--dry-run"],
+                 envelope(Self.syncReport)),
+                (["mcp", "sync"], envelope(stuck, status: status)),
+            ])
+            let model = WarpGateModel()
+            let swe = SweClient(runner: runner)
+            await model.load(swe: swe)
+            let change = WarpGateChange.share(service: "pd__notion", title: "Notion")
+            let shown = try await model.preview(change, swe: swe)
+            let failure = await #expect(throws: WarpGateFailure.self) {
+                try await model.apply(change, approved: shown, swe: swe)
+            }
+            #expect(failure?.message == "Claude Code could not write its allow rules in /Users/k/.claude/settings.json. "
+                    + "May still be allowed without a prompt: mcp__warp-gate__call_read_tool. "
+                    + "Make the file writable, then finish the sync.")
+            #expect(model.owed == change)
+
+            // writable again: "Finish the sync" runs it and nothing is owed
+            runner.set(["mcp", "sync", "swe", "--all", "--gateway-only", "--only=pd__notion", "--no-interactive"],
+                       envelope(Self.syncReport))
+            let finish = try await model.preview(.finishSync, swe: swe)
+            _ = try await model.apply(.finishSync, approved: finish, swe: swe)
+            #expect(!model.syncOwed)
+        }
+    }
+
     /// A share whose sync stopped is owed: the next try reruns that one
     /// server's sync, even though the flag is already set and swe names
     /// no sync for a share that changed nothing.

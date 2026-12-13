@@ -589,7 +589,8 @@ class TestSatellite(_Home):
             ag._push_catalog()  # measure the row-only body
         sent.clear()
         rows_only = len(json.dumps(
-            {"machine_id": ag.machine_id, "rows": ag.catalog.rows()},
+            {"machine_id": ag.machine_id, "rows": ag.catalog.rows(),
+             "loading_harnesses": ag.catalog.loading_harnesses()},
             ensure_ascii=False).encode("utf-8"))
         ag._slash_digest = None
         with patch.object(agent_mod, "_post", side_effect=post), \

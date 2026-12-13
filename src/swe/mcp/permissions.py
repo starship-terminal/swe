@@ -27,6 +27,7 @@ Three parts, all logic (callers print):
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -35,7 +36,8 @@ from pathlib import Path
 from typing import Callable
 
 from swe.mcp import gateway as gateway_defaults
-from swe.paths import atomic_write_text, data_dir_for
+from swe.configuration import CorruptConfigurationError
+from swe.paths import atomic_write_text, data_dir_for, locked_beside
 
 READS = "reads"
 WRITES = "writes"
@@ -123,18 +125,24 @@ def _by_kind(kinds: dict[str, str], kind: str) -> list[str]:
 
 
 def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, dict],
-         kinds: Kinds) -> Plan:
+         kinds: Kinds, port: int | None = None) -> Plan:
     """The grants for one harness.
 
     ``on`` is every service warp-gate serves (a hub entry with ``shared``),
     ``held`` the harness's entries after the run, canonical shape. Only a
     gateway entry gets a grant: ``/mcp/<id>`` for a service that is on, or
     the one ``warp-gate`` entry. ``kinds`` is asked only for a service
-    whose tools have to be named.
+    whose tools have to be named. With ``port``, only an entry at the
+    gateway's port as the hub reads gets a grant: one still at an older
+    port (a run that kept it) is not the gateway the settings were read
+    for, and gets none until a sync moves it.
     """
     out = Plan(held=tuple(sorted(held)))
     if not enabled:
         return out
+
+    def here(canonical) -> bool:
+        return port is None or gateway_defaults.loopback_port(canonical) == port
     on = sorted(set(on))
     asked: dict[str, dict | None] = {}
 
@@ -148,12 +156,12 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
 
     for name in sorted(held):
         canonical = held[name]
-        if name in on and gateway_defaults.is_gateway_entry(name, canonical):
+        if name in on and gateway_defaults.is_gateway_entry(name, canonical) and here(canonical):
             out.grants |= _per_server(name, permissions_of(hub_data, name), tools_of)
             if asked.get(name) is not None:
                 out.known[name] = set(asked[name])
     gate = gateway_defaults.GATE_NAME
-    if gate in held and gateway_defaults.is_single_entry(held[gate]) and on:
+    if gate in held and gateway_defaults.is_single_entry(held[gate]) and here(held[gate]) and on:
         grants, names = _single(hub_data, on, tools_of)
         out.grants |= grants
         out.known[gate] = names
@@ -321,6 +329,12 @@ class RuleFormat:
 
     def writes_servers(self) -> bool:
         return False
+
+    def refresh(self, path: Path, servers: dict) -> None:
+        """Drop from ``servers`` the rules the file no longer holds. Only
+        an entry format has any: a sync reads the harness file at its
+        start and saves it whole at its end, so a rule another run took
+        out in between would go back in with the save."""
 
     def display(self, rule: str) -> str:
         """A rule as the harness file spells it, for the report."""
@@ -559,6 +573,71 @@ class CodexApproval(RuleFormat):
     def writes_servers(self) -> bool:
         return True
 
+    def refresh(self, path: Path, servers: dict) -> None:
+        """Bring each entry's approval keys in line with what ``path``
+        holds now, never towards more approval than the file gives.
+
+        An approval stays only when the entry carried it at the run's
+        start and the file still holds the same one. One taken out since
+        (by another sync, or by hand) does not go back in with the save.
+        One given since is not carried over either: it may have been given
+        for another server put under the name meanwhile, which this run's
+        save replaces. A value other than ``approve`` that the file holds
+        now (the user's ``prompt``) is taken as it is, so the save does
+        not undo it and sync writes no approval over it. An entry the
+        file no longer holds keeps none. A file that does not parse is
+        left to the save, which refuses it."""
+        from swe.mcp.codex_io import load_codex_servers
+
+        try:
+            live = load_codex_servers(path) if path.exists() else {}
+        except (CorruptConfigurationError, OSError):
+            return
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            now = live.get(name)
+            now = now if isinstance(now, dict) else {}
+            kept = copy.deepcopy(entry)
+            self._settle(kept, self.DEFAULT_KEY, now)
+            tools = kept.get(self.TOOLS_KEY)
+            now_tools = now.get(self.TOOLS_KEY)
+            now_tools = now_tools if isinstance(now_tools, dict) else {}
+            if tools is None and any(self._refusal(t) for t in now_tools.values()):
+                tools = kept[self.TOOLS_KEY] = {}
+            if isinstance(tools, dict):
+                for tool in sorted(set(tools) | {t for t, v in now_tools.items()
+                                                 if self._refusal(v)}):
+                    table = tools.get(tool, {})
+                    if not isinstance(table, dict):
+                        continue
+                    was = dict(table)
+                    now_table = now_tools.get(tool)
+                    self._settle(table, self.TOOL_KEY,
+                                 now_table if isinstance(now_table, dict) else {})
+                    if table or (tool in tools and not was):
+                        # A table that was empty already is the user's.
+                        tools[tool] = table
+                    else:
+                        tools.pop(tool, None)
+                if not tools and entry.get(self.TOOLS_KEY) != {}:
+                    del kept[self.TOOLS_KEY]
+            servers[name] = kept
+
+    def _refusal(self, table) -> bool:
+        """Whether a tool's table in the file says anything but approve."""
+        return (isinstance(table, dict) and self.TOOL_KEY in table
+                and table[self.TOOL_KEY] != self.APPROVE)
+
+    def _settle(self, table: dict, key: str, now: dict) -> None:
+        """One approval key of ``table`` against the file's ``now``: the
+        file's value when it is not ``approve``, the key as it is when
+        both hold the same, else no key."""
+        if key in now and now[key] != self.APPROVE:
+            table[key] = copy.deepcopy(now[key])
+        elif key in table and table[key] != now.get(key):
+            del table[key]
+
     def rules(self, plan: "Plan") -> set[str]:
         # Inside the server's own table: no name can meet another's.
         return {g.entry if g.tool is None else f"{g.entry}\t{g.tool}" for g in plan.grants}
@@ -690,18 +769,53 @@ def ledger_path(home: Path | None = None) -> Path:
     return data_dir_for(home) / LEDGER_BASENAME
 
 
-def load_ledger(path: Path | None = None) -> dict[str, list[str]]:
-    """``{harness: [rules sync wrote]}``; empty when missing or unreadable."""
+def locked_ledger(path: Path | None = None):
+    """Hold the ledger's lock for a ``with`` block: one sync at a time
+    reads the hub, settles a harness's rules and records them."""
+    path = path or ledger_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return locked_beside(path)
+
+
+def read_ledger(path: Path | None = None) -> dict[str, list[str]]:
+    """``{harness: [rules sync wrote]}``, read strictly: empty when there
+    is no ledger yet, and ``CorruptConfigurationError`` for one that
+    exists and cannot be read or parsed, or holds no ``harnesses`` map.
+
+    For the run that is about to change rules. A ledger it cannot read is
+    not an empty one: every rule sync wrote would read as the user's and
+    stay, and the next record would replace the file and drop the other
+    harnesses' records for good."""
     path = path or ledger_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        # RecursionError: JSON nested deeper than the decoder goes.
+        raise CorruptConfigurationError(
+            f"Cannot read {path} ({exc}): it records the allow rules swe wrote. "
+            "Fix the file, or remove it to treat every rule in place as your own.") from exc
     harnesses = data.get("harnesses") if isinstance(data, dict) else None
     if not isinstance(harnesses, dict):
+        raise CorruptConfigurationError(
+            f"{path} holds no harnesses map: it records the allow rules swe wrote. "
+            "Fix the file, or remove it to treat every rule in place as your own.")
+    for harness, rules in harnesses.items():
+        if not isinstance(rules, list) or not all(isinstance(r, str) for r in rules):
+            raise CorruptConfigurationError(
+                f"{path} holds no rule list for {harness}: it records the allow rules swe "
+                "wrote. Fix the file, or remove it to treat every rule in place as your own.")
+    return {harness: list(rules) for harness, rules in harnesses.items()}
+
+
+def load_ledger(path: Path | None = None) -> dict[str, list[str]]:
+    """``{harness: [rules sync wrote]}``; empty when missing or unreadable.
+    For a preview, which writes nothing."""
+    try:
+        return read_ledger(path)
+    except CorruptConfigurationError:
         return {}
-    return {h: [r for r in rules if isinstance(r, str)]
-            for h, rules in harnesses.items() if isinstance(rules, list)}
 
 
 def save_ledger(ledger: dict[str, list[str]], path: Path | None = None) -> None:
@@ -727,12 +841,21 @@ class Change:
     unwritable: str | None = None
     note: str | None = None
     changed: bool = False
+    # The rule file could not be read, so whether it still holds the
+    # rules in ``removed`` is not known.
+    unverified: bool = False
+
+    @property
+    def stuck(self) -> list:
+        """Rules sync wrote that are wanted no longer and could not be
+        taken out: they still let their tools run without a prompt."""
+        return list(self.removed) if self.unwritable else []
 
     def shown(self, fmt: RuleFormat) -> "Change":
         """This change with each rule as the harness file spells it."""
         return Change([fmt.display(r) for r in self.added],
                       [fmt.display(r) for r in self.removed], list(self.ours),
-                      self.unwritable, self.note, self.changed)
+                      self.unwritable, self.note, self.changed, self.unverified)
 
     def to_json(self, unindexed: list[str]) -> dict:
         return {"added": list(self.added), "removed": list(self.removed),
@@ -754,6 +877,7 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         # Unreadable now (a half-edited file, say): what sync wrote before
         # is still sync's to take out once it reads again.
         out.unwritable, out.note = str(path), str(exc)
+        out.unverified = True
         out.ours = sorted(set(ours_before))
         out.added = sorted(want)
         out.removed = sorted(set(ours_before) - want)
@@ -774,10 +898,14 @@ def reconcile(fmt: RuleFormat, path: Path, servers: dict, want: set[str],
         # Recorded before the write: a crash after it leaves a rule in the
         # ledger the file lacks, which the next run drops, never a rule in
         # the file the ledger lacks, which would then read as the user's.
-        record(sorted(ours | set(add)))
+        # So nothing is retired here either: a rule recorded before stays
+        # recorded until the write that takes it out has gone through.
+        record(sorted(set(ours_before) | set(add)))
     try:
         out.changed = fmt.apply(path, servers, add, remove, out.ours)
-    except Unwritable as exc:
+    except (Unwritable, OSError) as exc:
+        # OSError: the write itself failed (a full disk) after the file
+        # looked writable. Nothing changed either way.
         out.unwritable, out.note = str(path), str(exc)
         out.ours = sorted(ours)
         return out

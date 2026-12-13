@@ -540,16 +540,50 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
         /// The harness's config takes local servers only (Claude Desktop),
         /// so it can hold no URL entry. False in a report from an older swe.
         public let localOnly: Bool
+        /// The allow rules the run adds and removes for warp-gate's reads
+        /// and writes (G36); nil for a harness swe writes none for, and
+        /// from an older swe.
+        public let permissions: Permissions?
+
+        /// A sync row's `permissions`: rules as the harness file spells
+        /// them, and the rule file's path when it could not be written.
+        public struct Permissions: Decodable, Sendable, Equatable {
+            public let added: [String]
+            public let removed: [String]
+            public let unwritable: String?
+            /// Services whose tools had to be named and had no tool index:
+            /// their tools are still asked about.
+            public let unindexed: [String]
+
+            public init(added: [String] = [], removed: [String] = [], unwritable: String? = nil,
+                        unindexed: [String] = []) {
+                self.added = added
+                self.removed = removed
+                self.unwritable = unwritable
+                self.unindexed = unindexed
+            }
+
+            private enum CodingKeys: String, CodingKey { case added, removed, unwritable, unindexed }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(added: (try? c.decodeIfPresent([String].self, forKey: .added)) ?? [],
+                          removed: (try? c.decodeIfPresent([String].self, forKey: .removed)) ?? [],
+                          unwritable: (try? c.decodeIfPresent(String.self, forKey: .unwritable)) ?? nil,
+                          unindexed: (try? c.decodeIfPresent([String].self, forKey: .unindexed)) ?? [])
+            }
+        }
 
         private enum CodingKeys: String, CodingKey {
             case name, added, updated, skipped, pruned, gatewayEntry, gatewayServices, gatewayRemoved, missing,
-                 localOnly
+                 localOnly, permissions
         }
 
         public init(name: String, added: [String] = [], updated: [String] = [],
                     skipped: [String] = [], pruned: [String] = [], gatewayEntry: String? = nil,
                     gatewayServices: [String] = [], gatewayRemoved: [String] = [],
-                    missing: [String: [String]] = [:], localOnly: Bool = false) {
+                    missing: [String: [String]] = [:], localOnly: Bool = false,
+                    permissions: Permissions? = nil) {
             self.name = name
             self.added = added
             self.updated = updated
@@ -560,6 +594,7 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
             self.gatewayRemoved = gatewayRemoved
             self.missing = missing
             self.localOnly = localOnly
+            self.permissions = permissions
         }
 
         /// The three gateway fields came with the single-entry sync; a
@@ -575,7 +610,8 @@ public struct McpSyncReport: Decodable, Sendable, Equatable {
                       gatewayServices: try c.decodeIfPresent([String].self, forKey: .gatewayServices) ?? [],
                       gatewayRemoved: try c.decodeIfPresent([String].self, forKey: .gatewayRemoved) ?? [],
                       missing: try c.decodeIfPresent([String: [String]].self, forKey: .missing) ?? [:],
-                      localOnly: try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false)
+                      localOnly: try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false,
+                      permissions: (try? c.decodeIfPresent(Permissions.self, forKey: .permissions)) ?? nil)
         }
     }
 

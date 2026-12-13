@@ -35,6 +35,37 @@ enum WarpGateSample {
     static let playwright = WarpGateService(id: "dv__playwright", on: false, gateable: false,
                                             whyNot: "stateful", state: "off")
     static let figma = WarpGateService(id: "ds__figma", on: false, gateable: false, whyNot: "oauth", state: "off")
+    /// Hosted services warp-gate signs in to (G37): one signed in, one not.
+    static let wispr = WarpGateService(
+        id: "pd__wispr", title: "Wispr Flow", description: "Dictation history and custom words in Wispr Flow.",
+        category: "productivity", source: "builtin", state: "running", tools: 4, reads: "allow", writes: "ask",
+        signedIn: true, signedInAt: 1765584000, kind: "hosted", auth: "oauth", developer: "Wispr",
+        homepage: "https://wisprflow.ai", host: "api.wisprflow.ai")
+    static let asana = WarpGateService(
+        id: "pd__asana", title: "Asana", description: "Tasks, projects and comments in an Asana workspace.",
+        category: "productivity", source: "builtin", state: "error", error: "not signed in: run warp-gate login pd__asana",
+        signedIn: false, kind: "hosted", auth: "oauth", developer: "Asana", homepage: "https://asana.com",
+        host: "mcp.asana.com")
+
+    /// Playwright once warp-gate runs it per session (its G23): behind the
+    /// gate, one copy for each session.
+    static let perSession = WarpGateService(
+        id: "dv__playwright", title: "Playwright", description: "Drive a browser: pages, clicks and screenshots.",
+        category: "dev", source: "builtin", state: "running", tools: 22, expose: WarpGate.listed,
+        kind: "built", runs: "per_session")
+
+    /// Fourteen small local services, so a section has to fold.
+    static let many = (1...14).map {
+        WarpGateService(id: "fixture__svc\($0)", title: "Service \($0)", category: "dev", source: "builtin",
+                        state: $0 % 3 == 0 ? "idle" : "running", tools: 3 + $0)
+    }
+
+    /// Eleven servers that cannot go behind the gate: some with a title,
+    /// some with only an id.
+    static let ownCopies = (1...11).map {
+        WarpGateService(id: "fixture__own\($0)", title: $0 % 2 == 0 ? "Own copy \($0)" : nil, on: false,
+                        gateable: false, whyNot: $0 % 3 == 0 ? "oauth" : "stateful", state: "off")
+    }
 
     static let catalogue = [
         WarpGateCatalogueEntry(id: "dv__supabase", title: "Supabase", category: "dev"),
@@ -43,6 +74,23 @@ enum WarpGateSample {
         WarpGateCatalogueEntry(id: "rf__youtube", title: "YouTube", category: "research", addable: true, whyNot: nil),
         WarpGateCatalogueEntry(id: "so__reddit", title: "Reddit", category: "social"),
         WarpGateCatalogueEntry(id: "so__x", title: "X", category: "social"),
+        WarpGateCatalogueEntry(id: "pd__granola", title: "Granola", category: "productivity", addable: true,
+                               whyNot: nil, kind: "hosted", auth: "oauth", developer: "Granola"),
+        WarpGateCatalogueEntry(id: "sr__context7", title: "Context7", category: "dev", addable: true, whyNot: nil,
+                               kind: "hosted", auth: "none", developer: "Upstash"),
+    ]
+
+    /// Every harness that can hold the entry goes through the gate.
+    static let allConnected = [
+        WarpGateConnection(harness: "claude", connected: true),
+        WarpGateConnection(harness: "claude-desktop", supported: false, whyNot: "local servers only"),
+        WarpGateConnection(harness: "codex", connected: true),
+        WarpGateConnection(harness: "cursor", connected: true),
+        WarpGateConnection(harness: "opencode", connected: true),
+        WarpGateConnection(harness: "gemini", connected: true),
+        WarpGateConnection(harness: "copilot", connected: true),
+        WarpGateConnection(harness: "devin", connected: true),
+        WarpGateConnection(harness: "droid", connected: true),
     ]
 
     static func connected(single: Bool = true) -> [WarpGateConnection] {
@@ -53,11 +101,12 @@ enum WarpGateSample {
          WarpGateConnection(harness: "opencode")]
     }
 
-    static func services(on: [WarpGateService] = [notion, linear, github, hackerNews],
-                         mode: String = WarpGate.single, reachable: Bool = true) -> WarpGateServices {
+    static func services(on: [WarpGateService] = [notion, linear, github, hackerNews, wispr, asana],
+                         mode: String = WarpGate.single, reachable: Bool = true,
+                         off: [WarpGateService]? = nil, connected rows: [WarpGateConnection]? = nil) -> WarpGateServices {
         WarpGateServices(endpoint: WarpGate.endpoint(port: 8478), mode: mode, reachable: reachable,
-                         services: on + [notes, playwright, figma], catalogue: catalogue,
-                         connected: connected(single: mode == WarpGate.single))
+                         services: on + (off ?? [notes, playwright, figma]), catalogue: catalogue,
+                         connected: rows ?? connected(single: mode == WarpGate.single))
     }
 
     /// A gateway-only dry run like the owner's machine: five harnesses,
@@ -192,6 +241,15 @@ enum OffscreenRender {
         var query = ""
         var category: WarpGateCategory? = nil
         var owed: WarpGateChange? = nil
+        var signIn: WarpGateSignInFilter = .any
+        var addErrors: [String: String] = [:]
+        var adding: Set<String> = []
+        var unfolded: Set<WarpGateSide> = []
+        var ownCopiesUnfolded = false
+        /// The harness whose connect or disconnect runs.
+        var connecting: String? = nil
+        /// Hub entries that are URLs, by name.
+        var hubRemote: [String: Bool] = [:]
     }
 
     static let states: [BoardState] = [
@@ -216,7 +274,41 @@ enum OffscreenRender {
                    services: WarpGateSample.services(), owed: .syncRules),
         BoardState(name: "sync-owed", phase: .on, status: WarpGateSample.status,
                    services: WarpGateSample.services(), owed: .share(service: "pd__notion", title: "Notion")),
-    ]
+        BoardState(name: "all-through-the-gate", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(on: [WarpGateSample.notion, WarpGateSample.perSession,
+                                                          WarpGateSample.wispr, WarpGateSample.asana],
+                                                     off: [WarpGateSample.notes, WarpGateSample.figma],
+                                                     connected: WarpGateSample.allConnected)),
+        // The status read said per_server, the services read, newer, says single.
+        BoardState(name: "modes-differ-between-reads", phase: .on,
+                   status: WarpGateSample.status(mode: WarpGate.perServer), services: WarpGateSample.services()),
+        // A refresh whose services read failed keeps the last rows: the buttons only show them.
+        BoardState(name: "services-unreadable-keeps-buttons", phase: .on,
+                   status: WarpGateSample.status(mode: WarpGate.perServer), services: WarpGateSample.services(),
+                   servicesError: "the warp-gate on PATH has no `services` command: update warp-gate"),
+        BoardState(name: "per-server-mode", phase: .on, status: WarpGateSample.status(mode: WarpGate.perServer),
+                   services: WarpGateSample.services(mode: WarpGate.perServer)),
+        BoardState(name: "own-copies-folded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(off: WarpGateSample.ownCopies)),
+        BoardState(name: "own-copies-unfolded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(off: WarpGateSample.ownCopies), ownCopiesUnfolded: true),
+        BoardState(name: "harness-connecting", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), connecting: "codex"),
+        BoardState(name: "install-running", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), adding: ["dv__supabase"]),
+        BoardState(name: "install-failed", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(),
+                   addErrors: ["dv__supabase": "warp-gate add dv__supabase failed at the build step. Log: ~/.warp-gate/logs/dv__supabase.log"]),
+        BoardState(name: "sections-folded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(on: WarpGateSample.many)),
+        BoardState(name: "sections-unfolded", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(on: WarpGateSample.many), unfolded: [.local]),
+        BoardState(name: "hub-urls-are-remote", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), hubRemote: ["pd__notion": true, "dv__github": true]),
+    ] + WarpGateSignInFilter.allCases.map {
+        BoardState(name: "sign-in-filter-\($0.rawValue)", phase: .on, status: WarpGateSample.status,
+                   services: WarpGateSample.services(), signIn: $0)
+    }
 
     /// The page the way `McpServersPage` builds it around the view.
     private func page(_ state: BoardState, window: CGSize) -> some View {
@@ -229,9 +321,14 @@ enum OffscreenRender {
         } content: {
             WarpGateBoardView(phase: state.phase, status: state.status, services: state.services,
                               loading: state.loading, servicesError: state.servicesError,
-                              syncOwed: state.owed != nil, owedNote: state.owed?.owedNote,
+                              applying: !state.adding.isEmpty || state.connecting != nil, connecting: state.connecting,
+                              syncOwed: state.owed != nil,
+                              owedNote: state.owed?.owedNote, adding: state.adding,
+                              addErrors: state.addErrors, hubRemote: state.hubRemote,
                               query: .constant(state.query), category: .constant(state.category),
-                              actions: .init())
+                              signIn: .constant(state.signIn), unfolded: state.unfolded, ownCopiesUnfolded: state.ownCopiesUnfolded,
+                              actions: .init(open: { _ in }, add: { _ in }, signIn: { _ in },
+                                             setServiceOn: { _, _ in }, setConnected: { _, _ in }))
         }
         .frame(width: panel.width, height: panel.height)
     }
@@ -249,7 +346,9 @@ enum OffscreenRender {
     /// widest window and at the narrowest.
     @Test func everyStateFitsThePageAtBothWidths() async throws {
         let states = Self.snapshots == nil
-            ? Self.states.filter { ["services-on", "not-installed", "not-answering", "allow-rules-owed"].contains($0.name) }
+            ? Self.states.filter { ["services-on", "not-installed", "not-answering", "allow-rules-owed",
+                                    "sign-in-filter-browser", "all-through-the-gate", "per-server-mode",
+                                    "install-failed", "install-running", "own-copies-folded", "harness-connecting", "sections-folded", "sections-unfolded"].contains($0.name) }
             : Self.states
         for state in states {
             for (name, window) in Self.sizes {
@@ -261,6 +360,9 @@ enum OffscreenRender {
         if Self.snapshots != nil {
             _ = try await render(Self.states[0], "1328", Self.sizes[0].1, dark: true)
             _ = try await render(Self.states[3], "1328", Self.sizes[0].1, dark: true)
+            for state in Self.states where state.name.hasPrefix("sign-in-filter") {
+                _ = try await render(state, "1328", Self.sizes[0].1, dark: true)
+            }
         }
     }
 
@@ -271,21 +373,21 @@ enum OffscreenRender {
         let perServer = WarpGateSample.services(mode: WarpGate.perServer)
         let sheets: [(String, AnyView)] = [
             ("connect-sheet-single", AnyView(WarpGateConnectBody(
-                endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
-                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+                endpoint: single.endpoint, enabled: true, mode: single.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, done: {}))),
             ("connect-sheet-per-server", AnyView(WarpGateConnectBody(
-                endpoint: perServer.endpoint, rows: perServer.connected, enabled: true, mode: perServer.mode,
-                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+                endpoint: perServer.endpoint, enabled: true, mode: perServer.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, done: {}))),
             ("connect-sheet-gateway-off", AnyView(WarpGateConnectBody(
-                endpoint: perServer.endpoint, rows: perServer.connected, enabled: false, mode: perServer.mode,
-                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+                endpoint: perServer.endpoint, enabled: false, mode: perServer.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, done: {}))),
             ("connect-sheet-gateway-off-single", AnyView(WarpGateConnectBody(
-                endpoint: single.endpoint, rows: single.connected, enabled: false, mode: single.mode,
-                busy: nil, failure: nil, useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+                endpoint: single.endpoint, enabled: false, mode: single.mode,
+                busy: nil, failure: nil, useSingleEntry: {}, done: {}))),
             ("connect-sheet-failed", AnyView(WarpGateConnectBody(
-                endpoint: single.endpoint, rows: single.connected, enabled: true, mode: single.mode,
-                busy: "opencode", failure: "Cursor: its own server sits under the name warp-gate",
-                useSingleEntry: {}, setConnected: { _, _ in }, done: {}))),
+                endpoint: single.endpoint, enabled: true, mode: single.mode,
+                busy: "opencode", failure: "The mode could not be set: warp-gate is not answering",
+                useSingleEntry: {}, done: {}))),
             ("change-sheet-preview", AnyView(WarpGateChangeBody(
                 change: .useSingleEntry, lines: WarpGateSyncLine.lines(WarpGateSample.preview),
                 previewError: nil, running: false, failure: nil, cancel: {}, confirm: {}))),
@@ -365,9 +467,13 @@ enum OffscreenRender {
             .init(name: "API-post-page", description: "Create a page under a parent page or database", readOnly: false),
         ])
         func service(_ s: WarpGateService, tools: WarpGateTools?, open: Set<String> = [], setting: String? = nil,
-                     note: String = "Shows which harness files change before it does anything.") -> AnyView {
-            AnyView(WarpGateServiceBody(service: s, switchNote: note, tools: tools, toolsLoading: false,
-                                        toolQuery: .constant(""), openTools: .constant(open),
+                     note: String = "Shows which harness files change before it does anything.",
+                     run: WarpGateSignInRun? = nil, kinds: Set<WarpGateToolKind> = [],
+                     query: String = "") -> AnyView {
+            AnyView(WarpGateServiceBody(service: s, switchNote: note,
+                                        account: .of(signedIn: s.signedIn, signedInAt: s.signedInAt, run: run),
+                                        tools: tools, toolsLoading: false, toolQuery: .constant(query),
+                                        openTools: .constant(open), openKinds: .constant(kinds),
                                         settingKey: .constant(setting), keyDraft: .constant(""),
                                         busy: nil, message: nil, failure: nil, actions: .init()))
         }
@@ -378,8 +484,16 @@ enum OffscreenRender {
             ("service-key-missing", service(WarpGateSample.linear, tools: linearTools,
                                             setting: "MCP_LINEAR_API_KEY")),
             ("service-error", service(WarpGateSample.linear, tools: linearTools)),
-            ("service-tool-open", service(WarpGateSample.notion, tools: tools, open: ["API-patch-page"])),
+            ("service-tool-open", service(WarpGateSample.notion, tools: tools, open: ["API-patch-page"], kinds: [.writes])),
             ("service-off-stateful", service(WarpGateSample.playwright, tools: WarpGateTools(service: "dv__playwright", tools: nil))),
+            ("service-signed-in", service(WarpGateSample.wispr, tools: tools)),
+            ("service-not-signed-in", service(WarpGateSample.asana, tools: WarpGateTools(service: "pd__asana", tools: nil))),
+            ("service-signing-in", service(WarpGateSample.asana, tools: nil, run: WarpGateRunSample.waiting)),
+            ("service-sign-in-failed", service(WarpGateSample.asana, tools: nil, run: WarpGateRunSample.failed)),
+            ("service-sign-in-stopped", service(WarpGateSample.asana, tools: nil, run: WarpGateRunSample.stopped)),
+            ("service-tools-open", service(WarpGateSample.wispr, tools: tools, kinds: [.reads, .writes])),
+            ("service-tools-search", service(WarpGateSample.wispr, tools: tools, query: "page")),
+            ("service-sign-in-again-failed", service(WarpGateSample.wispr, tools: tools, run: WarpGateRunSample.failed)),
             ("add-sheet-empty", AnyView(WarpGateAddCustomBody(
                 form: .constant(WarpGateCustomService()), problems: WarpGateCustomService().problems(existing: []),
                 tried: false, working: false, failure: nil, cancel: {}, add: {}))),
@@ -387,10 +501,11 @@ enum OffscreenRender {
                 form: .constant(invalid), problems: invalid.problems(existing: []),
                 tried: true, working: false, failure: nil, cancel: {}, add: {}))),
         ]
-        for (name, sheet) in Self.snapshots == nil ? [sheets[0], sheets[6]] : sheets {
+        let checked = ["service-key-saved", "add-sheet-invalid", "service-signing-in", "service-tools-open"]
+        for (name, sheet) in Self.snapshots == nil ? sheets.filter({ checked.contains($0.0) }) : sheets {
             for dark in Self.snapshots == nil ? [false] : [false, true] {
                 let result = try await OffscreenRender.run(name + (dark ? "-dark" : ""),
-                                                           size: CGSize(width: 600, height: 1000), dark: dark,
+                                                           size: CGSize(width: 600, height: 1400), dark: dark,
                                                            snapshots: Self.snapshots) {
                     sheet.background(Theme.dialog)
                 }
@@ -415,4 +530,48 @@ enum OffscreenRender {
         defaults.set("something else", forKey: McpPageView.defaultsKey)
         #expect(McpPageView.stored(in: defaults) == .perHarness)
     }
+}
+
+/// Sign-in runs as the Account section draws them: waiting on the browser,
+/// failed on a step, and stopped by Cancel.
+enum WarpGateRunSample {
+    static func start() -> WarpGateSignInRun {
+        var run = WarpGateSignInRun(action: .login, service: "pd__asana")
+        run.apply(.start(action: "login", service: "pd__asana", steps: [
+            .init(id: "discover", n: 1, title: "Find the sign-in server"),
+            .init(id: "register", n: 2, title: "Register warp-gate"),
+            .init(id: "browser", n: 3, title: "Sign in in your browser"),
+            .init(id: "save", n: 4, title: "Save the sign-in"),
+            .init(id: "revoke_previous", n: 5, title: "Revoke the previous sign-in"),
+            .init(id: "reload", n: 6, title: "Reload it in the gateway"),
+            .init(id: "check", n: 7, title: "Check the connection"),
+        ]))
+        run.apply(.step(id: "discover", n: 1, status: .done, detail: "mcp.asana.com"))
+        run.apply(.step(id: "register", n: 2, status: .done, detail: "new client for this sign-in"))
+        run.apply(.step(id: "browser", n: 3, status: .waiting, detail: "opening your browser"))
+        run.apply(.url(URL(string: "https://mcp.asana.com/authorize?client_id=fake-client")!, timeoutSeconds: 300),
+                  uptime: ProcessInfo.processInfo.systemUptime - 42)
+        return run
+    }
+
+    static let waiting = start()
+
+    static let failed: WarpGateSignInRun = {
+        var run = start()
+        run.apply(.step(id: "browser", n: 3, status: .failed, detail: "the sign-in server answered 400: invalid_client"))
+        run.apply(.state(WarpGateSignInResult(
+            state: WarpGateSignInResult.notSignedIn, service: "pd__asana",
+            steps: ["save", "revoke_previous", "reload", "check"].map {
+                .init(id: $0, title: $0, status: "skipped", detail: nil)
+            }, lines: ["No sign-in was saved."], retry: "warp-gate login pd__asana")))
+        return run
+    }()
+
+    static let stopped: WarpGateSignInRun = {
+        var run = start()
+        run.apply(.step(id: "browser", n: 3, status: .stopped, detail: "stopped by SIGINT"))
+        run.apply(.state(WarpGateSignInResult(state: WarpGateSignInResult.stopped, service: "pd__asana",
+                                              lines: ["No sign-in was saved."])))
+        return run
+    }()
 }

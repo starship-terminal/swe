@@ -57,6 +57,9 @@ const sessionsPage = {
   // Keys with a control write in flight (their action button reads
   // "Attaching…"/"Detaching…"), and the one-line result an action left.
   acting: new Set(), actionNote: "",
+  // The background read while the hub is still reading a harness
+  // (askAgainWhileLoading), and how many have run in a row.
+  loadingTimer: null, loadingTries: 0,
 };
 
 const sessionChat = () => globalThis.SessionChat || null;
@@ -83,26 +86,33 @@ async function renderSessions(_id, rescan = false) {
   const mark = pinLedger.clock;
   // The strip is an extra: its read never holds up the list, and a
   // failed one just hides the strip.
-  const machinesRead = api("/v1/machines");
+  // Taken whatever the list read answers, a hub still reading included,
+  // so the strip comes back with the list.
+  api("/v1/machines").then((m) => {
+    if (gen !== sessionsPage.gen) return;
+    sessionsPage.machines = m && m.status === 200 && m.data ? m.data.machines || [] : null;
+    repaintAround(gen);
+  });
   const { status, data } = await api(`/v1/app/sessions${rescan ? "?rescan=1" : ""}`);
   if (gen !== sessionsPage.gen) return;
   if (status === 401) return renderGate();
+  if (isCatalogLoading(status, data)) {
+    // The hub has just started: what the page shows stands, and the list
+    // is asked for again.
+    holdWhileUnread();
+    paintSessions();
+    return askAgainWhileLoading(gen, ["*"]);
+  }
   if (status !== 200 || !data) {
     const msg = failText(status, data, "then refresh");
     panel.innerHTML = `<div class="page">${sessionsHeader(false)}<div class="card"><p class="error">${esc(msg)}</p></div></div>`;
     bindSessionsHeader();
     return;
   }
-  pinOverlay(data.sessions || [], mark);
-  unreadReconcile(data.sessions);
-  sessionsPage.data = data;
+  const loading = takeSessions(data, mark);
   paintSessions();
   scheduleTranscriptSearch();
-  machinesRead.then((m) => {
-    if (gen !== sessionsPage.gen) return;
-    sessionsPage.machines = m && m.status === 200 && m.data ? m.data.machines || [] : null;
-    if (onSessionsList()) repaintKeepingFocus();
-  });
+  askAgainWhileLoading(gen, loading);
 }
 
 /* #/sessions?chat=<key>: the session view (pages/session-frame.js) when
@@ -284,12 +294,127 @@ const chosenMachine = () => {
   return strip ? strip.effective(sessionsPage.machine, machineChips()) : "";
 };
 
+/* The hub's own harnesses it hasn't read yet ("*": none read). */
+function loadingHarnesses(data) {
+  const list = data && Array.isArray(data.loading_harnesses) ? data.loading_harnesses : [];
+  return list.filter((h) => typeof h === "string");
+}
+
+/* Whether a missing row of `key` proves nothing: its harness is still
+ * loading on the hub. Satellite keys (`…@machine`) never are: the hub
+ * keeps those rows itself. */
+function isLoadingKey(key, loading) {
+  if (!loading.length || String(key).includes("@")) return false;
+  return loading.includes("*") || loading.includes(String(key).split(":")[0]);
+}
+
+/* `rows`, plus each of `previous` it lacks only because its harness is
+ * still loading, in the hub's order (newest first, then key): the list
+ * groups consecutive rows by day. */
+function keepLoading(rows, previous, loading) {
+  if (!loading.length) return rows;
+  const listed = new Set(rows.map((r) => r.key));
+  const kept = (previous || []).filter((r) => !listed.has(r.key) && isLoadingKey(r.key, loading));
+  if (!kept.length) return rows;
+  const at = (r) => Number(r.last_active_at) || 0;
+  return rows.concat(kept).sort((a, b) =>
+    at(b) - at(a) || String(b.key || "").localeCompare(String(a.key || "")));
+}
+
+/* Stores a `/v1/app/sessions` answer as the page's data. A harness the
+ * hub hasn't read yet (it has just started, or its parser fails) is
+ * missing from the list, not gone: the rows the page held of it stay.
+ * Returns the harnesses still loading. */
+function takeSessions(data, mark) {
+  const loading = loadingHarnesses(data);
+  data.sessions = keepLoading(data.sessions || [],
+    sessionsPage.data ? sessionsPage.data.sessions : [], loading);
+  pinOverlay(data.sessions, mark);
+  unreadReconcile(data.sessions);
+  sessionsPage.data = data;
+  return loading;
+}
+
+/* While the hub is still reading, the list is asked for again in the
+ * background: after 2 s, then 4, 8, 16 and every 30 s at most, until it
+ * has read everything (the hub gives up on a harness after 10 minutes). */
+function askAgainWhileLoading(gen, loading) {
+  clearTimeout(sessionsPage.loadingTimer);
+  if (!loading.length) {
+    sessionsPage.loadingTries = 0;
+    return;
+  }
+  const delay = Math.min(30000, 2000 * 2 ** (sessionsPage.loadingTries || 0));
+  sessionsPage.loadingTries = (sessionsPage.loadingTries || 0) + 1;
+  sessionsPage.loadingTimer = setTimeout(() => refreshWhileLoading(gen), delay);
+}
+
+/* 503 catalog_loading: a hub that has just started has no rows at all,
+ * not even the satellites'. */
+function isCatalogLoading(status, data) {
+  return status === 503 && !!data && !!data.error && data.error.code === "catalog_loading";
+}
+
+/* Keeps the shown list as it is while the hub has read nothing, marked as
+ * loading everything (a first load starts from an empty one). */
+function holdWhileUnread() {
+  sessionsPage.data = Object.assign({ sessions: [] }, sessionsPage.data, { loading_harnesses: ["*"] });
+}
+
+/* One background read of the list: no skeleton, and the search box keeps
+ * its focus. A 401 shows the pairing view; any other failed read keeps
+ * what is shown and asks again later. An open details sheet lives in the
+ * panel, so the repaint waits for it to close. */
+async function refreshWhileLoading(gen) {
+  if (gen !== sessionsPage.gen || !onSessionsList()) return;
+  const mark = pinLedger.clock;
+  const { status, data } = await api("/v1/app/sessions");
+  if (gen !== sessionsPage.gen || !onSessionsList()) return;
+  if (status === 401) return renderGate();
+  if (isCatalogLoading(status, data)) {
+    holdWhileUnread();
+    return askAgainWhileLoading(gen, ["*"]);
+  }
+  if (status !== 200 || !data) return askAgainWhileLoading(gen, loadingHarnesses(sessionsPage.data));
+  const loading = takeSessions(data, mark);
+  repaintAround(gen);
+  askAgainWhileLoading(gen, loading);
+}
+
+/* Repaints the list keeping the search box's focus, once there is a list
+ * on screen to repaint. An open details sheet lives in the panel, so the
+ * repaint waits for it to close. */
+function repaintAround(gen) {
+  if (!onSessionsList() || !sessionsPage.data) return;
+  const sheet = document.getElementById("session-sheet");
+  if (sheet && sheet.open) {
+    sheet.addEventListener("close", () => {
+      if (gen === sessionsPage.gen && onSessionsList()) repaintKeepingFocus();
+    }, { once: true });
+    return;
+  }
+  repaintKeepingFocus();
+}
+
+function loadingNote(d) {
+  const loading = loadingHarnesses(d);
+  if (!loading.length) return "";
+  const what = loading.includes("*") ? "its sessions"
+    : `its ${loading.map((h) => Fmt.harnessName(h)).join(", ")} sessions`;
+  return `<div class="card"><p class="note">The hub is still reading ${esc(what)}. The list fills in shortly.</p></div>`;
+}
+
 function paintSessions() {
   const s = sessionsPage, d = s.data;
   const { kept, trivial } = filteredSessions();
-  const notes = (d.notes || []).map((n) => `<div class="card"><p class="note">${esc(n)}</p></div>`).join("");
+  const notes = loadingNote(d)
+    + (d.notes || []).map((n) => `<div class="card"><p class="note">${esc(n)}</p></div>`).join("");
   const actNote = s.actionNote ? `<div class="card"><p class="note">${esc(s.actionNote)}</p></div>` : "";
-  const body = !d.sessions.length
+  // An empty list while the hub is still reading says nothing: the note
+  // above stands for it.
+  const body = !d.sessions.length && loadingHarnesses(d).length
+    ? ""
+    : !d.sessions.length
     ? `<div class="card"><p class="empty">No sessions listed. Sessions from every harness on the hub machine, and on paired satellites, show here.</p></div>`
     : !kept.length
       ? `<div class="card"><p class="empty">No sessions match these filters.</p>
@@ -792,8 +917,7 @@ async function sessionDetails(key) {
     const mark = pinLedger.clock;
     const { status, data } = await api("/v1/app/sessions");
     if (status === 200 && data) {
-      pinOverlay(data.sessions || [], mark);
-      sessionsPage.data = data;
+      takeSessions(data, mark);
       r = sessionRowFor(key);
     }
   }

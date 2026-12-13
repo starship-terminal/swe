@@ -67,7 +67,11 @@ Notes:
   Codex, Droid and Devin have verified config locations instead.
   Devin's is `~/.config/devin/mcp_config.json`
   ([docs](https://docs.devin.ai/cli/extensibility/mcp/configuration)),
-  not the unverified `~/.devin/mcp.json` guess.
+  not the unverified `~/.devin/mcp.json` guess. Gemini's is Antigravity's
+  `~/.gemini/config/mcp_config.json`
+  ([docs](https://antigravity.google/docs/mcp)); Antigravity stopped
+  reading `~/.gemini/antigravity/mcp_config.json` when it moved its data in
+  October 2026, and sync names any servers still left there.
 - **Skills without instructions:** Mistral Vibe, Forge, Augment, Continue,
   Pi, Kiro and Grok get the shared skills link but no `AGENTS.md` link.
 - **Jules, Mastracode and ZCode:** install-only. They are not in the

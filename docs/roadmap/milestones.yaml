@@ -577,3 +577,183 @@
     - "swe mcp sync swe claude codex devin against a throwaway HOME, then a setting back to ask"
   tier: implement-hard
   est_runtime: 180m
+
+- id: G37
+  title: "Warp-Gate sign-in: swe mcp gateway login and logout, and the Mac app's Account, Tools and Information sections"
+  status: done
+  depends_on: [G26, G28, G36]
+  owns:
+    - "src/swe/mcp/gateway_commands.py"
+    - "tests/test_mcp_gateway_sign_in.py"
+    - "tests/fixtures/fake_warp_gate.py"
+    - "app/mac/Sources/SWECore/Mcp/WarpGateSignIn.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGate*.swift"
+    - "docs/specs/G37-warp-gate-sign-in.md"
+  questions: []
+  verify:
+    - "python3 -m unittest tests.test_mcp_gateway_sign_in tests.test_mcp_gateway"
+    - "full suite against a throwaway HOME"
+    - "swift test --filter WarpGate in app/mac"
+    - "screens: sign-in filter, oauth catalogue card, on cards signed in and not, sheet signed in, mid sign-in, failed, stopped, tools dropdowns, information; normal and narrow, light and dark"
+  tier: implement-hard
+  est_runtime: 300m
+
+# --- MCP: the page as two panes ---
+# Spec: docs/specs/G38-mcp-two-panes.md
+# The control pane says which servers each harness is given; the gateway pane
+# says how each server runs. The gateway's part is warp-gate's G22 (the
+# per-harness endpoint), G23 (one instance per session) and G24 (a catalogue
+# batch). depends_on cannot name a milestone in another repo, so each
+# cross-repo wait is a comment on the milestone.
+# G39 and G40 both own cli.py, and G40 depends on G39, so they never overlap.
+# G41 and G42 share no file and run together.
+# G37 (the Warp-Gate sign-in) owns gateway_commands.py and the McpWarpGate*.swift
+# files, so G39 and G42 depend on it. It merged on 2026-12-13.
+
+- id: G38
+  title: Two-pane MCP page spec and milestones
+  status: done
+  depends_on: []
+  owns: ["docs/specs/G38-mcp-two-panes.md"]
+  questions: []
+  verify: ["python3 scripts/docs_site.py --check", "python3 -m unittest tests.test_features_inventory tests.test_agent_rules"]
+  tier: implement-standard
+  est_runtime: 45m
+
+# G39 also waits for warp-gate G22 (the per-harness endpoint).
+- id: G39
+  title: "Single-entry sync gives each harness its own services"
+  status: todo
+  depends_on: [G27, G36, G37, G38]
+  owns:
+    - "src/swe/mcp/cli.py"
+    - "src/swe/mcp/gateway.py"
+    - "src/swe/mcp/gateway_commands.py"
+    - "src/swe/mcp/inventory.py"
+    - "src/swe/mcp/models.py"
+    - "src/swe/mcp/permissions.py"
+    - "tests/test_mcp_gateway_single.py"
+    - "tests/test_mcp_gateway_access.py"
+    - "docs/json-contracts.md"
+  questions: []
+  verify:
+    - "full suite against a throwaway HOME"
+    - "the single-mode invariant matrix holds two more rules: a connected harness reaches a shared server if and only if it is not turned off for it, and a mode change leaves every harness reaching what it reached before, but for a URL service a command-only harness reached through the bridge"
+    - "enable and disable --for of a shared server change the off list and that harness's allow rules and leave its warp-gate entry alone"
+    - "enabling a service whose reads are ask for a harness that holds the read grant removes the grant before the service is reachable, and a failed rules write leaves the off list as it was"
+    - "swe mcp list --json reports given_to, and a server added to the hub alone is in neither given_to nor disabled_in for any harness"
+    - "the dry-run report of a mode change lists, per harness, the shared servers turned off to keep its reach"
+    - "end-to-end against a throwaway HOME and a warp-gate with G22"
+  tier: implement-hard
+  est_runtime: 180m
+
+- id: G40
+  title: "Claude Desktop through warp-gate bridge"
+  status: todo
+  depends_on: [G39]
+  owns:
+    - "src/swe/mcp/cli.py"
+    - "src/swe/mcp/gateway.py"
+    - "src/swe/mcp/gateway_commands.py"
+    - "tests/test_mcp_gateway_bridge.py"
+  questions: []
+  verify:
+    - "full suite against a throwaway HOME"
+    - "single mode writes a command entry for a harness that takes local servers only, and per_server mode leaves it alone"
+    - "gateway services reports that harness supported"
+    - "the bridge entry is removed when the mode goes back or the gateway is turned off, command-started services come back as own copies, and the dry-run report lists each URL service the harness loses"
+    - "a sync that would take a bridged URL service from a harness is refused, naming the harness and the services, unless it carries --accept-bridge-loss"
+  tier: implement-hard
+  est_runtime: 120m
+
+- id: G41
+  title: "Mac app: control pane (harness rail, given servers, Add servers sheet)"
+  status: todo
+  depends_on: [G38]
+  owns:
+    - "app/mac/Sources/SWEApp/Pages/McpServersPage.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpHarnessesView.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpAddToHarnessSheet.swift"
+    - "app/mac/Sources/SWECore/Mcp/McpServers.swift"
+    - "app/mac/Sources/SWECore/Mcp/McpHarnessBoard.swift"
+    - "app/mac/Tests/SWECoreTests/McpHarnessBoardTests.swift"
+    - "app/mac/Tests/SWEAppUITests/McpHarnessesLayoutTests.swift"
+  questions: []
+  verify:
+    - "swift test"
+    - "screens: servers on and off, no servers, local servers only, differs from the hub, add sheet with results, no match and nothing to add, loading, not installed, narrow window"
+    - "a switch runs enable or disable --for for that one harness and server"
+    - "Add is disabled, with the reason, for a server the harness cannot take"
+  tier: implement-standard
+  est_runtime: 180m
+
+- id: G42
+  title: "Mac app: gateway pane (Local and Remote sections, icon buttons, harness strip)"
+  status: done
+  depends_on: [G37, G38]
+  owns:
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGateView.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGateSheets.swift"
+    - "app/mac/Sources/SWECore/Mcp/WarpGate.swift"
+    - "app/mac/Sources/SWEApp/Components/CatalogueRow.swift"
+    - "app/mac/Tests/SWECoreTests/WarpGateTests.swift"
+    - "app/mac/Tests/SWECoreTests/WarpGateSheetTests.swift"
+    - "app/mac/Tests/SWEAppUITests/WarpGateViewLayoutTests.swift"
+  questions: []
+  verify:
+    - "swift test"
+    - "screens: both sections with services on, an entry installing and one failed, the strip with all through the gate, one that cannot and per_server mode, not installed, not answering, no match"
+    - "every icon button has a hover tip and an accessibility label"
+  tier: implement-standard
+  est_runtime: 150m
+
+- id: G43
+  title: "Web app: both panes"
+  status: todo
+  depends_on: [G41, G42]
+  owns:
+    - "src/swe/webapp/static/pages/mcp.js"
+    - "src/swe/webapp/static/pages/mcp.css"
+    - "src/swe/webapp/static/pages/mcp-gate.js"
+    - "src/swe/webapp/static/pages/mcp-gate.css"
+    - "src/swe/webapp/static/pages/mcp-harness.js"
+    - "src/swe/webapp/static/pages/mcp-harness.css"
+    - "src/swe/webapp/pages/mcp.py"
+    - "src/swe/webapp/pages/_mcp_gate.py"
+    - "tests/test_webapp_mcp.py"
+    - "tests/test_webapp_mcp_gateway.py"
+    - "docs/web-app/mcp.md"
+    - "docs/ported-logic.md"
+  questions: []
+  verify:
+    - "full suite"
+    - "screens: the G41 and G42 states at desktop and phone width, light and dark"
+  tier: implement-standard
+  est_runtime: 180m
+
+# G44 draws what G39 and G40 put in the sync report. It shares mcp-gate.js with
+# G43, the Warp-Gate view files with G42 and McpServers.swift with G41 (through
+# G43), so it runs after all three.
+- id: G44
+  title: "Mode dialog rows for kept reach and the bridge loss, Mac and web"
+  status: todo
+  depends_on: [G39, G40, G42, G43]
+  owns:
+    - "app/mac/Sources/SWECore/Mcp/WarpGateModePlan.swift"
+    - "app/mac/Sources/SWECore/Mcp/McpServers.swift"
+    - "app/mac/Tests/SWECoreTests/WarpGateModePlanTests.swift"
+    - "app/mac/Sources/SWEApp/Pages/McpWarpGateView.swift"
+    - "src/swe/webapp/static/pages/mcp-gate.js"
+    - "src/swe/webapp/static/pages/mcp-gate.css"
+    - "tests/test_webapp_mcp_gateway.py"
+    - "docs/web-app/mcp.md"
+    - "docs/ported-logic.md"
+  questions: []
+  verify:
+    - "swift test"
+    - "full suite"
+    - "screens: the mode dialog turning on with services kept off, and turning off with a harness that loses bridged services; Mac and web, light and dark"
+    - "the sync report's two new fields decode on the Mac (McpSyncReport.Target), with a fixture"
+    - "the loss row names every service in the report's list, and confirming it runs the sync with --accept-bridge-loss"
+  tier: implement-standard
+  est_runtime: 90m

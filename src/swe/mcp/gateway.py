@@ -13,7 +13,7 @@ A server is shared only when its hub entry says ``"shared": true``
 (``swe mcp gateway share``); a browser or REPL server keeps state per
 session and stays stdio. warp-gate also serves a shared entry reached at
 a URL (a hosted service its ``add`` writes as ``{"url": ...,
-"shared": true}``): it holds the one upstream session, and for a service
+"shared": true}``, or one ``share`` marks): it holds the one upstream session, and for a service
 it signs in to (``gateway.services.<name>.auth: "oauth"``) the only
 token, so a harness can reach that service through the gateway alone.
 The gateway's own settings sit beside the servers in mcp.json:
@@ -280,6 +280,37 @@ def served(server, settings: dict, name: str | None = None) -> bool:
     return marked or server.get("oauth") in (None, False)
 
 
+def unservable(server, settings: dict, name: str | None = None) -> str | None:
+    """Why warp-gate would not serve this hub entry once shared, as the
+    word the Warp-Gate views use; None when it would (``served``).
+
+    ``invalid`` for an entry with both a command and a url or neither,
+    ``sse`` for a URL entry marked ``type: sse``, ``oauth`` for one with a
+    harness's own ``oauth`` key that warp-gate does not sign in to.
+    ``share`` refuses an entry with a reason, and the views list it under
+    "Not through the gate" with it.
+    """
+    if not gate_shaped(server):
+        return "invalid"
+    if served({**server, SHARED_KEY: True}, settings, name):
+        return None
+    # warp-gate's order (``remote.entry_reason``): an unmarked ``oauth``
+    # key first, so both name the same reason.
+    marked = name is not None and name in (settings.get(AUTH_OAUTH) or ())
+    return "oauth" if not marked and server.get("oauth") not in (None, False) else "sse"
+
+
+def unservable_words(word: str, name: str, server=None) -> str:
+    """``unservable``'s word for hub entry ``name``, as a sentence's end."""
+    if word == "sse":
+        return "uses the old SSE transport; warp-gate serves only streamable HTTP"
+    if word == "oauth":
+        return ("needs an OAuth sign-in that warp-gate does not run for it yet: "
+                f"sign in with warp-gate login {name}")
+    both = isinstance(server, dict) and server.get("command") and server.get("url")
+    return "has both a command and a url" if both else "has no command or url"
+
+
 def runs_on_gateway(server, settings: dict, name: str | None = None) -> bool:
     """Whether sync points harnesses at the gateway for this hub entry:
     the gateway is on and serves it (``served``). ``name`` is the entry's
@@ -310,6 +341,25 @@ def _loopback_path(canonical) -> str | None:
         return None
     port, sep, path = url[len(head):].partition("/")
     return "/" + path if port.isdigit() and sep == "/" else None
+
+
+def loopback_port(canonical) -> int | None:
+    """The port of a canonical definition that is a URL on the gateway's
+    host; None for anything else."""
+    if not isinstance(canonical, dict) or canonical.get("command"):
+        return None
+    url = canonical.get("url")
+    head = f"http://{HOST}:"
+    if not isinstance(url, str) or not url.startswith(head):
+        return None
+    port, sep, _ = url[len(head):].partition("/")
+    # ASCII digits only: ``isdigit`` also takes "²", which ``int`` refuses.
+    if not (port.isascii() and port.isdigit() and sep == "/"):
+        return None
+    try:
+        return int(port)
+    except ValueError:  # longer than int() takes
+        return None
 
 
 def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool:

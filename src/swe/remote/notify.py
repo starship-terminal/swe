@@ -279,6 +279,32 @@ class ApprovalTokens:
             return SPEND_OK
         return SPEND_REFUSED
 
+    def peek(
+        self,
+        token: str,
+        key: str,
+        request_id: str,
+        decision,
+        now: float | None = None,
+    ) -> str:
+        """What ``consume`` would answer, without spending the token:
+        for a caller that must refuse "not now" (the hub's 425) before
+        it may spend one, so the same button still works on retry."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._prune(now)
+            entry = self._tokens.get(token)
+        if (
+            entry is None
+            or entry["key"] != key
+            or entry["request_id"] != request_id
+        ):
+            return SPEND_INVALID
+        allowed = entry.get("choices") or frozenset()
+        if isinstance(decision, str) and decision in allowed:
+            return SPEND_OK
+        return SPEND_REFUSED
+
     def drop(self, key: str, request_id: str) -> None:
         """Retire the tokens answering ``request_id`` on ``key`` — that
         approval resolved, so its buttons are dead either way. Other

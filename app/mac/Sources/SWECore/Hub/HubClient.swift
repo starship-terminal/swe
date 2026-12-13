@@ -110,6 +110,17 @@ public struct HubClient: Sendable {
         return (reply.sessions, reply.machines ?? [])
     }
 
+    /// `GET /v1/sessions?partial=1`: the list even while the hub is still
+    /// reading some harnesses, with those named, for a caller that keeps
+    /// what it held of them (`HubSessionList.keeping`). An older hub
+    /// ignores the flag and names none.
+    public func sessionList() async throws -> HubSessionList {
+        let reply = try await send(request("GET", "/v1/sessions", query: ["partial": "1"]),
+                                   as: HubSessionsResponse.self)
+        return HubSessionList(sessions: reply.sessions, machines: reply.machines ?? [],
+                              loadingHarnesses: reply.loadingHarnesses ?? [])
+    }
+
     /// `GET /v1/sessions?key=`: one session's row, without the whole
     /// list. Nil when the hub doesn't hold it (404 `unknown_session`);
     /// a hub that hasn't read its sessions yet throws `catalog_loading`.

@@ -93,8 +93,9 @@ _REQ_TIMEOUT_S = 30.0
 # keep-alive connection would be parsed out of its bytes. Up to this
 # much, within this long, is read and dropped so the connection stays
 # open; anything bigger, slower or unframed closes the connection.
-# ``_scoped_approval_device``'s answer when it already sent the 403 for
-# a live ntfy token asked to spend a choice it does not carry.
+# ``_scoped_approval_device``'s answer when it already sent its refusal:
+# the 403 for a live ntfy token asked to spend a choice it does not
+# carry, or the 425 for a kept row (the token left unspent).
 _NTFY_REFUSED = "\0ntfy-refused"
 _DRAIN_MAX = 1 << 20
 _DRAIN_S = 2.0
@@ -434,6 +435,9 @@ class HubState:
         # Spans queue_tail's check, enqueue and record, so two opens at
         # once can't both queue. Taken before ``_cmd_lock``, never under.
         self._sat_tail_lock = threading.Lock()
+        # Tails owed for kept satellite rows a chat read: key -> (machine
+        # id, when) (defer_tail, resume_tails).
+        self._deferred_tails: dict[str, tuple[str, float]] = {}
         # Guards every piece of satellite ack
         # bookkeeping below — command streams, result uploads and
         # queue_command all run on different request threads.
@@ -1165,22 +1169,53 @@ class HubState:
             for cid in [c for c, s in seqs.items() if s <= floor]:
                 del seqs[cid]
 
-    def queue_tail(self, mid: str, session_key: str, status: str) -> None:
+    def defer_tail(self, mid: str, session_key: str) -> None:
+        """A chat read a kept satellite row (its satellite can't read the
+        harness now): no tail is asked yet, but one is owed once the row
+        is the satellite's own again (``resume_tails``)."""
+        with self._sat_tail_lock:
+            self._deferred_tails[session_key] = (mid, time.time())
+
+    def resume_tails(self, mid: str) -> None:
+        """After ``mid``'s push: ask for each tail owed for one of its
+        rows that is no longer kept. A row gone since is owed nothing, nor
+        is one owed longer than a row is kept (KEEP_FAILED_S); one the
+        satellite's queue refuses stays owed for its next push."""
+        now = time.time()
+        with self._sat_tail_lock:
+            for key, (_m, at) in list(self._deferred_tails.items()):
+                if now - at > catalog_mod.KEEP_FAILED_S:
+                    del self._deferred_tails[key]
+            owed = [k for k, (m, _at) in self._deferred_tails.items()
+                    if m == mid]
+        for key in owed:
+            row, held = self.catalog.row_held(key)
+            if held:
+                continue
+            if row is not None and not self.queue_tail(
+                    mid, key, str(row.get("status") or "")):
+                continue
+            with self._sat_tail_lock:
+                self._deferred_tails.pop(key, None)
+
+    def queue_tail(self, mid: str, session_key: str, status: str) -> bool:
         """Ask a satellite to tail ``session_key``, unless a tail for it
-        is already queued and not yet acked."""
+        is already queued and not yet acked. False when its queue refused
+        it (backlog full)."""
         with self._sat_tail_lock:
             with self._cmd_lock:
                 cid = self._sat_tail_cmds.get((mid, session_key))
                 if cid and cid in self._sat_cmd_seqs.get(mid, {}):
-                    return
+                    return True
             cmd = self.queue_command(
                 mid, "tail", session_key, {"status": status})
             if cmd is None:
-                return
+                return False
             if len(self._sat_tail_cmds) > 4096:
                 self._sat_tail_cmds.clear()
             self._sat_tail_cmds[(mid, session_key)] = str(
                 (cmd.get("data") or {}).get("command_id") or "")
+        return True
 
     def queue_command(
         self, mid: str, op: str, session_key: str, data: dict
@@ -1380,6 +1415,18 @@ class HubState:
                 return
             self._catalog_wake.set()
             self._catalog_done.wait_for(fresh, timeout)
+
+    def rows_and_loading(self) -> tuple[list[dict], list[str]]:
+        """``Catalog.rows_and_loading``; a hub without a catalog loop
+        (tests, a satellite's state) has nothing loading."""
+        rows, loading = self.catalog.rows_and_loading()
+        return rows, (loading if self._catalog_running else [])
+
+    def catalog_unrefreshed(self) -> bool:
+        """True while the catalog loop runs but no refresh has landed:
+        the rows hold nothing at all, not even the satellites' (those are
+        read in a refresh)."""
+        return self._catalog_running and self.catalog.refreshed_at == 0
 
     def catalog_unlisted(self) -> bool:
         """True while the catalog loop runs but no read has finished:
@@ -2003,6 +2050,19 @@ class _Handler(BaseHTTPRequestHandler):
         body = self._read_body() or {}
         rid = str(body.get("request_id") or "")
         decision = body.get("decision")
+        # A satellite row the hub keeps while that machine can't read its
+        # harness takes no approval now (425). Answered before the token
+        # is spent, so the same button works once the machine has read
+        # it; only a token that would spend gets this answer, so it
+        # tells a stranger nothing about which rows are kept.
+        if self._state.catalog.is_held(key) and \
+                self._state.approval_tokens.peek(
+                    token, key, rid, decision) == notify.SPEND_OK:
+            self._send_error(
+                425, "catalog_loading",
+                "the machine running this session is still reading it; "
+                "try again shortly")
+            return _NTFY_REFUSED
         spent = self._state.approval_tokens.consume(
             token, key, rid, decision)
         if spent == notify.SPEND_INVALID:
@@ -2646,21 +2706,32 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/sessions":
             self._state.fresh_catalog()
-            if self._state.catalog_unlisted():
-                # An empty list would read as "every session is gone":
-                # clients drop open chats, staged files and read marks
-                # for rows it lacks. 503 keeps what they have.
+            # ``partial=1``: the client keeps the rows it held of each
+            # harness in ``loading_harnesses``, so a list that lacks them
+            # is safe to send it. Without it, a list before any read is
+            # 503: an empty one reads as "every session is gone" (clients
+            # drop open chats, staged files and read marks for rows it
+            # lacks).
+            partial = str((args.get("partial") or [""])[0]) in {"1", "true"}
+            # Before a refresh has landed at all, the rows lack the
+            # satellites' too, which loading_harnesses can't name: 503
+            # to every client then.
+            unlisted = self._state.catalog_unrefreshed() if partial \
+                else self._state.catalog_unlisted()
+            if unlisted:
                 self._send_error(
                     503, "catalog_loading",
                     "the hub is still reading its sessions; try again "
                     "shortly")
                 return
+            rows, loading = self._state.rows_and_loading()
             self._send_json(200, {
                 "sessions": readstate.annotate(
-                    self._state.home, device_id, self._state.catalog.rows()),
+                    self._state.home, device_id, rows),
                 "machines": list(
                     catalog_mod.peek_machines(self._state.home).values()
                 ),
+                "loading_harnesses": loading,
                 "server_time": time.time(),
             })
             return
@@ -2754,14 +2825,30 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/app/sessions":
             self._state.fresh_catalog()
+            # As on /v1/sessions?partial=1: before any refresh even the
+            # satellites' rows are missing, which loading_harnesses can't
+            # name. The page keeps what it shows and asks again.
+            if self._state.catalog_unrefreshed():
+                self._send_error(
+                    503, "catalog_loading",
+                    "the hub is still reading its sessions; try again "
+                    "shortly")
+                return
+            rows, loading, held = self._state.catalog.rows_loading_held()
+            if not self._state._catalog_running:
+                loading = []
             try:
                 self._state.expire_pending_approvals()
                 body = self._state.webapp.sessions(
-                    self._state.catalog.rows(),
+                    rows,
                     hub_machine_id=self._state.machine_id,
                     machines=catalog_mod.load_machines(self._state.home),
                     rescan=str((args.get("rescan") or [""])[0]) in {"1", "true"},
-                    pending=self._state.pending_approvals,
+                    # A kept satellite row is no evidence of a waiting
+                    # approval (as in the inbox).
+                    pending={k: v for k, v in
+                             dict(self._state.pending_approvals).items()
+                             if k not in held},
                 )
             except (OSError, sqlite3.Error) as exc:
                 self._send_error(503, "ledger_unavailable", str(exc))
@@ -2769,6 +2856,8 @@ class _Handler(BaseHTTPRequestHandler):
             body["machine"] = self._state.machine.get("name")
             body["sessions"] = readstate.annotate(
                 self._state.home, device_id, body.get("sessions") or [])
+            # The page keeps its rows of these and asks again shortly.
+            body["loading_harnesses"] = loading
             self._send_json(200, body)
             return
 
@@ -2880,9 +2969,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._slash_commands(key)
                 return
             if sep and action in {"events", "messages", "snapshot"}:
-                row = self._known_row(key)
-                if row is None:
+                if self._known_row(key) is None:
                     return
+                row, held = self._state.catalog.row_held(key)
+                row = row or {}
                 # Sessions past the background tail cap get a tailer on
                 # demand so an opened chat isn't an empty journal.
                 session = self._state.catalog.session_for(key)
@@ -2892,11 +2982,17 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 elif row.get("remote") and row.get("machine_id"):
                     # A satellite session has no local Session to tail —
-                    # ask its agent to start one instead.
-                    self._state.queue_tail(
-                        str(row["machine_id"]), key,
-                        str(row.get("status") or ""),
-                    )
+                    # ask its agent to start one instead. A kept row (its
+                    # satellite can't read the harness now) is read from
+                    # the hub's own history: the tail waits for the push
+                    # that makes it the satellite's own again.
+                    if held:
+                        self._state.defer_tail(str(row["machine_id"]), key)
+                    else:
+                        self._state.queue_tail(
+                            str(row["machine_id"]), key,
+                            str(row.get("status") or ""),
+                        )
             v2 = protocol.wants_v2(args, self.headers)
             if sep and action == "events":
                 after = self._sse_after(args)
@@ -3084,24 +3180,30 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if not self._require_machine(device_id, mid):
                 return
-            # Snapshot ownership before the merge so attach/detach done
-            # on the satellite surfaces as an event the clients react to.
-            before = {
-                protocol.remote_key(mid, str(r.get("key") or "")):
-                    r.get("ownership")
-                for r in rows if isinstance(r, dict)
-            }
+            loading = body.get("loading_harnesses")
+            loading = [str(h) for h in loading if isinstance(h, str)] \
+                if isinstance(loading, list) else None
+            # Ownership as the catalog publishes it, before this push is
+            # stored and after the refresh below: attach/detach done on
+            # the satellite, and a kept row's demotion to observed,
+            # surface as events the clients react to, and only once
+            # stored (a failed write publishes, and so emits, nothing).
             old = {
-                k: (self._state.catalog.row_for(k) or {}).get("ownership")
-                for k in before
+                str(r.get("key") or ""): r.get("ownership")
+                for r in self._state.catalog.rows()
+                if r.get("machine_id") == mid
             }
-            catalog_mod.merge_remote_rows(self._state.home, mid, rows)
+            merged = catalog_mod.merge_remote_rows(
+                self._state.home, mid, rows, loading=loading)
+            keys = {str(r.get("key") or "") for r in merged} | set(old)
             stored = "slash" in body and slash.save_satellite(
                 self._state.home, mid, body["slash"])
             self._state.catalog.refresh()
-            for hub_key, ownership in before.items():
+            self._state.resume_tails(mid)
+            for hub_key in sorted(keys):
+                hub_row = self._state.catalog.row_for(hub_key) or {}
+                ownership = hub_row.get("ownership")
                 if ownership and ownership != old.get(hub_key):
-                    hub_row = self._state.catalog.row_for(hub_key) or {}
                     self._state.emit(hub_key, _ownership_event(
                         hub_key, self._state.machine_id, ownership,
                         hub_row.get("tmux"), hub_row.get("mode"),
@@ -3196,8 +3298,30 @@ class _Handler(BaseHTTPRequestHandler):
             stem = path[len("/v1/sessions/"):]
             key_part, _, action = stem.rpartition("/")
             key = unquote(key_part)
-            row = self._known_row(key, write=True)
+            if self._known_row(key, write=True) is None:
+                return
+            # The row the write acts on and whether it is kept, from one
+            # refresh. Gone since the lookup above: a refresh replaced it
+            # just now, so ask again.
+            row, held = self._state.catalog.row_held(key)
             if row is None:
+                self._send_error(
+                    425, "catalog_loading",
+                    "the session list changed while this was read; try "
+                    "again shortly")
+                return
+            # A satellite row the hub kept while that machine can't read
+            # its harness: only the hub's own records about it (pin,
+            # name, read cursor, task link) are written now. Anything
+            # for the satellite (a message, attach, fork, detach, ...)
+            # waits for its next full read: 425, nothing stored, ask
+            # again, as before the first read.
+            if held and action not in {
+                    *sessionmeta.ACTIONS, "read", "task"}:
+                self._send_error(
+                    425, "catalog_loading",
+                    "the machine running this session is still reading "
+                    "it; try again shortly")
                 return
             if action == "fork":  # hub or satellite: fork.py routes it
                 self._send_json(*fork_mod.request(
