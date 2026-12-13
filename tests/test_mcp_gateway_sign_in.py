@@ -404,13 +404,33 @@ class SignInSubprocessTest(unittest.TestCase):
 
     def test_machine_refusals_are_plain_words(self):
         env = self.env()
-        env["PATH"] = str(self.home / "nothing-here") + ":/usr/bin:/bin"
+        env["PATH"] = str(self.home / "nothing-here")
         env["FORCE_COLOR"] = "1"
         result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr", "--events"],
                                 capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("warp-gate is not on PATH", result.stderr)
         self.assertNotIn("\x1b[", result.stderr)
+        # A usage refusal too.
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "--events"],
+                                capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("Usage: swe mcp gateway login", result.stderr)
+        self.assertNotIn("\x1b[", result.stderr)
+
+    def test_a_full_disk_for_the_json_document_is_a_plain_failure(self):
+        from swe.mcp import gateway_commands as gc
+
+        class Full(io.StringIO):
+            def write(self, _text):
+                raise OSError(28, "No space left on device")
+
+        err = io.StringIO()
+        with patch.dict(os.environ, self.env()), patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), \
+                redirect_stdout(Full()), redirect_stderr(err):
+            code = gc.cmd_gateway(["login", "pd__wispr", "--json"])
+        self.assertEqual(code, 1)
+        self.assertIn("could not write the result: No space left on device", err.getvalue())
 
     def test_a_reader_gone_before_the_json_document_is_a_clean_exit(self):
         r, w = os.pipe()
