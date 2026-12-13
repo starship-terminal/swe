@@ -171,6 +171,195 @@ class AtomicWritePermissionTest(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text()), {"a": 3})
 
 
+class PrivateWriteMatrixTest(unittest.TestCase):
+    """Every combination of the file's mode before the write, ``private``,
+    and whether the path is a symlink to the real file.
+
+    ``private=True`` used to floor only a new file at 0600 and carry an
+    existing file's mode, so a harness config left 0644 stayed readable
+    by every user after `swe mcp sync` wrote resolved tokens into it.
+    """
+
+    MODES = (None, 0o600, 0o644, 0o640, 0o666, 0o400, 0o755)
+
+    def _write(self, before, private: bool, linked: bool):
+        d = temp_dir(self)
+        real = d / "real" / "mcp.json"
+        real.parent.mkdir()
+        if before is not None:
+            real.write_text("old")
+            os.chmod(real, before)
+        path = real
+        if linked:
+            path = d / "link.json"
+            path.symlink_to(real)
+        atomic_write_text(path, '{"new": 1}', private=private)
+        return d, real, path
+
+    def test_every_combination(self):
+        from swe.paths import private_mode
+
+        for before in self.MODES:
+            for private in (True, False):
+                for linked in (True, False):
+                    with self.subTest(before=None if before is None else oct(before),
+                                      private=private, linked=linked):
+                        d, real, path = self._write(before, private, linked)
+                        after = stat.S_IMODE(os.stat(real).st_mode)
+                        self.assertEqual(real.read_text(), '{"new": 1}')
+                        self.assertEqual(path.is_symlink(), linked)
+                        if linked:
+                            self.assertEqual(path.resolve(), real.resolve())
+                        if private:
+                            self.assertEqual(after & 0o077, 0, "group or other bits left")
+                            # Only bits come off: a stricter file keeps its own.
+                            want = 0o600 if before is None else before & 0o700
+                            self.assertEqual(after, want)
+                            self.assertEqual(after, private_mode(before))
+                        else:
+                            # Today's rule: an existing mode carried over,
+                            # a new file mkstemp's 0600.
+                            self.assertEqual(after, 0o600 if before is None else before)
+                        self.assertEqual(
+                            [q.name for q in real.parent.iterdir() if q.name.endswith(".tmp")],
+                            [])
+
+    def test_private_mode_change_reports_only_a_loose_file(self):
+        from swe.paths import make_private, private_mode_change
+
+        d = temp_dir(self)
+        f = d / "c.json"
+        self.assertIsNone(private_mode_change(f), "a missing file")
+        f.write_text("{}")
+        for before, want in ((0o600, None), (0o400, None), (0o644, (0o644, 0o600)),
+                             (0o640, (0o640, 0o600)), (0o755, (0o755, 0o700)),
+                             (0o604, (0o604, 0o600))):
+            with self.subTest(mode=oct(before)):
+                os.chmod(f, before)
+                self.assertEqual(private_mode_change(f), want)
+                self.assertEqual(make_private(f), want)
+                self.assertEqual(stat.S_IMODE(f.stat().st_mode),
+                                 before if want is None else want[1])
+        link = d / "link.json"
+        link.symlink_to(f)
+        os.chmod(f, 0o644)
+        self.assertEqual(make_private(link), (0o644, 0o600))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+
+
+class BackupsArePrivateTest(unittest.TestCase):
+    """A backup of a harness MCP config is a copy of resolved tokens."""
+
+    def setUp(self):
+        self.home = temp_dir(self)
+
+    def test_a_readable_file_is_backed_up_private_into_a_private_folder(self):
+        from swe.paths import backups_dir_for
+
+        src = self.home / ".cursor" / "mcp.json"
+        src.parent.mkdir()
+        src.write_text('{"mcpServers": {}}')
+        os.chmod(src, 0o644)
+        folder = backups_dir_for(self.home)
+        folder.mkdir(parents=True)
+        os.chmod(folder, 0o755)   # what an older swe left
+        dest = backup_tree(src, self.home)
+        self.assertEqual(dest.read_text(), '{"mcpServers": {}}')
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(src.stat().st_mode), 0o644, "the original is not swe's to change here")
+
+    def test_a_stricter_file_keeps_its_own_bits(self):
+        src = self.home / "ro.json"
+        src.write_text("{}")
+        os.chmod(src, 0o400)
+        self.assertEqual(stat.S_IMODE(backup_tree(src, self.home).stat().st_mode), 0o400)
+
+
+class SyncTightensHarnessConfigTest(unittest.TestCase):
+    """`swe mcp sync` leaves a harness config it syncs private, whether the
+    run rewrites it or finds it up to date; a dry run only says so."""
+
+    def setUp(self):
+        try:
+            from test_json_output import decode, run_swe, write_registry
+        except ImportError:
+            from tests.test_json_output import decode, run_swe, write_registry
+        self.decode, self.run_swe = decode, run_swe
+        self.home = temp_dir(self)
+        write_registry(self.home, {"claude": {"command": "claude"},
+                                   "cursor": {"command": "cursor"}})
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {
+            "github": {"command": "npx", "args": ["gh"], "env": {"GITHUB_TOKEN": "sk-test"}}}}))
+        self.cursor = self.home / ".cursor" / "mcp.json"
+        self.cursor.parent.mkdir()
+        self.cursor.write_text(json.dumps({"mcpServers": {}}))
+        os.chmod(self.cursor, 0o644)
+
+    def sync(self, *extra):
+        result = self.run_swe(self.home, "mcp", "sync", "claude", "cursor", "--only=github",
+                              "--no-interactive", *extra)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def mode(self):
+        return stat.S_IMODE(os.stat(self.cursor).st_mode)
+
+    def row(self, result):
+        return self.decode(result)["data"]["targets"][0]
+
+    def test_a_run_that_writes_the_file_leaves_it_private(self):
+        row = self.row(self.sync("--json"))
+        self.assertEqual(row["added"], ["github"])
+        self.assertEqual(row["mode_tightened"], {"from": "0644", "to": "0600"})
+        self.assertEqual(self.mode(), 0o600)
+
+    def test_an_up_to_date_file_is_tightened_and_said_so(self):
+        self.sync()
+        before = self.cursor.read_bytes()
+        os.chmod(self.cursor, 0o644)
+        out = self.sync().stdout
+        self.assertIn("file mode 0644 tightened to 0600", out)
+        self.assertNotIn("nothing changed", out)
+        self.assertEqual(self.mode(), 0o600)
+        self.assertEqual(self.cursor.read_bytes(), before, "the content is not rewritten")
+        os.chmod(self.cursor, 0o640)
+        row = self.row(self.sync("--json"))
+        self.assertEqual((row["added"], row["updated"]), ([], []))
+        self.assertEqual(row["mode_tightened"], {"from": "0640", "to": "0600"})
+        self.assertEqual(self.mode(), 0o600)
+
+    def test_a_private_file_reports_nothing(self):
+        self.sync()
+        out = self.sync().stdout
+        self.assertNotIn("file mode", out)
+        self.assertIsNone(self.row(self.sync("--json"))["mode_tightened"])
+
+    def test_dry_run_changes_nothing_and_reports_the_pending_tighten(self):
+        out = self.sync("--dry-run").stdout
+        self.assertIn("file mode 0644 would be tightened to 0600", out)
+        self.assertEqual(self.mode(), 0o644)
+        self.sync()
+        os.chmod(self.cursor, 0o644)
+        before = self.cursor.read_bytes()
+        row = self.row(self.sync("--dry-run", "--json"))
+        self.assertEqual(row["mode_tightened"], {"from": "0644", "to": "0600"})
+        self.assertEqual(self.mode(), 0o644)
+        self.assertEqual(self.cursor.read_bytes(), before)
+
+    def test_a_symlinked_config_stays_a_link_and_its_target_ends_private(self):
+        real = self.home / "dotfiles" / "cursor-mcp.json"
+        real.parent.mkdir()
+        self.cursor.rename(real)
+        self.cursor.symlink_to(real)
+        self.sync()
+        os.chmod(real, 0o644)
+        self.sync()
+        self.assertTrue(self.cursor.is_symlink())
+        self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o600)
+
+
 class ForcedLinkBacksUpTest(unittest.TestCase):
     """`swe skills link --force` used to rmtree a real skills root with no
     copy anywhere, while the same decision in `swe init` backed up first."""

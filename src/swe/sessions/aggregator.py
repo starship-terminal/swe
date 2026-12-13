@@ -129,8 +129,8 @@ def _save_cached_sessions(sessions: list[Session],
         # data parse_cache keeps private; atomic so a second swe reading
         # mid-write never sees half a file.
         atomic_write_text(SESSION_CACHE_FILE, json.dumps(payload), private=True)
-        # atomic_write_text keeps an existing file's mode, so a cache an
-        # older swe left at 0644 is tightened here.
+        # private=True already takes group and other bits off; this also
+        # sets the owner's back to read-write, as the cache always was.
         os.chmod(SESSION_CACHE_FILE, 0o600)
     except Exception:
         pass
