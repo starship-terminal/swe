@@ -1498,8 +1498,13 @@ class StreamState:
         elif known is None:
             return
         elif sub == "task_progress":
+            # The title is the task's own description for its whole
+            # life: a progress line names the step it is on ("Reading
+            # notes.txt"), and task.updated has no field for a step, so
+            # it is dropped. Only a task that started untitled takes
+            # the first one.
             title = _redact_secrets(_str(msg.get("description")))
-            if not title or title == known["title"]:
+            if not title or known["title"]:
                 return
             known["title"] = title
             status = known["status"]

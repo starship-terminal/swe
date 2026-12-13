@@ -90,7 +90,7 @@ What the CLI prints:
 | `system` `session_state_changed` `idle` | open requests retired (`turn_ended`), `turn.ended` (interrupted if we interrupted, failed if the result was an error, else completed), `session.state` idle |
 | `system` `init` (once per turn) | `session.caps` when its `capabilities` array narrows the caps |
 | `system` `task_started` | `task.updated` running (`subagent` for `local_agent`, else `background`; `title` from `description`, `parent_turn_id` the open turn) |
-| `system` `task_progress` | `task.updated` when the description changes |
+| `system` `task_progress` | nothing: its description names the step the task is on ("Reading notes.txt"), the title stays the task's own description, and `task.updated` has no field for a step. A task that started untitled takes the first one as its title |
 | `system` `task_updated` (`patch.status`) / `task_notification` (`status`) | `task.updated` completed / failed / stopped (`killed` is stopped); duplicates dropped |
 | `system` `compact_boundary` | `context.compacted` (`tokens_before` from `compact_metadata.pre_tokens`) |
 | `system` `status` | none (records `permissionMode`) |

@@ -787,10 +787,10 @@ class TestStreamState(unittest.TestCase):
         self.assertNotIn(key, text)
         titles = [e["data"]["title"] for e in out
                   if e["type"] == "task.updated"]
-        # The third: the exit ends the task still running (G20), title kept.
-        self.assertEqual(titles, ["Use [REDACTED]", "Still [REDACTED]",
-                                  "Still [REDACTED]"])
-        self.assertEqual(st.tasks["a"]["title"], "Still [REDACTED]")
+        # The second: the exit ends the task still running (G20), title
+        # kept; a progress line never renames it.
+        self.assertEqual(titles, ["Use [REDACTED]", "Use [REDACTED]"])
+        self.assertEqual(st.tasks["a"]["title"], "Use [REDACTED]")
 
     def test_turn_ids_differ_across_starts(self):
         ids = set()
@@ -915,13 +915,37 @@ class TestStreamState(unittest.TestCase):
             sys_("task_updated", task_id="a", patch={"status": "weird"}),
             sys_("task_updated", task_id="a", patch={"status": "failed"}),
             sys_("task_notification", task_id="a", status="failed"))
+        # A progress line names a step, never the task: the title stays.
         self.assertEqual([(e["data"]["status"], e["data"].get("title"))
                           for e in out],
-                         [("running", "Look"), ("running", "Looking"),
-                          ("failed", "Looking")])
+                         [("running", "Look"), ("failed", "Look")])
         self.assertEqual(out[0]["data"]["kind"], "background")
         self.assertTrue(out[0]["data"]["can_stop"])
-        self.assertFalse(out[2]["data"]["can_stop"])
+        self.assertFalse(out[1]["data"]["can_stop"])
+        self.assertEqual(st.tasks["a"]["title"], "Look")
+
+    def test_a_task_title_is_its_first_description(self):
+        st = self.state()
+        st.begin_turn("go")
+
+        def sys_(sub, **kw):
+            return {"type": "system", "subtype": sub, **kw}
+
+        out = self.feed(
+            st, sys_("task_started", task_id="a",
+                     description="Run sleep and echo"),
+            sys_("task_progress", task_id="a", description="Reading b5qj"),
+            sys_("task_progress", task_id="a",
+                 description="Running Wait until task finishes"),
+            sys_("task_started", task_id="b"),
+            sys_("task_progress", task_id="b", description="Reading x"),
+            sys_("task_progress", task_id="b", description="Reading y"),
+            sys_("task_notification", task_id="a", status="completed"))
+        titles = [(e["data"]["task_id"], e["data"].get("title"))
+                  for e in out if e["type"] == "task.updated"]
+        self.assertEqual(titles, [("a", "Run sleep and echo"), ("b", None),
+                                  ("b", "Reading x"),
+                                  ("a", "Run sleep and echo")])
 
     def test_streams_tools_and_results(self):
         st = self.state()
