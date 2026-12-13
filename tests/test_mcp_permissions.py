@@ -674,6 +674,42 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(
                     load_codex_servers(self.codex)["api"]["default_tools_approval_mode"], "approve")
 
+    def test_a_file_that_stops_decoding_mid_run_stops_a_run_with_an_entry_to_write(self):
+        # The run has a server to add to Codex, so it must save the file,
+        # and by then the file no longer decodes. A sync never writes over
+        # a file it cannot read: the run stops there, loudly. Before it
+        # does, nothing is recorded and no record is dropped, so the rule
+        # sync wrote is still sync's once the file reads again.
+        from swe.configuration import CorruptConfigurationError
+
+        self.run_sync(targets=("codex",))
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}}, servers={
+            "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
+            "local": {"command": "node", "args": ["/srv/local.js"]}})))
+        good = self.codex.read_bytes()
+        real = self.cli._gate_plan
+        landed = []
+
+        def stops_decoding(*args, **kwargs):
+            if not landed:
+                landed.append(True)
+                self.codex.write_bytes(good + b"# caf\xe9\n")
+            return real(*args, **kwargs)
+        with patch.object(self.cli, "_gate_plan", stops_decoding):
+            with self.assertRaises(CorruptConfigurationError):
+                self.run_sync(targets=("codex",))
+        self.assertEqual(landed, [True])
+        self.assertEqual(self.codex.read_bytes(), good + b"# caf\xe9\n")
+        self.assertEqual(self.ledger()["harnesses"]["codex"], ["api"])
+        # Readable again: the run goes through and takes the rule out.
+        self.codex.write_bytes(good)
+        self.run_sync(targets=("codex",))
+        held = load_codex_servers(self.codex)
+        self.assertIn("local", held)
+        self.assertNotIn("default_tools_approval_mode", held["api"])
+        self.assertNotIn("codex", self.ledger()["harnesses"])
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote
