@@ -97,7 +97,10 @@ shows each in its own place:
 Behind the one entry of `single` mode there are only two: a connected
 harness reaches every shared service that is not turned off for it, so
 "not given" does not exist there for a shared server. G39 keeps a mode
-change from moving a server between states (see below).
+change from moving a server between states, with one exception that is
+never silent: on the way back to `per_server`, a service at a URL that a
+command-only harness reached through the bridge stops being given to it
+(see below).
 
 Not given is not the same as turned off. A full hub sync
 (`swe mcp sync swe --all`) still hands a harness the hub servers it was
@@ -165,9 +168,15 @@ Waits for warp-gate G22, which serves a per-harness endpoint.
   and `per_server` mode has no entry that harness can hold for it. Going
   back to `per_server` therefore takes those services away from that
   harness: it holds nothing for them and they read "Takes local servers
-  only" again. The mode dialog's row names the loss before anything is
-  written ("loses 2 services it reached through the bridge"). A shared
-  service started with a command is kept, as that harness's own copy.
+  only" again. A shared service started with a command is kept, as that
+  harness's own copy.
+- That loss never happens unasked. From G40, a sync that would cause it
+  is refused, naming the harness and the services, unless the run
+  carries `--accept-bridge-loss`; its dry run lists them either way. So
+  the guard ships with the bridge itself. The dialog row that names the
+  loss, and passes the flag once the user confirms, is G44; until then
+  the apps show the refusal as they show any preview that cannot go
+  ahead, and the switch back cannot be made from them for that harness.
 - `swe mcp list --json` reports, for each server, `given_to`: the
   harnesses that hold an entry for it or reach it through their
   `warp-gate` entry. `harnesses` keeps meaning "holds an entry for it",
@@ -196,7 +205,7 @@ have separate owners:
 |---|---|
 | The dry-run report lists, per harness, the shared servers turned off to keep its reach (`gateway_kept_off`) | G39 |
 | The dry-run report lists, per harness, the URL services it loses on the way back to `per_server` (`gateway_bridge_lost`) | G40 |
-| The Mac's mode plan (`WarpGateModePlan.swift`) and the web dialog read both and draw the rows | G44 |
+| The Mac's report decoder (`McpSyncReport.Target` in `McpServers.swift`), its mode plan (`WarpGateModePlan.swift`) and the web dialog read both and draw the rows | G44 |
 
 G39 and G40 fix the field names in
 [docs/json-contracts.md](../json-contracts.md); the names here are the
@@ -204,8 +213,10 @@ proposal. The rows, after G25's "Adds `warp-gate`" and "Removes
 `warp-gate`" words: "reaches N of M services" when turning the mode on
 leaves some turned off, and "loses N services it reached through the
 bridge" with their names under it, in the warning colour, on the way
-back. Until G44 the dialog shows its G25 rows, which stay true: they
-say which entries change, and say nothing wrong about reach.
+back; confirming that dialog is what passes `--accept-bridge-loss`.
+Until G44 the dialog shows its G25 rows, which stay true about which
+entries change, and a switch back that would lose a service stops at
+G40's refusal, shown as the dialog shows any preview error.
 
 ## Claude Desktop through the bridge (G40)
 
@@ -219,7 +230,8 @@ such a harness: it keeps its own command copies, and it cannot hold a
 service reached at a URL. Going from `single` back to `per_server`
 removes the bridge entry, gives it back its own copy of each shared
 service started with a command, and takes away the URL services it
-reached through the bridge, as "Sync in `single` mode" says.
+reached through the bridge. That last part is refused without
+`--accept-bridge-loss`, as "Sync in `single` mode" says.
 
 ## The page
 
