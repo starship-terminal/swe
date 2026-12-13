@@ -2301,6 +2301,17 @@ class TestDisplayPath(unittest.TestCase):
                                        "input": tool_input}}).events
             prompts += [e["data"]["prompt"] for e in out
                         if e["type"] == "approval.requested"]
+        far = "/w/proj/" + "x/" * 200 + "y"
+        out = st.feed({"type": "control_request", "request_id": "g9",
+                       "request": {"subtype": "can_use_tool",
+                                   "tool_name": "Grep",
+                                   "input": {"pattern": "p" * 400,
+                                             "path": far}}}).events
+        prompts += [e["data"]["prompt"] for e in out
+                    if e["type"] == "approval.requested"]
+        self.assertEqual(prompts[-1], "Allow Grep?\nPattern: " + "p" * 400
+                         + "\nFolder: " + far[len("/w/proj/"):])
+        prompts.pop()
         self.assertEqual(prompts, [
             "Allow Grep?\nPattern: a in b\nFolder: c",
             "Allow Grep?\nPattern: a\nFolder: b in c",
@@ -2332,8 +2343,10 @@ class TestDisplayPath(unittest.TestCase):
         self.assertNotIn("/w/proj", started["summary"])
         self.assertEqual(started["input"]["file_path"], long,
                          "the details keep the whole path")
+        # The approval names exactly what Allow allows: relative, uncut.
         self.assertEqual(asked["data"]["prompt"],
-                         "Allow Write?\n" + started["summary"])
+                         "Allow Write?\nWrite · " + "deep/" * 30
+                         + "scratch.txt")
         short = st.summary("Write", {"file_path": "/w/proj/scratch.txt"})
         self.assertEqual(short, "Write · scratch.txt")
 

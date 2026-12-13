@@ -559,14 +559,16 @@ def display_path(path: str, cwd: Any = "", home: str = "") -> str:
 
 
 def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
-                 home: str = "") -> str:
+                 home: str = "", limit: int | None = _SUMMARY_LIMIT) -> str:
     """The one-line card text: ``Bash · ls -la``, ``Read · calc.py``.
     A path argument is shown by :func:`display_path` against ``cwd``
     and ``home`` (both empty: as given); a command is never touched.
     Glob and Grep show their pattern, then the folder when it is not
-    the session's own (``Grep · TODO in src``). Past ``_SUMMARY_LIMIT``
-    a path loses its middle (its first folder and its file name stay)
-    and a search loses the end of its pattern (its folder stays)."""
+    the session's own (``Grep · TODO in src``). Past ``limit`` (a card's
+    160 characters) a path loses its middle (its first folder and its
+    file name stay) and a search loses the end of its pattern (its
+    folder stays); ``limit=None`` cuts nothing, for an approval, whose
+    prompt must name exactly what Allow allows."""
     detail = ""
     is_path = False
     if isinstance(tool_input, dict):
@@ -585,9 +587,10 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
                 where = _redact_secrets(display_path(where.strip(), cwd,
                                                      home))
                 if where != ".":
-                    scope = f" in {_middle(where, _SUMMARY_LIMIT // 2)}"
-            room = _SUMMARY_LIMIT - len(f"{name} · ") - len(scope)
-            if len(detail) > room and room > 1:
+                    scope = f" in {where}" if limit is None else \
+                        f" in {_middle(where, limit // 2)}"
+            room = (limit or 0) - len(f"{name} · ") - len(scope)
+            if limit is not None and len(detail) > room and room > 1:
                 detail = detail[:room - 1] + "…"
             detail += scope
         else:
@@ -606,11 +609,11 @@ def tool_summary(name: str, tool_input: Any, *, cwd: Any = "",
                 detail = first.splitlines()[0] if first else ""
     text = f"{name} · {detail}" if detail else name
     text = _redact_secrets(text)
-    if len(text) <= _SUMMARY_LIMIT:
+    if limit is None or len(text) <= limit:
         return text
-    if is_path and len(name) < _SUMMARY_LIMIT // 2:
-        return _middle(text, _SUMMARY_LIMIT)
-    return text[:_SUMMARY_LIMIT - 1] + "…"
+    if is_path and len(name) < limit // 2:
+        return _middle(text, limit)
+    return text[:limit - 1] + "…"
 
 
 def _middle(text: str, limit: int) -> str:
@@ -975,9 +978,11 @@ class StreamState:
     def _tid(self) -> str | None:
         return self.turn.turn_id if self.turn else None
 
-    def summary(self, name: str, tool_input: Any) -> str:
+    def summary(self, name: str, tool_input: Any,
+                limit: int | None = _SUMMARY_LIMIT) -> str:
         """``tool_summary`` with this session's folder and home."""
-        return tool_summary(name, tool_input, cwd=self.cwds, home=self.home)
+        return tool_summary(name, tool_input, cwd=self.cwds, home=self.home,
+                            limit=limit)
 
     def _out(self, out: list, event: dict) -> None:
         if not self.started:
@@ -1343,13 +1348,15 @@ class StreamState:
             kind = "command" if name in _COMMAND_TOOLS else "tool"
             label = _str(req.get("title")) or (
                 f"Allow {_str(req.get('display_name')) or name}?")
-            detail = self.summary(name, tool_input)
+            # Uncut: the prompt names exactly what Allow allows (the
+            # client wraps a long line and clips the whole prompt).
+            detail = self.summary(name, tool_input, limit=None)
             if name in _SEARCH_TOOLS and isinstance(tool_input, dict):
                 # A search's pattern and folder on lines of their own:
                 # " in " can sit inside either, so one line could read
                 # the same for two different searches.
                 detail = "\n".join(
-                    f"{field}: {_middle(_redact_secrets(shown), 300)}"
+                    f"{field}: {_redact_secrets(shown)}"
                     for field, shown in (
                         ("Pattern", _str(tool_input.get("pattern"))),
                         ("Folder", display_path(
