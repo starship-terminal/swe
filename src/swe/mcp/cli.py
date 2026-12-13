@@ -2754,8 +2754,9 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                     perm_format.refresh(perm_path, target_servers)
                 held_canonical = {n: target_handler.parse(e) for n, e in target_servers.items()
                                   if isinstance(e, dict)}
-                perm_plan = mcp_permissions.plan(perm_hub, perm_enabled, perm_shared,
-                                                 held_canonical, _perm_kinds)
+                perm_plan = mcp_permissions.plan(
+                    perm_hub, perm_enabled, perm_shared, held_canonical, _perm_kinds,
+                    port=gateway_defaults.settings_of(perm_hub)["port"])
                 perm_unindexed = perm_plan.unindexed
 
                 def _record(rules: list, target: str = target) -> None:

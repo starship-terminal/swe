@@ -343,6 +343,19 @@ def _loopback_path(canonical) -> str | None:
     return "/" + path if port.isdigit() and sep == "/" else None
 
 
+def loopback_port(canonical) -> int | None:
+    """The port of a canonical definition that is a URL on the gateway's
+    host; None for anything else."""
+    if not isinstance(canonical, dict) or canonical.get("command"):
+        return None
+    url = canonical.get("url")
+    head = f"http://{HOST}:"
+    if not isinstance(url, str) or not url.startswith(head):
+        return None
+    port, sep, _ = url[len(head):].partition("/")
+    return int(port) if port.isdigit() and sep == "/" else None
+
+
 def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool:
     """Whether a harness's canonical definition is a gateway URL for ``name``.
 

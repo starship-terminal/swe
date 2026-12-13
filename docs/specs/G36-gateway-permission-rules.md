@@ -19,8 +19,11 @@ and "As built in G19", in the warp-gate repo.
 
 A grant is "this harness entry's tool runs without a prompt". Sync works
 out the grants from what the harness file holds after the run: gateway
-entries only, never a server the harness reaches some other way. A service
-is one warp-gate serves: a hub entry with `"shared": true`.
+entries only, never a server the harness reaches some other way. An entry
+still at another port than `gateway.port` (a narrowed or older run kept
+it) gets no grant until a sync moves it: the settings were read for the
+gateway at that port. A service is one warp-gate serves: a hub entry with
+`"shared": true`.
 
 ### Per-server mode: an entry `S` at `/mcp/S`
 

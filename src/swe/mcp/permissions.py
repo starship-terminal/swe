@@ -125,18 +125,24 @@ def _by_kind(kinds: dict[str, str], kind: str) -> list[str]:
 
 
 def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, dict],
-         kinds: Kinds) -> Plan:
+         kinds: Kinds, port: int | None = None) -> Plan:
     """The grants for one harness.
 
     ``on`` is every service warp-gate serves (a hub entry with ``shared``),
     ``held`` the harness's entries after the run, canonical shape. Only a
     gateway entry gets a grant: ``/mcp/<id>`` for a service that is on, or
     the one ``warp-gate`` entry. ``kinds`` is asked only for a service
-    whose tools have to be named.
+    whose tools have to be named. With ``port``, only an entry at the
+    gateway's port as the hub reads gets a grant: one still at an older
+    port (a run that kept it) is not the gateway the settings were read
+    for, and gets none until a sync moves it.
     """
     out = Plan(held=tuple(sorted(held)))
     if not enabled:
         return out
+
+    def here(canonical) -> bool:
+        return port is None or gateway_defaults.loopback_port(canonical) == port
     on = sorted(set(on))
     asked: dict[str, dict | None] = {}
 
@@ -150,12 +156,12 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
 
     for name in sorted(held):
         canonical = held[name]
-        if name in on and gateway_defaults.is_gateway_entry(name, canonical):
+        if name in on and gateway_defaults.is_gateway_entry(name, canonical) and here(canonical):
             out.grants |= _per_server(name, permissions_of(hub_data, name), tools_of)
             if asked.get(name) is not None:
                 out.known[name] = set(asked[name])
     gate = gateway_defaults.GATE_NAME
-    if gate in held and gateway_defaults.is_single_entry(held[gate]) and on:
+    if gate in held and gateway_defaults.is_single_entry(held[gate]) and here(held[gate]) and on:
         grants, names = _single(hub_data, on, tools_of)
         out.grants |= grants
         out.known[gate] = names

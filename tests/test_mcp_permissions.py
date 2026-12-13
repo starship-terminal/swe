@@ -75,6 +75,16 @@ class PlanTest(unittest.TestCase):
         got = permissions.plan(data, True, ["api"], held, self.kinds)
         self.assertEqual(got.grants, {Grant("api", "get")})
 
+    def test_an_entry_at_another_port_than_the_gateways_gets_no_grant(self):
+        old = f"http://127.0.0.1:{PORT}"
+        held = {"api": {"url": f"{old}/mcp/api"}, "warp-gate": {"url": f"{old}/mcp"}}
+        data = hub(services={"api": {"reads": "allow", "writes": "allow"}})
+        here = permissions.plan(data, True, ["api"], held, self.kinds, port=PORT)
+        self.assertIn(Grant("api"), here.grants)
+        self.assertIn(Grant("warp-gate", "call_read_tool"), here.grants)
+        moved = permissions.plan(data, True, ["api"], held, self.kinds, port=PORT + 1)
+        self.assertEqual(moved.grants, set())
+
     def test_call_tool_is_never_granted(self):
         data = hub(mode="single", services={"api": {"reads": "allow", "writes": "allow"}})
         got = permissions.plan(data, True, ["api"], {"warp-gate": {"url": f"{URL}/mcp"}},
