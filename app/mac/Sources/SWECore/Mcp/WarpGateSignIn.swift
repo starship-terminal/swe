@@ -169,6 +169,13 @@ public struct WarpGateSignInResult: Decodable, Equatable, Sendable {
         public let title: String
         public let status: String
         public let detail: String?
+
+        public init(id: String, title: String, status: String, detail: String? = nil) {
+            self.id = id
+            self.title = title
+            self.status = status
+            self.detail = detail
+        }
     }
 
     public let state: String
@@ -421,7 +428,7 @@ public enum WarpGateAccount: Equatable, Sendable {
     case ended(WarpGateSignInRun)
 
     /// A button the section offers.
-    public enum Button: Equatable, Sendable {
+    public enum Button: Hashable, Sendable {
         case signIn, signInAgain, signOut, openPage, cancel, tryAgain
 
         public var title: String {

@@ -40,9 +40,13 @@ struct McpWarpGateView: View {
 
     @State private var query = ""
     @State private var category: WarpGateCategory?
+    @State private var signIn: WarpGateSignInFilter = .any
     @State private var connecting = false
     @State private var change: WarpGateChange?
     @State private var selected: WarpGateService?
+    /// The service whose sheet opens straight into its sign-in: a
+    /// catalogue card's or an on card's "Sign in".
+    @State private var signingIn: String?
     @State private var addingCustom = false
     /// Why a catalogue entry could not be added, by id: warp-gate's words,
     /// which name the step that failed and the log file.
@@ -51,15 +55,29 @@ struct McpWarpGateView: View {
     /// Adds a catalogue entry (a clone and a build, which can take
     /// minutes), then shows the preview of the sync that hands it to the
     /// harnesses.
+    ///
+    /// An entry warp-gate signs in to ("Sign in") is added without the
+    /// sign-in, then its sheet opens and runs it, so its steps show there;
+    /// the sync that hands it out is previewed once it is signed in.
     private func addBuiltin(_ entry: WarpGateCatalogueEntry) async {
         addErrors[entry.id] = nil
+        let signsIn = WarpGateCatalogueLine.of(entry).signsIn
         do {
-            let result = try await model.add(entry.id, title: entry.title, swe: app.swe)
+            let result = try await model.add(entry.id, title: entry.title, noSignIn: signsIn, swe: app.swe)
             await app.mcp.load(swe: app.swe, for: app.swePath)
-            if result.sync != nil { change = .syncService(service: entry.id, title: entry.title) }
+            if signsIn, let row = model.services?.services.first(where: { $0.id == entry.id }) {
+                open(row, signingIn: true)
+            } else if result.sync != nil {
+                change = .syncService(service: entry.id, title: entry.title)
+            }
         } catch {
             addErrors[entry.id] = error.localizedDescription
         }
+    }
+
+    private func open(_ service: WarpGateService, signingIn start: Bool = false) {
+        signingIn = start ? service.id : nil
+        selected = service
     }
 
     /// The hub's servers reached at a URL, from the grid's own read: swe
@@ -75,6 +93,7 @@ struct McpWarpGateView: View {
             loading: model.loading, servicesError: model.servicesError,
             applying: model.isWriting, syncOwed: model.syncOwed, owedNote: model.owed?.owedNote,
             reachedAtURL: reachedAtURL, addErrors: addErrors, query: $query, category: $category,
+            signIn: $signIn,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
                 finishSync: { change = .finishSync },
@@ -82,14 +101,15 @@ struct McpWarpGateView: View {
                 connect: { connecting = true },
                 addCustom: { addingCustom = true },
                 showPerHarness: showPerHarness,
-                open: { selected = $0 },
-                add: { await addBuiltin($0) }))
+                open: { open($0) },
+                add: { await addBuiltin($0) },
+                signIn: { open($0, signingIn: true) }))
         // The page reads the model when it appears, for both views.
         .cardSheet(isPresented: $connecting) {
             WarpGateConnectSheet(model: model) { change = $0 }
         }
         .cardSheet(item: $selected) { service in
-            WarpGateServiceSheet(initial: service, model: model) { change = $0 }
+            WarpGateServiceSheet(initial: service, model: model, startSignIn: signingIn == service.id) { change = $0 }
         }
         .cardSheet(isPresented: $addingCustom) {
             WarpGateAddCustomSheet(model: model) { name in
@@ -99,6 +119,20 @@ struct McpWarpGateView: View {
         // Modal: once confirm is pressed the sheet stays until the change
         // and its sync are over, so their result is never lost.
         .cardSheet(item: $change, modal: true) { WarpGateChangeSheet(change: $0, model: model) }
+        .task { await openDebugState() }
+    }
+
+    /// Debug builds only: the state `SWE_WG_STATE` names (`WarpGateDebug`).
+    private func openDebugState() async {
+        if let filter = WarpGateDebug.filter { signIn = filter }
+        guard let (id, start) = WarpGateDebug.sheet else { return }
+        for _ in 0..<300 {
+            if let row = model.services?.services.first(where: { $0.id == id }) {
+                open(row, signingIn: start)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 }
 
@@ -120,6 +154,9 @@ struct WarpGateBoardView: View {
         /// Adds a catalogue entry and returns what went wrong, if anything;
         /// nil leaves every entry reading "Set up by hand".
         var add: ((WarpGateCatalogueEntry) async -> Void)? = nil
+        /// Opens a service's sheet and runs its sign-in: an on card's
+        /// "Sign in". nil leaves the card without the button.
+        var signIn: ((WarpGateService) -> Void)? = nil
     }
 
     var phase: WarpGatePhase
@@ -139,6 +176,8 @@ struct WarpGateBoardView: View {
     var addErrors: [String: String] = [:]
     @Binding var query: String
     @Binding var category: WarpGateCategory?
+    /// The "Sign-in" dropdown beside the search field.
+    var signIn: Binding<WarpGateSignInFilter> = .constant(.any)
     var actions: Actions
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -149,11 +188,12 @@ struct WarpGateBoardView: View {
     private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration) }
 
     private var board: WarpGateBoard? {
-        services.map { WarpGateBoard.make($0, category: category, query: query, reachedAtURL: reachedAtURL) }
+        services.map { WarpGateBoard.make($0, category: category, query: query, reachedAtURL: reachedAtURL,
+                                          signIn: signIn.wrappedValue) }
     }
 
     private var filtering: Bool {
-        category != nil || !query.trimmingCharacters(in: .whitespaces).isEmpty
+        category != nil || signIn.wrappedValue != .any || !query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// With the switch off nothing runs through the gate, so the cards
@@ -184,6 +224,9 @@ struct WarpGateBoardView: View {
     @ViewBuilder private var listing: some View {
         HStack(spacing: 10) {
             SearchField(prompt: "Search services", text: $query)
+            SelectMenu(options: WarpGateSignInFilter.allCases.map { ($0, $0.title) }, selection: signIn, width: 168)
+                .accessibilityLabel("Sign-in")
+                .help("Show services by how they sign in")
             Button("Add custom service", systemImage: "plus") { actions.addCustom() }
                 .secondaryButton()
                 .fixedSize()
@@ -225,6 +268,7 @@ struct WarpGateBoardView: View {
             EmptyCard(text: "No services match", icon: "magnifyingglass", actionTitle: "Clear") {
                 query = ""
                 category = nil
+                signIn.wrappedValue = .any
             }
         } else {
             EmptyCard(text: "No services in the hub or the catalogue yet.", icon: "square.grid.2x2")
@@ -255,7 +299,8 @@ struct WarpGateBoardView: View {
             sectionTitle("On", count: board.on.count)
             LazyVGrid(columns: Self.columns, spacing: 10) {
                 ForEach(board.on) { service in
-                    WarpGateServiceCard(service: service, open: actions.open.map { open in { open(service) } })
+                    WarpGateServiceCard(service: service, open: actions.open.map { open in { open(service) } },
+                                        signIn: actions.signIn.map { signIn in { signIn(service) } })
                         .transition(.opacity)
                 }
             }
@@ -300,14 +345,17 @@ struct WarpGateBoardView: View {
     }
 
     /// A catalogue entry not in the hub: Add when swe can pull and build
-    /// it, else the reason it cannot be added.
+    /// it ("Sign in" for one warp-gate signs in to, which adds it and
+    /// signs in), else the reason it cannot be added. A hosted entry's
+    /// line names its developer and how it signs in.
     private func catalogueRow(_ entry: WarpGateCatalogueEntry) -> some View {
         let add = entry.addable ? actions.add : nil
+        let line = WarpGateCatalogueLine.of(entry)
         return CatalogueRow(logo: WarpGate.logoID(for: entry.id, icon: entry.icon),
                             letter: WarpGateIcon.letter(for: entry.title), name: entry.title,
-                            detail: WarpGateCategory.of(entry.category).title,
+                            detail: line.detail,
                             note: add == nil ? WarpGate.reason(entry.addable ? "manual" : entry.whyNot ?? "manual") : nil,
-                            working: "Adding") {
+                            working: "Adding", actionTitle: line.action) {
             await add?(entry)
         }
     }
@@ -524,6 +572,9 @@ struct WarpGateServiceCard: View {
 
     var service: WarpGateService
     var open: (() -> Void)?
+    /// A service marked for warp-gate's sign-in and not signed in offers
+    /// "Sign in" in place of its state.
+    var signIn: (() -> Void)? = nil
 
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -531,17 +582,32 @@ struct WarpGateServiceCard: View {
     private var line: WarpGateCardLine { .of(service) }
     private var mark: WarpGateStateMark { .of(service.state) }
 
+    private var offersSignIn: Bool { service.needsSignIn && signIn != nil }
+
     var body: some View {
-        if let open {
-            Button(action: open) { face }
-                .buttonStyle(.plain)
-                .focusRing(cornerRadius: Theme.blockRadius)
-                .accessibilityLabel("\(service.title), \(line.plain), \(mark.word)")
-                .accessibilityHint("Opens the service")
-        } else {
-            face
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(service.title), \(line.plain), \(mark.word)")
+        Group {
+            if let open {
+                Button(action: open) { face }
+                    .buttonStyle(.plain)
+                    .focusRing(cornerRadius: Theme.blockRadius)
+                    .accessibilityLabel("\(service.title), \(line.plain), \(mark.word)")
+                    .accessibilityHint("Opens the service")
+            } else {
+                face
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(service.title), \(line.plain), \(mark.word)")
+            }
+        }
+        // Beside the card's own button, not inside it, so it takes its
+        // own clicks.
+        .overlay(alignment: .trailing) {
+            if offersSignIn, let signIn {
+                Button("Sign in", action: signIn)
+                    .secondaryButton()
+                    .padding(.trailing, Self.padding)
+                    .accessibilityLabel("Sign in to \(service.title)")
+                    .transition(.opacity)
+            }
         }
     }
 
@@ -553,9 +619,14 @@ struct WarpGateServiceCard: View {
                 detail.lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                StateArrow(kind: mark.arrow)
-                Text(mark.word).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            if offersSignIn {
+                // The Sign in button sits here, over the card.
+                Color.clear.frame(width: 64, height: 1)
+            } else {
+                HStack(spacing: 6) {
+                    StateArrow(kind: mark.arrow)
+                    Text(mark.word).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                }
             }
         }
         .padding(.horizontal, Self.padding)
@@ -570,10 +641,13 @@ struct WarpGateServiceCard: View {
         .help(service.error ?? service.description)
     }
 
-    /// "24 tools · key saved", or "Needs" and the key names in the code font.
+    /// "24 tools · key saved", or "Needs" and the key names in the code
+    /// font, or "Not signed in" in the warning style.
     private var detail: Text {
         let words = Text(line.text).font(Theme.caption)
-        guard !line.keyNames.isEmpty else { return words.foregroundStyle(Theme.textMuted) }
+        guard !line.keyNames.isEmpty else {
+            return words.foregroundStyle(line.warning ? Theme.warningText : Theme.textMuted)
+        }
         let names = Text(line.keyNames.joined(separator: ", "))
             .font(Theme.font(size: 12, design: .monospaced))
         return Text("\(words) \(names)").foregroundStyle(Theme.warningText)
