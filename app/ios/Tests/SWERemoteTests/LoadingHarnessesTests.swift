@@ -74,4 +74,34 @@ final class LoadingHarnessesTests: XCTestCase {
         app.noteLoading(nil)
         XCTAssertFalse(app.sessionIsLoading("claude:a"))
     }
+
+    /// A hub that restarts answers 503 catalog_loading until it has read
+    /// something. What the last process said it had read no longer
+    /// holds: a key linked meanwhile reads loading, not gone.
+    @MainActor func testARestartedHubForgetsWhatTheLastOneHadRead() async {
+        let app = AppModel(hub: PairedHub(baseURL: URL(string: "http://127.0.0.1:8477")!,
+                                          credential: Credential(deviceId: "d", credential: "c", name: nil)))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RestartedHubStub.self]
+        app.clientSession = URLSession(configuration: config)
+        app.noteLoading([])
+        XCTAssertFalse(app.sessionIsLoading("claude:new"))
+        await app.refresh()
+        XCTAssertTrue(app.sessionIsLoading("claude:new"))
+    }
+}
+
+/// Every route answers as a hub that has just started.
+final class RestartedHubStub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        let body = #"{"error":{"code":"catalog_loading","message":"the hub is still reading its sessions; try again shortly"}}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }

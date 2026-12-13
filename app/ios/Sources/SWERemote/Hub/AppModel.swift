@@ -132,8 +132,13 @@ final class AppModel {
             // A hub that has just started and hasn't read its sessions
             // yet (503 catalog_loading): it is up, and what it listed
             // before still stands. Nothing changes; the next poll asks
-            // again, and a first load keeps saying it is loading.
-            if error.code == "catalog_loading" { return }
+            // again, and a first load keeps saying it is loading. What
+            // the last hub process said it had read no longer holds:
+            // task detail says loading until a list answers again.
+            if error.code == "catalog_loading" {
+                loadingHarnesses = nil
+                return
+            }
             if connection != .offline { connection = .offline }
             if loadError != error.message { loadError = error.message }
         } catch {

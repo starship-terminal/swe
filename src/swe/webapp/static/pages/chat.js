@@ -16,6 +16,8 @@
 const SessionChat = (() => {
   const chat = {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
+    // The row is asked for again while the hub hasn't read it yet.
+    rowTimer: null, rowTries: 0,
     stream: null, retryTimer: null, retries: 0,
     // Events held while a resync reads the transcript again, or null.
     held: null,
@@ -2079,6 +2081,7 @@ const SessionChat = (() => {
     if (!card) return;
     card.innerHTML = `<p class="error">${esc(message)}</p>`;
     card.classList.remove("hidden");
+    delete card.dataset.rowLoading;
   }
 
   /* ------------------------------------------------------------ ownership */
@@ -3416,6 +3419,13 @@ const SessionChat = (() => {
     const { status, data, row, machine } = await fetchRow(chat.key);
     if (gen !== chat.gen) return;
     if (status === 401) return status;
+    // A hub that hasn't read this session's harness yet (a restart):
+    // the row comes once it has, so the caller asks again.
+    if (status === 503 && data && data.error && data.error.code === "catalog_loading") {
+      showError("The hub is still reading its sessions. This chat fills in once it has.");
+      $("chat-error").dataset.rowLoading = "1";
+      return "loading";
+    }
     if (status === 404 || (status === 200 && data && !row)) {
       showError("This session isn't in the hub's catalog. It may have ended, or its machine may be offline.");
       return 404;
@@ -3426,11 +3436,37 @@ const SessionChat = (() => {
     }
     chat.row = Object.assign({}, chat.row || {}, row, machine && machine.name ? { machine: machine.name } : {});
     chat.rowKnown = true;
+    const card = $("chat-error");
+    if (card && card.dataset.rowLoading) {
+      card.classList.add("hidden");
+      delete card.dataset.rowLoading;
+    }
     unreadHook("seen", chat.key, row.last_active_at);
     updateOwnership();
     // The folder is known now: absolute page paths become previewable.
     repaintPreviewButtons();
     return 200;
+  }
+
+  /* The row a hub still reading answered `loading` for, asked for again
+   * after 2 s, then 4, 8, 16 and every 30 s while this chat stays open
+   * (the hub gives up on a harness after 10 minutes). Once it lands, the
+   * reads the open skipped without it run. A stream reconnect may read
+   * the row first; this still finishes the open. */
+  const ROW_RETRY_MS = [2000, 4000, 8000, 16000, 30000];
+  function retryRowWhileLoading(gen, rowGiven) {
+    clearTimeout(chat.rowTimer);
+    const delay = ROW_RETRY_MS[Math.min(chat.rowTries, ROW_RETRY_MS.length - 1)];
+    chat.rowTries++;
+    chat.rowTimer = setTimeout(async () => {
+      if (gen !== chat.gen) return;
+      const status = await loadRow(gen);
+      if (gen !== chat.gen) return;
+      if (status === "loading") { retryRowWhileLoading(gen, rowGiven); return; }
+      if (status !== 200 || isMirrored()) return;
+      if (!rowGiven) warmCommands();
+      loadQueue(gen);
+    }, delay);
   }
 
   function mirroredEmptyHtml() {
@@ -3527,6 +3563,10 @@ const SessionChat = (() => {
       return;
     }
     if (rowStatus === 404) { setConn("err"); return; }
+    if (rowStatus === "loading") {
+      chat.rowTries = 0;
+      retryRowWhileLoading(gen, rowGiven);
+    }
     if (isMirrored()) return;
     // The stream starts after the last message backfill showed, so an
     // approval asked or a result reported since is replayed into view. A
@@ -3545,6 +3585,8 @@ const SessionChat = (() => {
 
   function close() {
     chat.gen++;
+    clearTimeout(chat.rowTimer);
+    chat.rowTimer = null;
     chat.held = null;
     closeStream();
     if (chat.key) unreadHook("closed", chat.key);

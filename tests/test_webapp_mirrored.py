@@ -340,6 +340,53 @@ class TestMirroredChat(unittest.TestCase):
         for unused in ("/queue", "/v1/inbox", "/commands", "stream "):
             self.assertFalse(any(unused in a for a in out), (unused, out))
 
+    def test_a_chat_opened_while_the_hub_is_reading_fills_in_once_it_has(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let reading = true, retry = null;
+            const row = { key: "claude:s1", ownership: "attached", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return reading
+                ? { status: 503, data: { error: { code: "catalog_loading", message: "the hub is still reading its sessions; try again shortly" } } }
+                : { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            // The stream stays connecting: its own retries are not under test.
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            const card = ids['chat-error'];
+            const before = { known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
+              error: card.classList.contains('hidden') ? '' : card.innerHTML, retrying: !!retry,
+              queue: asked.filter((a) => a.includes('/queue')).length };
+            reading = false;
+            await retry();
+            await tick();
+            return { before, known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
+              errorHidden: card.classList.contains('hidden'),
+              queue: asked.filter((a) => a.includes('/queue')).length };""")
+        self.assertFalse(out["before"]["known"])
+        self.assertEqual(out["before"]["placeholder"], "Loading…")
+        self.assertIn("still reading its sessions", out["before"]["error"])
+        self.assertTrue(out["before"]["retrying"])
+        self.assertEqual(out["before"]["queue"], 0)
+        self.assertTrue(out["known"])
+        self.assertEqual(out["placeholder"], "Message the session")
+        self.assertTrue(out["errorHidden"])
+        self.assertEqual(out["queue"], 1)
+
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
             T.chat.row = { mirrored: true, attachable: true, ownership: "observed" };
