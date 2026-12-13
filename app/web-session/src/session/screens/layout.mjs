@@ -161,6 +161,8 @@ try {
     const g = JSON.parse(plan);
     const states = [...g.trays.flatMap((tray) => g.requests.map((request) => [tray, request, g.drafts])), ...g.extra];
     const d = new Set();
+    // Cells where a part is taller than the whole area above the bar (it can only be reached by scrolling).
+    const short = new Set();
     for (const [tray, request, drafts] of states) {
       const state = `${request}-${tray}`;
       if (wanted.length > 0 && !wanted.includes(state)) continue;
@@ -186,6 +188,7 @@ try {
         for (const cell of cells) {
           const name = `${state} ${width}x${height} kb${cell.kb} safe${cell.safe} draft-${cell.draft ?? "kept"} font${cell.font}`;
           if (cell.scrolls) d.add(name);
+          if (cell.short?.length > 0) short.add(`${name}: ${cell.short.join(", ")}`);
           if (cell.ok) passed++;
           else {
             failed++;
@@ -197,6 +200,7 @@ try {
       }
     }
     console.log(`rule D (the area above the bar scrolls) in ${d.size} cells${d.size > 0 ? `:\n  ${[...d].join("\n  ")}` : ""}`);
+    console.log(`too short to hold a part whole (reached by scrolling) in ${short.size} cells${short.size > 0 ? `:\n  ${[...short].join("\n  ")}` : ""}`);
   }
   console.log(`Chrome: ${passed} passed, ${failed} failed`);
   socket.close();

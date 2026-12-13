@@ -236,11 +236,13 @@ window.__layout = {
       const strip = document.querySelector("[data-tray] button[aria-controls]");
       return [stack?.getAttribute("style"), stack?.getAttribute("data-room"), strip?.getAttribute("aria-expanded"), document.querySelector("#sv-queue-list")?.getBoundingClientRect().height, document.querySelector("[data-composer-above]")?.getBoundingClientRect().height].join("|");
     };
+    // Stable for two looks in a row, 80 ms apart: longer than the room's own second look after a change (120 ms).
     let last = look();
-    for (let i = 0; i < 16; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+    let same = 0;
+    for (let i = 0; i < 20 && same < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
       const now = look();
-      if (now === last) return;
+      same = now === last ? same + 1 : 0;
       last = now;
     }
   },
@@ -304,7 +306,16 @@ window.__layout = {
     // B: every answer whole (in D too). With an editor open in a room too short for both (D), the editor comes first and
     // the answers must be reachable by scrolling, which a scroll area holding them is.
     const answers = Array.from(document.querySelectorAll("[data-dock-answers] [data-option]"));
-    if (!(scrolls && typing)) for (const a of answers) need(a, "answer");
+    // What cannot be: in D, a part taller than the whole area above the bar cannot be in view whole. It is then owed only to
+    // be in the area (reachable by scrolling), and the cell says so (`short`): a 320x568 view with the keyboard up and a
+    // 20 px font, a menu open over a request on a short phone.
+    const short = [];
+    const fitsArea = (first, last) => !scrolls || last.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= above.clientHeight + 0.5;
+    // At rest the area shows its bottom: the dock's own bottom (its padding and border under the answers) is in what must fit.
+    const dockBox = document.querySelector("[data-dock]");
+    const answersFit = answers.length === 0 || dockBox === null || fitsArea(answers[0], dockBox);
+    if (!answersFit) short.push("answers");
+    if (!(scrolls && typing) && answersFit) for (const a of answers) need(a, "answer");
     // A: the bar's control row (send or queue, and attach) whole above the keyboard, and a line of the box.
     for (const el of [document.querySelector("form[aria-label='Composer'] button[aria-label='Send message'], form[aria-label='Composer'] button[aria-label='Queue message']"), Array.from(document.querySelectorAll("button[aria-label='Attach']")).find((b) => b.getClientRects().length > 0)]) {
       if (el !== null && el !== undefined) need(el, "control", false);
@@ -314,8 +325,16 @@ window.__layout = {
       const r = box.getBoundingClientRect();
       if (!(r.height >= 30 && r.top >= header - 0.5 && r.bottom <= limit + 0.5)) fails.push(`box ${Math.round(r.top)}..${Math.round(r.bottom)} h=${Math.round(r.height)}`);
     }
-    // B: the heading whole, and a question keeps one whole choice (in D too; a menu the person opened may take them).
-    if (!(scrolls && (menuOpen || typing))) {
+    // B: the heading whole, and a question keeps one whole choice (in D too; a menu the person opened, or an editor being
+    // typed in, may take them). In D the heading is owed only where it can be: when the dock from its heading to its answers
+    // fits the area above the bar at all (a 320x568 view with the keyboard up and a 20 px font has no such room).
+    const dockEl = document.querySelector("[data-dock]");
+    const headingFits = dockEl === null || !scrolls || (() => {
+      const h = dockEl.querySelector("[data-dock-heading]").getBoundingClientRect();
+      return dockEl.getBoundingClientRect().bottom - h.top <= above.clientHeight + 0.5;
+    })();
+    if (!headingFits) short.push("heading");
+    if (!(scrolls && (menuOpen || typing)) && headingFits) {
       const heading = document.querySelector("[data-dock-heading]");
       if (heading !== null) need(heading, "heading");
       const choices = Array.from(document.querySelectorAll("[data-choices] [data-option]"));
@@ -324,8 +343,10 @@ window.__layout = {
     // 1: an editor open in the tray, whole with its Save and Cancel.
     if (typing) {
       const row = editor.closest("[data-queued]");
-      need(editor, "editor");
-      for (const b of Array.from(row.querySelectorAll("button"))) if (b.getClientRects().length > 0) need(b, "editor button");
+      if (fitsArea(row, row)) {
+        need(editor, "editor");
+        for (const b of Array.from(row.querySelectorAll("button"))) if (b.getClientRects().length > 0) need(b, "editor button");
+      } else short.push("editor");
     }
     if (scrolls && !/(auto|scroll)/.test(getComputedStyle(above).overflowY)) fails.push("overflows without scrolling");
     // A: nothing the composer draws is under the header, and room.ts's own reckoning agrees with what is drawn (it said the
@@ -353,6 +374,6 @@ window.__layout = {
     }
     const doc = document.documentElement;
     if (doc.scrollHeight > doc.clientHeight + 1 || window.scrollY !== 0) fails.push(`document scrolls ${doc.scrollHeight}/${doc.clientHeight} y=${window.scrollY}`);
-    return { ok: fails.length === 0, scrolls, typing, fails, answers: answers.map((a) => `${name(a)}@${Math.round(a.getBoundingClientRect().top)}`).join(",") };
+    return { ok: fails.length === 0, scrolls, typing, short, fails, answers: answers.map((a) => `${name(a)}@${Math.round(a.getBoundingClientRect().top)}`).join(",") };
   },
 };

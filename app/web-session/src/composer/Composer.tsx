@@ -118,6 +118,7 @@ function useRoom(
   applied.current = fit;
   const measure = useRef<() => void>(() => {});
   const stripSeen = useRef(0);
+  const textSeen = useRef(0);
   measure.current = () => {
     const host = refs.host.current;
     const stack = refs.stack.current;
@@ -154,6 +155,10 @@ function useRoom(
     const listMin = editRow !== null && list !== null && list !== undefined ? editRow.offsetHeight + parseFloat(getComputedStyle(list).paddingBottom) + parseFloat(getComputedStyle(list).paddingTop) : 0;
     const choice = text?.querySelector<HTMLElement>("[data-choices] [data-option]");
     const choiceEnd = text !== null && text !== undefined && choice !== null && choice !== undefined ? choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 0.25 * rem : 0;
+    // A question's least, when everything else has given way: one whole choice (the text then scrolls to it), not the prompt.
+    const choiceAlone = choice !== null && choice !== undefined ? choice.offsetHeight + 0.5 * rem : 0;
+    // The text's own height; while it is not drawn (it gave way entirely), as it was when last drawn.
+    if (text !== null && text !== undefined && text.getClientRects().length > 0) textSeen.current = text.scrollHeight;
     const wide = window.matchMedia?.("(min-width: 640px)").matches === true;
     // The bar's second row (a round button and the row's gap), in what was measured unless the bar is on one row now.
     const button = stack.querySelector<HTMLElement>("form[aria-label='Composer'] button[aria-label='Send message'], form[aria-label='Composer'] button[aria-label='Queue message']");
@@ -163,10 +168,10 @@ function useRoom(
         room,
         fixed: total - (text?.offsetHeight ?? 0) - box.offsetHeight - listShown - stripShown + (applied.current.compactBar ? barRow : 0),
         request: text !== null,
-        text: text?.scrollHeight ?? 0,
+        text: text === null ? 0 : textSeen.current,
         // About a line of prose (its top margin and a line), or one whole choice; at the least, nothing of prose.
         textMin: choiceEnd > 0 ? choiceEnd : 1.875 * rem,
-        textFloor: choiceEnd,
+        textFloor: choiceAlone,
         textCap: (text?.closest("[data-dock-kind=plan]") !== null && wide ? 12 : 10) * rem,
         box: box.scrollHeight,
         boxMin: parseFloat(getComputedStyle(box).minHeight) || 2.25 * rem,
@@ -184,6 +189,12 @@ function useRoom(
     stack.style.setProperty("--sv-box-max", `${Math.floor(result.box)}px`);
     stack.style.setProperty("--sv-list-max", `${Math.floor(result.list)}px`);
     stack.setAttribute("data-room", result.overflow ? "overflow" : "fits");
+    // The request's prose gave way entirely: its area is not drawn (and what is in it, a Details button, is out of the tab
+    // order) until there is room again. A question's text never does: it scrolls to its first choice instead.
+    stack.toggleAttribute("data-text-none", text !== null && result.text < 1);
+    if (text !== null && choice !== null && choice !== undefined && result.text < choiceEnd) {
+      text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
+    }
     // The row being edited in view: in its list (which may be scrolled to another row), and, when the room is too short for
     // everything (rule D), in the area above the bar, whose resting place is otherwise its bottom (the answers). The person is
     // typing there. Only these two scroll areas move, never the page.
@@ -218,7 +229,7 @@ function useRoom(
       if (retry.current === null) retry.current = setTimeout(() => {
         retry.current = null;
         measure.current();
-      }, 300);
+      }, 120);
       return;
     }
     flips.current = [...flips.current.slice(-1), { key, at: now, where }];
@@ -644,13 +655,13 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
         {/* In the stack, between what is above the bar and the bar: it does not cover a request that is waiting (the dock
             makes room and stays in view) or the draft (a draft of several lines has its first line level with the button). */}
         {menu === "send" ? (
-          <div className="flex min-h-16 items-start justify-end overflow-y-auto" data-send-menu>
+          <div className="flex min-h-10 items-start justify-end overflow-y-auto" data-send-menu>
             <Menu items={sendItems} label="Send options" onClose={closeMenu} placement="inline" />
           </div>
         ) : null}
         {/* The attach menu too: in the stack, so it covers neither a waiting request's answers nor anything above the view. */}
         {menu === "attach" ? (
-          <div className="flex min-h-16 items-start justify-start overflow-y-auto" data-attach-menu>
+          <div className="flex min-h-10 items-start justify-start overflow-y-auto" data-attach-menu>
             <Menu items={attachItems} label="Attach" onClose={closeMenu} placement="inline" />
           </div>
         ) : null}

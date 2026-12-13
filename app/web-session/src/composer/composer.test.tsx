@@ -564,7 +564,7 @@ describe("while a reply is in progress", () => {
     const above = q(m.el, "[data-composer-above]") as HTMLElement;
     expect(above.className).toContain("flex-col-reverse");
     expect(wrapper.className).toContain("overflow-y-auto");
-    expect(wrapper.className).toContain("min-h-16");
+    expect(wrapper.className).toContain("min-h-10");
   });
 
   it("does not open the menu on a short press", async () => {

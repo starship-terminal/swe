@@ -78,6 +78,11 @@
   max-height: var(--sv-text-max);
 }
 
+/* The request's prose gave way entirely (room.ts): not drawn, so nothing in it can take the focus at no height. */
+.swe-sv [data-room][data-text-none] [data-dock-text] {
+  display: none;
+}
+
 .swe-sv [data-room] .sv-box {
   max-height: var(--sv-box-max);
 }

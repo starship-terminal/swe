@@ -156,6 +156,7 @@ final class Runner: NSObject {
     var failures = 0
 
     var ruleD: [String] = []
+    var short: [String] = []
 
     /** The grid as layout-checks.js lists it: its sizes, insets, drafts and fonts, and every state with its drafts. */
     func readGrid() async -> (sizes: [[Double]], insets: String, fonts: String, states: [(String, String, String)])? {
@@ -201,6 +202,7 @@ final class Runner: NSObject {
                 for cell in cells {
                     let name = "\(state) \(Int(s[0]))x\(Int(s[1])) kb\(cell["kb"] ?? 0) safe\(cell["safe"] ?? 0) draft-\(cell["draft"] as? String ?? "kept") font\(cell["font"] ?? 16)"
                     if cell["scrolls"] as? Bool == true { ruleD.append(name) }
+                    if let parts = cell["short"] as? [String], !parts.isEmpty { short.append("\(name): \(parts.joined(separator: ", "))") }
                     if cell["ok"] as? Bool == true { passed += 1 } else {
                         failures += 1
                         any = true
@@ -256,7 +258,9 @@ Task { @MainActor in
         let passed = runners.reduce(0) { $0 + $1.passed }
         let failures = runners.reduce(0) { $0 + $1.failures }
         let ruleD = runners.flatMap(\.ruleD).sorted()
+        let short = runners.flatMap(\.short).sorted()
         print("rule D (the area above the bar scrolls) in \(ruleD.count) cells\(ruleD.isEmpty ? "" : ":\n  " + ruleD.joined(separator: "\n  "))")
+        print("too short to hold a part whole (reached by scrolling) in \(short.count) cells\(short.isEmpty ? "" : ":\n  " + short.joined(separator: "\n  "))")
         print("WebKit: \(passed) passed, \(failures) failed")
         exit(failures > 0 ? 1 : 0)
     }
