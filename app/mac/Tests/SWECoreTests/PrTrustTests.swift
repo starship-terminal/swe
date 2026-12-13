@@ -154,4 +154,80 @@ private func harness(_ name: String = "claude", display: String = "Claude Code")
             #expect(PrTrust.message(ask).hasPrefix("SWE couldn't read o/a#7"))
         }
     }
+
+    private let worktree = "\"repo\":\"o/a\",\"pr\":7,\"path\":\"/x/o__a-pr7\",\"head\":\"abc\",\"created\":true,\"error\":null"
+    private let viewCall = ["gh", "pr", "view", "7", "--repo=o/a", "--json"]
+    private let worktreeCall = ["gh", "pr", "worktree", "7", "--repo=o/a", "--json"]
+
+    @Test func aTrustedPrIsReadThenCheckedOut() async throws {
+        let runner = router(["gh pr view 7 --repo=o/a --json": view("\"checkout_trusted\":true"),
+                             "gh pr worktree 7 --repo=o/a --json": worktree])
+        let model = GitHubModel()
+        let path = await model.prSessionCheckout(repo: "o/a", pr: 7, harness: try harness(),
+                                                 swe: SweClient(runner: runner))
+        #expect(path == "/x/o__a-pr7")
+        #expect(model.prSessionAsk == nil)
+        // The read comes first, and nothing else runs.
+        #expect(runner.calls == [viewCall, worktreeCall])
+    }
+
+    @Test func anUntrustedPrGetsNoCheckoutUntilOpenAnyway() async throws {
+        let runner = router(["gh pr view 7 --repo=o/a --json": view("\"checkout_trusted\":false"),
+                             "gh pr worktree 7 --repo=o/a --json": worktree])
+        let swe = SweClient(runner: runner)
+        let model = GitHubModel()
+        #expect(await model.prSessionCheckout(repo: "o/a", pr: 7, harness: try harness(), swe: swe) == nil)
+        #expect(runner.calls == [viewCall])
+        let ask = try #require(model.prSessionAsk)
+
+        // The alert going away clears the slot, possibly before the
+        // button's action runs: Open anyway still gets its checkout.
+        model.prSessionAsk = nil
+        #expect(await model.prSessionCheckout(confirming: ask, swe: swe) == "/x/o__a-pr7")
+        #expect(runner.calls == [viewCall, worktreeCall])
+        // Once: the same ask can't open it a second time.
+        #expect(await model.prSessionCheckout(confirming: ask, swe: swe) == nil)
+        #expect(runner.calls.count == 2)
+    }
+
+    @Test func openAnywayIsHonouredOnlyForTheAskTheModelRaised() async throws {
+        let runner = router(["gh pr view 7 --repo=o/a --json": view("\"checkout_trusted\":false"),
+                             "gh pr worktree 7 --repo=o/a --json": worktree,
+                             "gh pr worktree 8 --repo=o/a --json": worktree])
+        let swe = SweClient(runner: runner)
+        let model = GitHubModel()
+        // Nothing was asked: a made-up ask opens nothing.
+        let made = PrSessionAsk(repo: "o/a", number: 7, harness: try harness(), pr: nil)
+        #expect(await model.prSessionCheckout(confirming: made, swe: swe) == nil)
+        #expect(runner.calls.isEmpty)
+        // Asked about #7 with Claude Code: another PR, or another
+        // harness, is not what the user said yes to.
+        _ = await model.prSessionCheckout(repo: "o/a", pr: 7, harness: try harness(), swe: swe)
+        let raised = try #require(model.prSessionAsk)
+        let otherPr = PrSessionAsk(repo: "o/a", number: 8, harness: raised.harness, pr: raised.pr)
+        let otherHarness = PrSessionAsk(repo: "o/a", number: 7, harness: try harness("codex", display: "Codex"),
+                                        pr: raised.pr)
+        #expect(await model.prSessionCheckout(confirming: otherPr, swe: swe) == nil)
+        #expect(await model.prSessionCheckout(confirming: otherHarness, swe: swe) == nil)
+        #expect(!runner.calls.contains { $0.contains("worktree") })
+    }
+
+    @Test func aSecondAskNeverReplacesTheOneOnScreen() async throws {
+        // #7's alert is up when #8's read lands untrusted.
+        let eight = "\(env),\"repo\":\"o/a\",\"status\":\"ok\",\"pr\":"
+            + detail("\"checkout_trusted\":false").replacingOccurrences(of: "\"number\":7", with: "\"number\":8")
+        let runner = router(["gh pr view 7 --repo=o/a --json": view("\"checkout_trusted\":false"),
+                             "gh pr view 8 --repo=o/a --json": eight,
+                             "gh pr worktree 8 --repo=o/a --json": worktree])
+        let swe = SweClient(runner: runner)
+        let model = GitHubModel()
+        _ = await model.prSessionCheckout(repo: "o/a", pr: 7, harness: try harness(), swe: swe)
+        let shown = try #require(model.prSessionAsk)
+        #expect(await model.prSessionCheckout(repo: "o/a", pr: 8, harness: try harness(), swe: swe) == nil)
+        #expect(model.prSessionAsk == shown)
+        // And the dropped ask can't be confirmed in its place.
+        let dropped = PrSessionAsk(repo: "o/a", number: 8, harness: shown.harness, pr: nil)
+        #expect(await model.prSessionCheckout(confirming: dropped, swe: swe) == nil)
+        #expect(!runner.calls.contains { $0.contains("worktree") })
+    }
 }

@@ -38,8 +38,10 @@ struct TaskDetailPage: View {
     /// doesn't trust: what the hub read, nil for a PR it couldn't read.
     @State private var trustAsk: TrustAsk?
 
-    /// One confirm: the PR as read when Start was pressed.
+    /// One confirm: the PR it is about, as read when Start was pressed.
     private struct TrustAsk {
+        let repo: String
+        let number: Int
         let source: PrTrust.Source?
     }
 
@@ -292,17 +294,17 @@ struct TaskDetailPage: View {
         .alert(PrTrust.title(trustAsk?.source),
                isPresented: Binding(get: { trustAsk != nil },
                                     set: { if !$0 { trustAsk = nil } }),
-               presenting: trustAsk) { _ in
+               presenting: trustAsk) { ask in
             Button(PrTrust.confirmButton, role: .destructive) {
+                // The owner's word is for the PR the confirm named.
+                guard task.kind == "pull", task.repo == ask.repo, task.number == ask.number else { return }
                 launchTask = Task { await start(task, trustCheckout: true) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
-            if let repo = task.repo, let number = task.number {
-                Text(PrTrust.message(repo: repo, number: number, source: ask.source,
-                                     harness: pickedHarness?.displayName ?? harness ?? "The harness",
-                                     place: .hub(model.machine)))
-            }
+            Text(PrTrust.message(repo: ask.repo, number: ask.number, source: ask.source,
+                                 harness: pickedHarness?.displayName ?? harness ?? "The harness",
+                                 place: .hub(model.machine)))
         }
     }
 
@@ -374,7 +376,7 @@ struct TaskDetailPage: View {
         }
         guard !Task.isCancelled else { return }
         if PrTrust.asks(source) {
-            trustAsk = TrustAsk(source: source)
+            trustAsk = TrustAsk(repo: repo, number: number, source: source)
         } else {
             await start(task, trustCheckout: false)
         }

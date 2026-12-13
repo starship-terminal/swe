@@ -514,6 +514,30 @@ fetchRoutes.push(
   out.failedReadAsks = d._html.includes("gh-trust") && written() === sent;
   pull.status = 200;
 
+  // Start pressed while the trust read is still in flight waits for
+  // it: nothing is posted, and the untrusted answer brings the confirm.
+  const before = written();
+  pull.data.pr = fork();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const direct = globalThis.api;
+  globalThis.api = async (path) => {
+    if (path.startsWith("/v1/pulls/")) await held;
+    return direct(path);
+  };
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.waitsForRead = text().includes("Checking the pull request…") && !d._html.includes("gh-trust")
+    && written() === before;
+  q("#gh-session-start") && q("#gh-session-start").onclick && q("#gh-session-start").onclick();
+  await tick();
+  out.secondStartWhileChecking = written() === before;
+  release();
+  await tick();
+  out.readLandsThenAsks = d._html.includes("gh-trust") && written() === before;
+  globalThis.api = direct;
+
   // The hub's own check wins: a PR the panel read as trusted that the
   // launch route refuses shows the note, and the next Start asks.
   pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
@@ -612,6 +636,26 @@ fetchRoutes.push(
   await tick();
   out.unreadAsks = asking() && opens().length === 2
     && text().includes("SWE couldn't read o/r#7 to check where its code comes from");
+
+  // The hub's own check wins. The panel read the PR as trusted, the
+  // open settles failed, and the PR is a fork's by the next Start: it
+  // reads again, past the hub's cache, and asks.
+  pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
+  await reopen("github:pull:o/r:7");
+  const launches = apiAnswers.find(([p]) => p === "/v1/launches/");
+  launches[1] = { status: 200, data: { state: "failed", note: "Not started: o/r#7 comes from a fork." } };
+  const sentBefore = opens().length;
+  el("tk-new-start").onclick();
+  await tick();
+  out.failedShown = !asking() && opens().length === sentBefore + 1
+    && text().includes("The session didn't start: Not started: o/r#7 comes from a fork.");
+  pull.data.pr = fork();
+  apiPaths.length = 0;
+  el("tk-new-start").onclick();
+  await tick();
+  out.failedThenRereads = apiPaths.includes("/v1/pulls/o/r/7?refresh=1");
+  out.failedThenAsks = asking() && opens().length === sentBefore + 1;
+  launches[1] = { status: 200, data: { state: "untracked" } };
 
   // An issue resolves on a branch of the repo: no PR read, no confirm.
   apiPaths.length = 0;
@@ -1174,6 +1218,9 @@ class TestLaunchModelMenu(unittest.TestCase):
         self.assertTrue(out["oldHubAsks"], "a hub too old to say reads as untrusted")
         self.assertTrue(out["unreadWords"])
         self.assertTrue(out["failedReadAsks"], "a failed read asks")
+        self.assertTrue(out["waitsForRead"], "Start before the read lands posts nothing")
+        self.assertTrue(out["secondStartWhileChecking"], "a second Start while checking posts nothing")
+        self.assertTrue(out["readLandsThenAsks"], "the read landing untrusted brings the confirm")
         self.assertTrue(out["refusalShown"], "the hub's 409 note shows")
         self.assertTrue(out["refusedThenAsks"], "after the hub's refusal the next Start asks")
         self.assertTrue(out["bothNamed"], "the author and the fork's owner are both named")
@@ -1184,6 +1231,9 @@ class TestLaunchModelMenu(unittest.TestCase):
         self.assert_trust_confirm(out)
         self.assertEqual(out["anywayBody"], [True, "claude"],
                          "only Open anyway sends trust_checkout: true")
+        self.assertTrue(out["failedShown"], "a failed launch shows the hub's note")
+        self.assertTrue(out["failedThenRereads"], "the next Start reads the PR again, past the cache")
+        self.assertTrue(out["failedThenAsks"], "and asks when the PR is no longer trusted")
         self.assertTrue(out["issueNoRead"], "an issue task never reads a PR")
         self.assertTrue(out["issueStarts"], "an issue starts as it always did")
 

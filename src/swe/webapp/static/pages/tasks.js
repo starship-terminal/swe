@@ -686,8 +686,10 @@
       let trust = x.trust;
       if (!trust) {
         say({ phase: "Checking the pull request…", error: null, note: null });
-        trust = await (x.trustRead || GhUI.pullTrust(t.repo, t.ref));
+        // No read in hand: the last launch failed, so read afresh.
+        trust = await (x.trustRead || GhUI.pullTrust(t.repo, t.ref, true));
         if (!alive()) return;
+        x.trust = trust;
       }
       if (trust.asks) {
         say({ phase: null, error: null, note: null, asking: true });
@@ -708,7 +710,12 @@
       : await GhUI.post("/v1/issues/resolve", { ...body, repo: t.repo, number: Number(t.ref) });
     if (!alive()) return;
     const id = launched.data && launched.data.launch_id;
+    // A pull launch that fails may be the hub's own trust check saying
+    // no (the open route settles that as a failed launch): the next
+    // Start reads the PR again instead of trusting the old answer.
+    const retrust = () => { if (t.kind === "pull") { x.trust = null; x.trustRead = null; } };
     if ((launched.status !== 202 && launched.status !== 200) || !id) {
+      retrust();
       return say({ phase: null, error: launched.status === 401
         ? CREDENTIAL_REFUSED
         : GhUI.failMessage(launched.status, launched.data) });
@@ -725,6 +732,7 @@
           note: "Started. SWE can't read this harness's sessions yet, so there's no chat to open. It keeps running under tmux on the hub." });
       }
       if (launch.state === "failed") {
+        retrust();
         return say({ phase: null, error: launch.note ? `The session didn't start: ${launch.note}` : "The session didn't start." });
       }
       if (polls === LAUNCH_POLLS) break;

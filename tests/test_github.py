@@ -1629,6 +1629,26 @@ class TestCommands(unittest.TestCase):
                     association=association, **fork,
                     headRepositoryOwner={"login": owner}), want)
 
+    def test_pr_view_json_another_repos_pr_is_untrusted(self):
+        # `swe gh pr view <url> --repo=o/r` reads the URL's repo: a
+        # detail that names another repo (or number) never borrows
+        # o/r#7's trust, not even as a same-repo branch.
+        elsewhere = {"url": "https://github.com/x/y/pull/7"}
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", isCrossRepository=False, **elsewhere), False)
+        calls = []
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", calls=calls, isCrossRepository=True,
+            headRepositoryOwner={"login": "octocat"}, **elsewhere), False)
+        self.assertFalse([c for c in calls if " api " in f" {c} "], calls)
+        self.assertIs(self._pr_view_trust(
+            association="OWNER", isCrossRepository=False,
+            url="https://github.com/o/r/pull/8"), False)
+        # The repo's name ignores case, as GitHub's does.
+        self.assertIs(self._pr_view_trust(
+            isCrossRepository=False,
+            url="https://github.com/O/R/pull/7"), True)
+
     def test_pr_view_json_unknown_fork_state_is_untrusted(self):
         # gh gave no isCrossRepository: the association is read, and a
         # stranger stays untrusted.

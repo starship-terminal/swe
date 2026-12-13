@@ -16,6 +16,7 @@ repo, or a trusted author whose own fork holds it.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from swe.github import cli as ghcli
@@ -125,13 +126,26 @@ def view_trusted(repo: str, detail: dict | None) -> bool:
     A head branch in the base repo is trusted whoever wrote it, so the
     author's association (one more REST read) is fetched only for a PR
     that is, or may be, a fork's. A failed read leaves it untrusted.
+
+    ``swe gh pr view <url> --repo=R`` reads the URL's repo whatever
+    ``R`` says, so a detail whose own ``url`` names another repo than
+    ``repo`` is untrusted: the flag would describe a PR the caller did
+    not ask about, and the association read would be another PR's.
     """
     if not isinstance(detail, dict):
+        return False
+    named = _PR_URL.match(str(detail.get("url") or ""))
+    if named and (named.group(1).lower() != repo.lower()
+                  or named.group(2) != str(detail.get("number"))):
         return False
     if detail.get("cross_repository") is False:
         return True
     association = author_association(repo, detail.get("number"))
     return checkout_trusted({**detail, "association": association})
+
+
+# A pull request's page: ``https://<host>/<owner>/<repo>/pull/<n>``.
+_PR_URL = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/pull/(\d+)(?:[/?#].*)?$")
 
 
 def _same_login(author, head_owner) -> bool:

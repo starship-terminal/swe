@@ -460,13 +460,14 @@ const GhUI = (() => {
    * /v1/pulls/<o>/<r>/<n>`` says which in ``checkout_trusted``.
    * ``{asks, pr}``: ``asks`` unless the hub answered true, so a read
    * that fails, a PR gh couldn't read (``pr`` null) and a hub too old
-   * to say all ask. */
-  async function pullTrust(repo, number) {
+   * to say all ask. ``refresh`` reads past the hub's minute cache, for
+   * a retry after a launch the hub refused. */
+  async function pullTrust(repo, number, refresh = false) {
     const [owner, name] = String(repo || "/").split("/", 2);
     let pr = null;
     try {
       const { status, data } = await api(
-        `/v1/pulls/${encodeURIComponent(owner)}/${encodeURIComponent(name || "")}/${encodeURIComponent(number)}`);
+        `/v1/pulls/${encodeURIComponent(owner)}/${encodeURIComponent(name || "")}/${encodeURIComponent(number)}${refresh ? "?refresh=1" : ""}`);
       if (status === 200 && data && data.pr) pr = data.pr;
     } catch (_) { /* a read that throws asks, like one that fails */ }
     return { asks: !(pr && pr.checkout_trusted === true), pr };

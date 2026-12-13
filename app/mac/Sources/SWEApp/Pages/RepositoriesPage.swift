@@ -41,7 +41,7 @@ struct RepositoriesPage: View {
                                     set: { if !$0 { model.prSessionAsk = nil } }),
                presenting: model.prSessionAsk) { ask in
             Button(PrTrust.confirmButton, role: .destructive) {
-                Task { await app.startPrSession(repo: ask.repo, number: ask.number, harness: ask.harness) }
+                Task { await app.confirmPrSession(ask) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
