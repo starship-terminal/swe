@@ -18,6 +18,8 @@ const SessionChat = (() => {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
     // The row is asked for again while the hub hasn't read it yet.
     rowTimer: null, rowTries: 0,
+    // This browser's read cursor follows the chat once history drew.
+    readOpen: false,
     // What the opening history read answered: 503 when the hub was
     // still reading, read again once a row says the chat is mirrored.
     logStatus: 0,
@@ -2433,10 +2435,19 @@ const SessionChat = (() => {
     } catch { /* best effort */ }
   }
 
+  /* Something of the transcript drew (a message, or an empty one): the
+   * chat is open for this browser's read cursor from here. */
+  function noteShown() {
+    if (chat.readOpen || !chat.key) return;
+    chat.readOpen = true;
+    unreadHook("opened", chat.key, chat.row ? chat.row.last_active_at : 0);
+  }
+
   function appendEvent(ev, live = true) {
     const stick = live && nearBottom();
     const d = ev.data || {};
     if (ev.type === "message.appended") {
+      noteShown();
       // A final taking its bubble's place swaps in as it is: no arrival.
       // The bubble goes even if the final can't be drawn.
       chat.replacing = !!ev.replaces;
@@ -3108,7 +3119,7 @@ const SessionChat = (() => {
     chat.held = null;
     if (status === 401) {
       gate();
-      return;
+      return status;
     }
     const log = $("chat-log");
     // A failed read leaves the history on screen rather than an error.
@@ -3160,6 +3171,7 @@ const SessionChat = (() => {
     }
     // An attach or detach may have happened behind the cursor as well.
     loadRow(gen);
+    return status;
   }
 
   function closeStream() {
@@ -3495,11 +3507,21 @@ const SessionChat = (() => {
    * "mirrored" may have shown part of it and been closed with more still
    * queued: then the log is redrawn whole from the read (resync), so
    * nothing shows twice or goes missing. */
-  function rereadHistory(gen) {
-    if (chat.logStatus !== 503) return;
-    chat.logStatus = 0;
-    if (chat.seq) { resync(0); return; }
-    backfill(gen).then((status) => { if (gen === chat.gen) chat.logStatus = status; });
+  function rereadHistory(gen, tries = 0) {
+    if (!tries) {
+      if (chat.logStatus !== 503) return;
+      chat.logStatus = 0;
+    }
+    (chat.seq ? resync(0) : backfill(gen)).then((status) => {
+      if (gen !== chat.gen) return;
+      // A dropped connection or a 5xx is read again, on the row's
+      // backoff; close() cancels it.
+      if (status !== 0 && !(status >= 500)) return;
+      clearTimeout(chat.rowTimer);
+      chat.rowTimer = setTimeout(() => {
+        if (gen === chat.gen) rereadHistory(gen, tries + 1);
+      }, ROW_RETRY_MS[Math.min(tries, ROW_RETRY_MS.length - 1)]);
+    });
   }
 
   function mirroredEmptyHtml() {
@@ -3526,6 +3548,7 @@ const SessionChat = (() => {
       return status;
     }
     const messages = data.messages || [];
+    noteShown();
     for (const ev of messages) appendSafely(ev, false);
     if (messages.length) remember(messages[messages.length - 1].seq);
     else if (loading) loading.outerHTML = isMirrored() ? mirroredEmptyHtml() : '<p class="empty" id="chat-loading">No messages yet.</p>';
@@ -3540,8 +3563,10 @@ const SessionChat = (() => {
     chat.retries = 0;
     chat.details = opts.details || null;
     chat.row = opts.row ? Object.assign({}, opts.row) : null;
-    // This browser's read cursor (#1439): now, and as replies arrive.
-    unreadHook("opened", key, chat.row ? chat.row.last_active_at : 0);
+    // This browser's read cursor (#1439) starts once history draws
+    // (noteShown), not now: a chat closed while the hub was still
+    // reading it showed nothing, and leaves the hub's cursor alone.
+    chat.readOpen = false;
     chat.rowKnown = false;
     chat.awaitingReply = false;
     chat.seq = 0;
@@ -3623,7 +3648,8 @@ const SessionChat = (() => {
     chat.rowTimer = null;
     chat.held = null;
     closeStream();
-    if (chat.key) unreadHook("closed", chat.key);
+    if (chat.key && chat.readOpen) unreadHook("closed", chat.key);
+    chat.readOpen = false;
     document.body.classList.remove("chat-open");
     chat.key = null;
     chat.row = null;

@@ -426,9 +426,8 @@ class TestMirroredChat(unittest.TestCase):
             document.body = { classList: { add() {}, remove() {} } };
             await SessionChat.open("claude:s1");
             await tick();
-            return { history: asked.filter((a) => a.includes("/messages")).length, logStatus: T.chat.logStatus };""")
+            return { history: asked.filter((a) => a.includes("/messages")).length };""")
         self.assertEqual(out["history"], 2)
-        self.assertEqual(out["logStatus"], 200)
 
     def test_a_row_retry_that_finds_a_mirror_ends_the_stream_and_reads_the_copy_once(self):
         out = self.run_js("""
@@ -499,11 +498,19 @@ class TestMirroredChat(unittest.TestCase):
             // The stream showed message 1; 2 and 3 were still queued.
             T.chat.seq = 1;
             reading = false;
+            // The first reread drops its connection: it is read again.
+            let dropped = 0;
+            const realApi = globalThis.api;
+            globalThis.api = async (path) => path.includes("/messages") && !dropped++
+              ? (asked.push(path), { status: 0, data: null }) : realApi(path);
             await retry();
+            await tick();
+            const again = retry; retry = null;
+            await again();
             await tick();
             return { history: asked.filter((a) => a.includes("/messages")).length,
               seq: T.chat.seq, stream: !!T.chat.stream };""")
-        self.assertEqual(out["history"], 2)
+        self.assertEqual(out["history"], 3)
         self.assertEqual(out["seq"], 3)
         self.assertFalse(out["stream"])
 
