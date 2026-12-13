@@ -225,6 +225,22 @@ def _sat_delta(mid: str, local_key: str, data) -> dict | None:
 
 
 _SAT_PREFIX = "_sat_"
+
+# The op a withheld PR-checkout launch goes out as (``command_frame``):
+# it carries nothing but the command id, and a satellite answers it as
+# an unknown op, which acks its seq and starts nothing.
+WITHHELD_OP = "launch_withheld"
+# How many withheld command ids a hub remembers, oldest dropped first.
+_WITHHELD_MAX = 4096
+
+
+def old_satellite_note(cwd: str, name: str) -> str:
+    """Why a launch into what reads as a PR checkout on satellite
+    ``name`` was not started: that machine's swe has no checkout gate."""
+    return (f"Not started: {cwd} looks like a pull request checkout, "
+            f"and the swe on {name} is too old to check whether the PR "
+            f"is safe to open. Update swe on {name}, or launch again with "
+            "the owner's acknowledgement (trust_checkout).")
 _NO_FRAME = object()
 
 
@@ -501,6 +517,11 @@ class HubState:
         # failed (the launch, or the satellite's command, said no).
         self.launches: dict[str, dict] = {}
         self._launch_lock = threading.Lock()
+        # command_id -> True for every PR-checkout launch the delivery
+        # check withheld from a satellite (``command_frame``): a later
+        # replay of the same command is withheld too, gated or not.
+        # Insertion-ordered so the oldest go first past the cap.
+        self._withheld_cmds: dict[str, bool] = {}
         # One id per hub process, in ``GET /v1/status`` and every
         # snapshot: a client that sees it change knows the hub
         # restarted (it then asks again about what it sent).
@@ -1170,6 +1191,50 @@ class HubState:
                 ),
             )
         return written
+
+    def command_frame(self, mid: str, ev: dict, gated: bool) -> dict:
+        """The frame a satellite's command stream sends for journal
+        event ``ev``: the one delivery check every queued command passes
+        (``_agent_stream`` is the only reader that hands ``_sat_<mid>``
+        to a satellite).
+
+        A ``launch`` without ``trust_checkout: true`` whose ``cwd``
+        reads as a PR checkout is withheld unless the request taking it
+        said ``checkout_gate`` (``gated``): a satellite without the gate
+        would start the harness whatever the PR. The stored machine row
+        is not consulted; a stale ``checkout_gate`` there decides
+        nothing. A withheld launch is settled ``failed`` with the
+        update note, remembered so a later replay is withheld too (even
+        to a gated request), and sent as a ``launch_withheld`` command
+        carrying only its id: the journal is append-only and the
+        satellite's done cursor is contiguous, so a seq it never sees
+        would stall its floor. An older satellite answers that op with
+        "unknown op", which acks the seq and starts nothing. Everything
+        else goes as journaled."""
+        if ev.get("type") != "command":
+            return ev
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        if data.get("op") != "launch" or data.get("trust_checkout") is True:
+            return ev
+        cwd = str(data.get("cwd") or "")
+        if not manage.looks_like_pr_checkout(cwd):
+            return ev
+        cid = str(data.get("command_id") or "")
+        with self._launch_lock:
+            withheld = cid in self._withheld_cmds
+            if gated and not withheld:
+                return ev
+            if not withheld:
+                self._withheld_cmds[cid] = True
+                while len(self._withheld_cmds) > _WITHHELD_MAX:
+                    self._withheld_cmds.pop(
+                        next(iter(self._withheld_cmds)))
+        lid = str(data.get("launch_id") or "")
+        if lid:
+            row = catalog_mod.load_machines(self.home).get(mid) or {}
+            self.settle_launch(lid, state="failed", note=old_satellite_note(
+                cwd, str(row.get("name") or mid)))
+        return {**ev, "data": {"op": WITHHELD_OP, "command_id": cid}}
 
     def _log_loop_error(self, step: str) -> None:
         """From an ``except`` in a background loop: print the traceback
@@ -2224,7 +2289,11 @@ class _Handler(BaseHTTPRequestHandler):
         after_seq: int,
         device_id: str | None = None,
         subscribe_key: str | None = None,
+        frame_of=None,
     ) -> None:
+        """``frame_of``, when given, maps every journal event to the
+        frame sent for it, replayed and live alike (a satellite's
+        command stream: ``HubState.command_frame``)."""
         journal_key = key if key is not None else GLOBAL_KEY
         # Subscribe BEFORE replay: an event appended between read_since
         # and subscribe would be lost from both. Queued events are then
@@ -2263,6 +2332,8 @@ class _Handler(BaseHTTPRequestHandler):
                     # nothing where v1 has none (the cursor still moves).
                     frame = self._state.runtime.v1(journal_key, ev) \
                         if key is not None else ev
+                    if frame is not None and frame_of is not None:
+                        frame = frame_of(frame)
                     if frame is not None:
                         self._sse_write(frame)
                     if isinstance(ev.get("seq"), int):
@@ -2304,7 +2375,8 @@ class _Handler(BaseHTTPRequestHandler):
                 ):
                     continue  # already delivered by the replay pass
                 try:
-                    self._sse_write(ev)
+                    self._sse_write(
+                        frame_of(ev) if frame_of is not None else ev)
                     if isinstance(ev.get("seq"), int):
                         replayed = max(replayed, ev["seq"])
                 except (
@@ -2316,9 +2388,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._state.bus.unsubscribe(q)
 
     def _agent_stream(
-        self, mid: str, after_seq: int, device_id: str | None = None
+        self, mid: str, after_seq: int, device_id: str | None = None,
+        gated: bool = False,
     ) -> None:
-        """Command SSE for one satellite; presence = this stream's lifetime."""
+        """Command SSE for one satellite; presence = this stream's lifetime.
+
+        Every frame, replayed or live, passes ``HubState.command_frame``
+        with ``gated`` (the request's ``checkout_gate=1``): this is the
+        only route that hands a satellite its queued commands."""
         state = self._state
         # The seq the satellite acknowledges: new queues past
         # MAX_SAT_PENDING over this floor are refused. A restarted
@@ -2339,6 +2416,7 @@ class _Handler(BaseHTTPRequestHandler):
                 HubState.sat_journal_key(mid), after_seq,
                 device_id=device_id,
                 subscribe_key=HubState.sat_journal_key(mid),
+                frame_of=lambda ev: state.command_frame(mid, ev, gated),
             )
         finally:
             state.sat_disconnected(mid)
@@ -2694,7 +2772,11 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._require_machine(device_id, mid):
                 return
             after = self._sse_after(args)
-            self._agent_stream(mid, after, device_id=device_id)
+            # The satellite says on this very request whether its build
+            # gates a PR-checkout launch (an older one sends nothing).
+            gated = (args.get("checkout_gate") or [""])[0] == "1"
+            self._agent_stream(mid, after, device_id=device_id,
+                               gated=gated)
             return
 
         if path.startswith("/v1/agent/attachments/"):
@@ -3289,21 +3371,22 @@ class _Handler(BaseHTTPRequestHandler):
             if blocked:
                 self._send_error(422, "unsupported_provider", blocked)
                 return
-            # A satellite whose build has no PR-checkout gate would start
-            # the harness whatever the PR. The hub can't see its disk, so
-            # a cwd that reads as one of its PR checkouts is refused here
-            # unless the owner acknowledged it; a satellite that reports
-            # checkout_gate decides for itself.
+            # Early feedback only. A satellite whose build has no
+            # PR-checkout gate would start the harness whatever the PR,
+            # and the hub can't see its disk, so a cwd that reads as one
+            # of its PR checkouts is refused now unless the owner
+            # acknowledged it. What protects the satellite is the
+            # delivery check (HubState.command_frame), which reads the
+            # flag on the very request that takes the command: the row's
+            # checkout_gate can be stale (a downgrade whose registry
+            # write failed, a launch queued before a downgrade), and a
+            # stale true here only skips this early answer.
             if not cmd["trust_checkout"] \
                     and not catalog_mod.reads_checkout_gate(row) \
                     and manage.looks_like_pr_checkout(cwd):
-                name = str(row.get("name") or machine)
-                self._send_error(409, "untrusted_checkout", (
-                    f"Not started: {cwd} looks like a pull request "
-                    f"checkout, and the swe on {name} is too old to "
-                    "check whether the PR is safe to open. Update swe "
-                    f"on {name}, or launch again with the owner's "
-                    "acknowledgement (trust_checkout)."))
+                self._send_error(409, "untrusted_checkout",
+                                 old_satellite_note(
+                                     cwd, str(row.get("name") or machine)))
                 return
             launch_id = state.new_launch(
                 machine, harness, cwd,

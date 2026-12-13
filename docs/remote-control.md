@@ -682,7 +682,7 @@ POST /v1/ssh/key                     {public_key} ("" clears) → stored on the 
 
 # satellite credentials only, each bound to one machine id
 POST /v1/agent/register              {machine} → binds the credential to machine.id (never the hub's own); machine.checkout_gate: true says the satellite gates PR-checkout launches
-GET  /v1/agent/commands?machine=     SSE stream of commands queued for that machine
+GET  /v1/agent/commands?machine=     SSE stream of commands queued for that machine; &checkout_gate=1 says the satellite gates PR-checkout launches (else such a launch is withheld)
 POST /v1/agent/events                {machine_id, events[]} the satellite's transcript events
 POST /v1/agent/catalog               {machine_id, rows[], slash?} the satellite's session rows
 POST /v1/agent/usage                 {machine_id, harnesses, window_days, ...} its rows for /v1/usage
@@ -1013,21 +1013,44 @@ folder on disk (same device and inode) as well as by comparing real
 paths, so a spelling in another case on a case-insensitive disk still
 counts. A satellite runs the same check on its own `~/.swe/worktrees`
 when its `launch` command arrives (the hub passes `trust_checkout`
-along) and fails the launch with the same note. A satellite with the
-check says so when it registers (`checkout_gate: true` in the
-`machine` body of `POST /v1/agent/register`, stored on its machine
-row; every register rewrites it, so a downgraded satellite loses it).
+along) and fails the launch with the same note.
+
 An older satellite would ignore `trust_checkout` and start the
-harness, so for one whose row lacks `checkout_gate` the hub refuses,
-with `409 untrusted_checkout` and nothing queued, an unacknowledged
-launch whose `cwd` reads as a PR checkout there: a
-`.swe/worktrees/<owner>__<repo>-pr<n>` run of path components, matched
-as text after `..` is folded and ignoring case, since the hub can't see
-that disk. Its note reads "Not started: <cwd> looks like a pull request
-checkout, and the swe on <machine> is too old to check whether the PR
-is safe to open. Update swe on <machine>, or launch again with the
-owner's acknowledgement (trust_checkout)." Every other launch to a
-satellite is forwarded as before.
+harness, so the hub never hands a satellite a `launch` command that
+lacks `trust_checkout: true` and whose `cwd` reads as a PR checkout
+there (a `.swe/worktrees/<owner>__<repo>-pr<n>` run of path
+components, matched as text after `..` is folded and ignoring case,
+since the hub can't see that disk), unless the request taking the
+command said the satellite has the check. A satellite with it opens
+its command stream as `GET /v1/agent/commands?machine=<id>&last=<n>&checkout_gate=1`;
+an older one sends no such flag. The check sits where commands leave
+the hub (`HubState.command_frame`, applied by `_agent_stream` to every
+replayed and live frame; that stream is the only route that hands a
+satellite its queued commands). A launch it withholds settles `failed`
+with the note "Not started: <cwd> looks like a pull request checkout,
+and the swe on <machine> is too old to check whether the PR is safe to
+open. Update swe on <machine>, or launch again with the owner's
+acknowledgement (trust_checkout)." It goes out as a `launch_withheld`
+command carrying only its `command_id`: the journal is append-only and
+the satellite's done cursor is contiguous, so a seq it never saw would
+stall its backlog floor, while an older satellite answers an unknown
+op with a failed result that acks the seq and starts nothing. The hub
+remembers what it withheld, so a later replay of the same command, even
+to a gated request, is withheld again (until the hub restarts; a gated
+satellite then checks the PR itself). Every other command, a launch
+with the acknowledgement and a launch into any other folder included,
+is delivered as journaled.
+
+The satellite also reports `checkout_gate: true` in the `machine` body
+of `POST /v1/agent/register`, stored on its machine row and rewritten
+on every register. `POST /v1/sessions` reads that row for early
+feedback only: for a satellite whose row lacks it, an unacknowledged
+launch with a PR-checkout `cwd` is refused at once with `409
+untrusted_checkout` and the same note, nothing queued. The row protects
+nothing: it can be stale (a downgrade whose registry write failed, a
+launch queued before the satellite downgraded), and a stale `true`
+only means the refusal arrives as a failed launch at delivery instead
+of a 409.
 
 Optional `model` and `effort` ride every launch route — `POST
 /v1/sessions`, `POST /v1/issues/resolve`, `POST

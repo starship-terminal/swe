@@ -66,10 +66,13 @@ whose branch sits in someone else's fork, or in a deleted fork, does not
 count: that fork's owner can still push. For any other PR, or one it
 can't read, the client must send `trust_checkout: true` as the owner's
 explicit word. A satellite enforces the same rule on its own checkouts
-only once its swe has the check (it reports `checkout_gate` when it
-registers); for an older satellite the hub refuses any unacknowledged
-launch whose folder path reads as a PR checkout, so keep satellites
-updated. Review such a PR by hand instead: `swe gh pr worktree <n>
+only once its swe has the check. The hub hands a satellite an
+unacknowledged launch whose folder path reads as a PR checkout only on
+a command stream the satellite opened saying it has the check
+(`checkout_gate=1`); otherwise the launch fails with a note to update
+swe there. The `checkout_gate` stored on a satellite's machine row
+only speeds up that answer and protects nothing, so a stale value does
+no harm. Keep satellites updated. Review such a PR by hand instead: `swe gh pr worktree <n>
 --repo=<owner/repo>` makes the checkout without starting anything. See
 [docs/remote-control.md](docs/remote-control.md).
 
