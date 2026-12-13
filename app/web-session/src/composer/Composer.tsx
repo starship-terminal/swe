@@ -121,6 +121,10 @@ function useRoom(
   const textSeen = useRef(0);
   // Where the room last scrolled a question's text to (its first choice), or null when it did not.
   const textScrolled = useRef<number | null>(null);
+  // The choice and the room the text was last scrolled for: it is scrolled again only when one of them changes.
+  const revealed = useRef<{ choice: HTMLElement; room: string } | null>(null);
+  // The queued row whose editor the person was last in (its id).
+  const activeEdit = useRef<string | null>(null);
   measure.current = () => {
     const host = refs.host.current;
     const stack = refs.stack.current;
@@ -153,7 +157,15 @@ function useRoom(
       stripSeen.current = stripShown;
     }
     // The row being edited, whole, with the list's own padding: what the list keeps whatever else gives way.
-    const editRow = editing ? (list?.querySelector("[data-queued] textarea")?.closest<HTMLElement>("[data-queued]") ?? null) : null;
+    // With several rows open in their editors, the one the person is in (the focus is in it), else the one they were last in,
+    // else the last opened (the lowest): only that one is kept whole and brought into view; the others stay where they are.
+    let editRow: HTMLElement | null = null;
+    if (editing && list !== null && list !== undefined) {
+      const open = (Array.from(list.querySelectorAll("[data-queued] textarea")) as HTMLElement[]).map((t) => t.closest<HTMLElement>("[data-queued]")).filter((r): r is HTMLElement => r !== null);
+      const focused = open.find((r) => r.contains(document.activeElement));
+      editRow = focused ?? open.find((r) => r.getAttribute("data-queued") === activeEdit.current) ?? open.at(-1) ?? null;
+      activeEdit.current = editRow?.getAttribute("data-queued") ?? null;
+    }
     const listMin = editRow !== null && list !== null && list !== undefined ? editRow.offsetHeight + parseFloat(getComputedStyle(list).paddingBottom) + parseFloat(getComputedStyle(list).paddingTop) : 0;
     const choice = text?.querySelector<HTMLElement>("[data-choices] [data-option]");
     const choiceEnd = text !== null && text !== undefined && choice !== null && choice !== undefined ? choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 0.25 * rem : 0;
@@ -197,15 +209,25 @@ function useRoom(
     // When the room comes back (the keyboard goes down, the text gets smaller), a question this scrolled goes back to its
     // top: its prompt shows again. Not when the person scrolled it further since: it stays where they left it. (A taller
     // area holds less to scroll, so the browser may have brought it back part of the way itself.)
+    // It scrolls to the choice only when the room changes (or a new question comes), never on a measure for content alone
+    // (a label opened in full): a person who scrolled the text elsewhere keeps their place.
     if (text !== null && choice !== null && choice !== undefined) {
+      const roomKey = `${Math.floor(result.text)}:${rem}`;
       if (result.text < choiceEnd) {
-        text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
-        textScrolled.current = text.scrollTop;
-      } else if (textScrolled.current !== null) {
-        if (text.scrollTop <= textScrolled.current + 1) text.scrollTop = 0;
+        if (revealed.current?.choice !== choice || revealed.current.room !== roomKey) {
+          text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
+          textScrolled.current = text.scrollTop;
+          revealed.current = { choice, room: roomKey };
+        }
+      } else {
+        if (textScrolled.current !== null && text.scrollTop <= textScrolled.current + 1) text.scrollTop = 0;
         textScrolled.current = null;
+        revealed.current = null;
       }
-    } else textScrolled.current = null;
+    } else {
+      textScrolled.current = null;
+      revealed.current = null;
+    }
     // The row being edited in view: in its list (which may be scrolled to another row), and, when the room is too short for
     // everything (rule D), in the area above the bar, whose resting place is otherwise its bottom (the answers). The person is
     // typing there. Only these two scroll areas move, never the page.

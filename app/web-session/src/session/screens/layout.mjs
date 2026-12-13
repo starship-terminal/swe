@@ -145,7 +145,15 @@ try {
   await call("Page.enable");
   await call("Runtime.enable");
 
+  // A name that matches nothing (misspelled, or a check the other runner has) fails the run: it never passes by running nothing.
+  const unmatched = (names) => {
+    for (const w of wanted.filter((w) => !names.includes(w))) {
+      failed++;
+      console.log(`FAIL ${w} (Chrome) no such ${grid ? "grid state" : "check"}`);
+    }
+  };
   if (!grid) {
+    unmatched(CHECKS.map((c) => c.name));
     for (const check of CHECKS.filter((c) => wanted.length === 0 || wanted.includes(c.name))) {
       await load(check.scene ?? (await sceneOf(check.request)), check.width, check.height);
       for (const width of check.drag ?? []) {
@@ -167,6 +175,7 @@ try {
     const plan = await evaluate("JSON.stringify(window.__layout.GRID)");
     const g = JSON.parse(plan);
     const states = [...g.trays.flatMap((tray) => g.requests.map((request) => [tray, request, g.drafts])), ...g.extra];
+    unmatched(states.map(([tray, request]) => `${request}-${tray}`));
     const d = new Set();
     // Cells where a part is taller than the whole area above the bar (it can only be reached by scrolling).
     const short = new Set();

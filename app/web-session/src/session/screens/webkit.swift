@@ -256,6 +256,10 @@ Task { @MainActor in
             print("FAIL the grid could not be read")
             exit(1)
         }
+        // A name that matches nothing (misspelled, or a check the other runner has) fails the run.
+        let known = Set(plan.states.map { "\($0.1)-\($0.0)" })
+        let unknown = wanted.subtracting(known).sorted()
+        for name in unknown { print("FAIL \(name) (WebKit) no such grid state") }
         let states = plan.states.filter { wanted.isEmpty || wanted.contains("\($0.1)-\($0.0)") }
         // Each view takes every `jobs`-th state; they run at once, each in its own web process.
         await withTaskGroup(of: Void.self) { group in
@@ -265,7 +269,7 @@ Task { @MainActor in
             }
         }
         let passed = runners.reduce(0) { $0 + $1.passed }
-        let failures = runners.reduce(0) { $0 + $1.failures }
+        let failures = runners.reduce(0) { $0 + $1.failures } + unknown.count
         let ruleD = runners.flatMap(\.ruleD).sorted()
         let short = runners.flatMap(\.short).sorted()
         print("rule D (the area above the bar scrolls) in \(ruleD.count) cells\(ruleD.isEmpty ? "" : ":\n  " + ruleD.joined(separator: "\n  "))")
@@ -274,6 +278,10 @@ Task { @MainActor in
         exit(failures > 0 ? 1 : 0)
     }
     let runner = Runner(outDir: outDir, base: base, script: script)
+    for name in wanted.subtracting(Set(checks.map(\.name))).sorted() {
+        print("FAIL \(name) (WebKit) no such check")
+        runner.failed = true
+    }
     for check in checks where wanted.isEmpty || wanted.contains(check.name) {
         await runner.run(check)
     }
