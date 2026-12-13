@@ -2,6 +2,7 @@ id	kind	source_url	licence	notes
 agentmail	mono	https://raw.githubusercontent.com/agentmail-to/agentmail-docs/main/fern/assets/logos/agentmail-logo-landscape-light.svg	trademark, no licence stated	AgentMail mark, cropped to the symbol from the docs landscape logo
 ai21	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/ai21.svg	MIT (LobeHub icons); AI21 trademark	AI21 mark, for its status page
 aider	mono	https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/assets/icons/safari-pinned-tab.svg	Apache-2.0 repo; aider trademark	pixel 'a' mark, from the site's pinned-tab icon; potrace file: the background-plate subpath it wraps the mark in was removed, the next subpath's relative move made absolute (M 2705 3998) so the mark keeps its place, and the counter merged into the same path with fill-rule evenodd so the a keeps its hole
+airtable	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/airtable.svg	CC0-1.0 (Simple Icons); trademark of its owner	airtable mark, for its MCP server
 antgroup	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/antgroup-color.svg	MIT (LobeHub icons); Ant Group trademark	Ant Group mark, for InclusionAI's Ling and Ring models
 antigravity	color	TokenTracker dashboard/public/brand-logos/antigravity.svg	MIT (TokenTracker)	Google Antigravity mark
 anyscale	mono	https://unpkg.com/@lobehub/icons-static-svg@1.101.0/icons/anyscale.svg	MIT (LobeHub icons); Anyscale trademark	Anyscale mark, for its status page
@@ -14,7 +15,9 @@ astronomer	mono	https://astronomer.io/favicon.svg	trademark, no licence stated	A
 atlascloud	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/atlascloud.svg	MIT (LobeHub icons); Atlas Cloud trademark	Atlas Cloud A mark, for its Coding Plan
 atlassian	mono	https://unpkg.com/simple-icons@16.34.0/icons/atlassian.svg	CC0-1.0 (Simple Icons); Atlassian trademark	Atlassian mark, for its status page
 augment	mono	https://www.augmentcode.com/favicon.svg	trademark, no licence stated	{.-.} face mark; same icon as docs.augmentcode.com favicon; includes dark-mode media query; wordmark at /augment_code_wordmark.svg
+aws	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/aws.svg	MIT (LobeHub icons); trademark of its owner	aws mark, for its MCP server
 baiducloud	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/baiducloud-color.svg	MIT (LobeHub icons); Baidu trademark	Baidu AI Cloud mark, for Qianfan Token Plan
+basecamp	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/basecamp.svg	CC0-1.0 (Simple Icons); trademark of its owner	basecamp mark, for its MCP server
 baseten	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/baseten.svg	MIT (LobeHub icons); Baseten trademark	Baseten mark, for its status page
 bitbucket	mono	https://unpkg.com/simple-icons@16.34.0/icons/bitbucket.svg	CC0-1.0 (Simple Icons); Bitbucket trademark	Bitbucket mark, for its status page
 blackbox	mono	https://docs.blackbox.ai/favicon.svg	trademark, no licence stated	cube mark in white on black rounded square; same mark inline on blackbox.ai/brand
@@ -24,6 +27,7 @@ brave	color	https://unpkg.com/@lobehub/icons-static-svg@1.102.0/icons/brave-colo
 browserbase	color	https://www.browserbase.com/favicon.svg	trademark, no licence stated	Browserbase mark tile, site favicon
 browseruse	mono	https://www.browser-use.com/ (inline header SVG)	trademark, no licence stated	Browser Use mark, verbatim from the site's inline header logo; currentColor painted black
 buildkite	mono	https://unpkg.com/simple-icons@16.34.0/icons/buildkite.svg	CC0-1.0 (Simple Icons); Buildkite trademark	Buildkite mark, for its status page
+cal-com	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/caldotcom.svg	CC0-1.0 (Simple Icons); trademark of its owner	cal-com mark, for its MCP server
 cartesia	color	https://www.cartesia.ai/favicon.svg	trademark, no licence stated	Cartesia mark tile, site favicon
 cerebras	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/cerebras.svg	MIT (LobeHub icons); Cerebras trademark	Cerebras mark
 charm	mono	https://charm.land/ (inline header SVG)	trademark, no licence stated	Charm wordmark; no standalone symbol exists, for Charm Hyper
@@ -34,6 +38,7 @@ clerk	mono	https://unpkg.com/simple-icons@16.34.0/icons/clerk.svg	CC0-1.0 (Simpl
 clickhouse	mono	https://unpkg.com/simple-icons@16.36.0/icons/clickhouse.svg	CC0-1.0 (Simple Icons); ClickHouse trademark	ClickHouse mark, for its status page
 cline	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/cline.svg	MIT (LobeHub icons); cline/cline Apache-2.0	filled robot mark; outline variant exists at cline/cline assets/branding/logos/cline-icon-dark.svg
 cloudflare	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/cloudflare-color.svg	MIT (LobeHub icons); Cloudflare trademark	Cloudflare colour mark
+cloudinary	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/cloudinary.svg	CC0-1.0 (Simple Icons); trademark of its owner	cloudinary mark, for its MCP server
 cockroach	mono	https://unpkg.com/simple-icons@16.36.0/icons/cockroachlabs.svg	CC0-1.0 (Simple Icons); Cockroach Labs trademark	CockroachDB mark, for its status page
 codecov	mono	https://unpkg.com/simple-icons@16.34.0/icons/codecov.svg	CC0-1.0 (Simple Icons); Codecov trademark	Codecov mark, for its status page
 codex	color	TokenTracker dashboard/public/brand-logos/codex.svg	MIT (TokenTracker)	OpenAI Codex colour mark
@@ -65,8 +70,10 @@ firecrawl	color	https://unpkg.com/@lobehub/icons-static-svg@1.101.0/icons/firecr
 fireworks	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/fireworks-color.svg	MIT (LobeHub icons); Fireworks AI trademark	Fireworks AI colour mark
 flyio	mono	https://unpkg.com/simple-icons@16.34.0/icons/flydotio.svg	CC0-1.0 (Simple Icons); Fly.io trademark	Fly.io mark, for its status page
 forge	mono	https://forgecode.dev/shared/brand/favicon-light.svg	trademark, no licence stated	{F} mark, fill #1c1d1f; favicon-dark.svg (white) and favicon.svg (media-query) also on site
+framer	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/framer.svg	CC0-1.0 (Simple Icons); trademark of its owner	framer mark, for its MCP server
 freebuff	mono	https://freebuff.com/logo.svg	trademark, no licence stated	white F on black rounded square, from Freebuff official site
 gemini	color	TokenTracker dashboard/public/brand-logos/gemini.svg	MIT (TokenTracker)	Google Gemini colour mark
+gitbook	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/gitbook.svg	CC0-1.0 (Simple Icons); trademark of its owner	gitbook mark, for its MCP server
 github	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/github.svg	MIT (LobeHub icons); GitHub trademark	GitHub Octocat-in-circle mark, for tokens
 googlecalendar	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googlecalendar.svg	CC0-1.0 (Simple Icons); Google trademark	Google Calendar mark, for its MCP server
 googledocs	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/googledocs.svg	CC0-1.0 (Simple Icons); Google trademark	Google Docs mark, for its MCP server
@@ -86,6 +93,7 @@ huggingface	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/huggi
 iflytek	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/iflytekcloud-color.svg	MIT (LobeHub icons); iFlytek trademark	iFlytek Open Platform cloud mark, for Astron plans
 incidentio	mono	https://incident.io/brand/resources/icon-dark.svg	trademark, no licence stated	incident.io flame mark, from its brand page
 inngest	mono	https://www.inngest.com/logo.svg	trademark, no licence stated	Inngest 'i' wave mark, from the site's logo SVG; the wordmark subpaths were removed
+intercom	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/intercom.svg	CC0-1.0 (Simple Icons); trademark of its owner	intercom mark, for its MCP server
 jdcloud	color	https://img1.jcloudcs.com/portal/header/jdcloud-logo-2021.svg	trademark, no licence stated	red knot symbol, 京东云 text paths dropped and its stylesheet colour inlined, for JD Cloud Token Plan
 jules	mono	https://jules.google/docs/_astro/logo.CRRa4vtC.svg	trademark, no licence stated	Google Jules squid mark; shown in #B2A3FF on the docs site, kept mono; Illustrator export reduced to the mark, viewBox squared to 26
 kilo	mono	TokenTracker dashboard/public/brand-logos/kilo.svg	MIT (TokenTracker)	Kilo Code mark, glyph only
@@ -106,7 +114,9 @@ manus	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/manus.svg	MI
 mastracode	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/mastra.svg	MIT (LobeHub icons); Mastra trademark	Mastra's orbit mark; id is mastracode (the npm name), mark is Mastra's own
 maven	mono	https://unpkg.com/simple-icons@16.34.0/icons/apachemaven.svg	CC0-1.0 (Simple Icons); Apache Maven trademark	Apache Maven feather, for Maven Central's status page
 meta	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/meta-color.svg	MIT (LobeHub icons); Meta trademark	Meta mark, for Meta's models (Llama, Muse)
+microsoft	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/microsoft.svg	MIT (LobeHub icons); trademark of its owner	microsoft mark, for its MCP server
 minimax	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/minimax-color.svg	MIT (LobeHub icons); MiniMax trademark	MiniMax colour mark
+miro	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/miro.svg	CC0-1.0 (Simple Icons); trademark of its owner	miro mark, for its MCP server
 mistral-vibe	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/mistral-color.svg	MIT (LobeHub icons); Mistral AI trademark	Mistral colour mark
 mongodb	mono	https://unpkg.com/simple-icons@16.34.0/icons/mongodb.svg	CC0-1.0 (Simple Icons); MongoDB trademark	MongoDB leaf, for MongoDB Atlas's status page
 morph	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/morph.svg	MIT (LobeHub icons); Morph trademark	Morph mark, for its status page
@@ -130,8 +140,11 @@ parallel	mono	https://parallel.ai/icon.svg	trademark, no licence stated	Parallel
 perplexity	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/perplexity-color.svg	MIT (LobeHub icons); Perplexity trademark	Perplexity colour mark, for API keys
 pi	mono	TokenTracker dashboard/public/brand-logos/pi.svg	MIT (TokenTracker)	Pi mark from pi.dev
 pinecone	mono	https://www.pinecone.io/images/pinecone-logo.svg	trademark, no licence stated	pinecone mark, from the site's logo SVG; the wordmark paths were removed
+plane	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/plane.svg	CC0-1.0 (Simple Icons); trademark of its owner	plane mark, for its MCP server
 planetscale	mono	https://unpkg.com/simple-icons@16.36.0/icons/planetscale.svg	CC0-1.0 (Simple Icons); PlanetScale trademark	PlanetScale mark, for its status page
+playwright	color	https://playwright.dev/img/playwright-logo.svg	trademark of Microsoft, no licence stated (playwright.dev site logo)	Playwright masks, for its MCP server
 poe	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/poe.svg	MIT (LobeHub icons); Quora/Poe trademark	Poe speech-bubble mark
+posthog	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/posthog.svg	CC0-1.0 (Simple Icons); trademark of its owner	posthog mark, for its MCP server
 postman	mono	https://unpkg.com/simple-icons@16.34.0/icons/postman.svg	CC0-1.0 (Simple Icons); Postman trademark	Postman mark, for its status page
 prefect	mono	https://unpkg.com/simple-icons@16.36.0/icons/prefect.svg	CC0-1.0 (Simple Icons); Prefect trademark	Prefect mark, for its status page
 prisma	mono	https://unpkg.com/simple-icons@16.34.0/icons/prisma.svg	CC0-1.0 (Simple Icons); Prisma trademark	Prisma mark, for its status page
@@ -145,6 +158,7 @@ reddit	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/reddit.svg	C
 render	mono	https://unpkg.com/simple-icons@16.34.0/icons/render.svg	CC0-1.0 (Simple Icons); Render trademark	Render mark
 replicate	mono	https://unpkg.com/simple-icons@16.36.0/icons/replicate.svg	CC0-1.0 (Simple Icons); Replicate trademark	Replicate mark
 replit	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/replit.svg	MIT (LobeHub icons); Replit trademark	Replit mark, for its status page
+resend	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/resend.svg	CC0-1.0 (Simple Icons); trademark of its owner	resend mark, for its MCP server
 revenuecat	mono	https://unpkg.com/simple-icons@16.34.0/icons/revenuecat.svg	CC0-1.0 (Simple Icons); RevenueCat trademark	RevenueCat mark, for its status page
 routing-run	mono	https://unpkg.com/@phosphor-icons/core@2.1.1/assets/bold/planet-bold.svg	MIT (Phosphor Icons)	Phosphor planet (bold); the same mark as routing.run's logo, which the site only publishes as a PNG (/logo_trans_black.png)
 rss	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/rss.svg	CC0-1.0 (Simple Icons)	RSS feed icon, for its MCP server
@@ -158,12 +172,15 @@ sensenova	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/senseno
 sentry	mono	https://unpkg.com/simple-icons@16.34.0/icons/sentry.svg	CC0-1.0 (Simple Icons); Sentry trademark	Sentry mark
 snowflake	mono	https://unpkg.com/simple-icons@16.36.0/icons/snowflake.svg	CC0-1.0 (Simple Icons); Snowflake trademark	Snowflake mark, for its status page
 snyk	mono	https://unpkg.com/simple-icons@16.34.0/icons/snyk.svg	CC0-1.0 (Simple Icons); Snyk trademark	Snyk mark, for its status page
+socket	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/socket.svg	CC0-1.0 (Simple Icons); trademark of its owner	socket mark, for its MCP server
 sonatype	mono	https://unpkg.com/simple-icons@16.36.0/icons/sonatype.svg	CC0-1.0 (Simple Icons); Sonatype trademark	Sonatype mark, for its status page
 sourcegraph	color	https://cdn.worldvectorlogo.com/logos/sourcegraph.svg	trademark, no licence stated	Sourcegraph swirl mark
+square	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/square.svg	CC0-1.0 (Simple Icons); trademark of its owner	square mark, for its MCP server
 stability	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/stability.svg	MIT (LobeHub icons); Stability AI trademark	Stability AI mark, for its status page
 standardcompute	color	https://standardcompute.com/icon.svg	trademark, no licence stated	site icon: a single gold bar
 statsig	color	https://statsig.com/images/favicons/favicon.svg	trademark, no licence stated	Statsig pulse tile, site favicon
 stepfun	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/stepfun-color.svg	MIT (LobeHub icons); StepFun trademark	StepFun colour mark
+stripe	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/stripe.svg	CC0-1.0 (Simple Icons); trademark of its owner	stripe mark, for its MCP server
 supabase	mono	https://unpkg.com/simple-icons@16.34.0/icons/supabase.svg	CC0-1.0 (Simple Icons); Supabase trademark	Supabase mark
 supermemory	mono	https://supermemory.ai/favicon.svg	trademark, no licence stated	Supermemory mark, site favicon
 synthetic	mono	https://synthetic.new/favicon.svg	trademark, no licence stated	flower mark, taken out of the favicon's white plate
@@ -174,6 +191,7 @@ telegram	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/telegram.s
 temporal	mono	https://unpkg.com/simple-icons@16.34.0/icons/temporal.svg	CC0-1.0 (Simple Icons); Temporal trademark	Temporal mark, for its status page
 tencentcloud	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/tencentcloud-color.svg	MIT (LobeHub icons); Tencent trademark	Tencent Cloud mark, for TokenHub plans
 tinyfish	color	https://docs.tinyfish.ai/logo/dark.svg	trademark, no licence stated	TinyFish fish mark; the logo file ships the mark and wordmark together, so the fish's paths were pulled out into a mark-only SVG
+todoist	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/todoist.svg	CC0-1.0 (Simple Icons); trademark of its owner	todoist mark, for its MCP server
 together	color	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/together-color.svg	MIT (LobeHub icons); Together AI trademark	Together AI colour mark
 travisci	mono	https://unpkg.com/simple-icons@16.34.0/icons/travisci.svg	CC0-1.0 (Simple Icons); Travis CI trademark	Travis CI mark, for its status page
 turso	mono	https://cdn.simpleicons.org/turso	CC0-1.0 (Simple Icons); Turso trademark	Turso mark
@@ -186,8 +204,10 @@ uv	mono	https://unpkg.com/simple-icons@16.34.0/icons/uv.svg	CC0-1.0 (Simple Icon
 v0	mono	https://unpkg.com/@lobehub/icons-static-svg@1.101.0/icons/v0.svg	MIT (LobeHub icons); Vercel trademark	v0 mark, for its status page
 vercel	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/vercel.svg	MIT (LobeHub icons); Vercel trademark	Vercel mark
 warp	mono	https://unpkg.com/simple-icons@16.34.0/icons/warp.svg	CC0-1.0 (Simple Icons); Warp trademark	Warp mark, for its status page
+webflow	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/webflow.svg	CC0-1.0 (Simple Icons); trademark of its owner	webflow mark, for its MCP server
 whatsapp	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/whatsapp.svg	CC0-1.0 (Simple Icons); WhatsApp trademark	WhatsApp mark, for its MCP server
 windsurf	mono	https://unpkg.com/@lobehub/icons-static-svg@1.95.1/icons/windsurf.svg	MIT (LobeHub icons); Windsurf trademark	Windsurf mark, for its status page
+wix	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/wix.svg	CC0-1.0 (Simple Icons); trademark of its owner	wix mark, for its MCP server
 workos	color	https://workos.com/ (inline header SVG)	trademark, no licence stated	WorkOS hexagon-W mark, from the site's inline header logo; the wordmark path was removed
 writer	mono	https://writer.com/wp-content/uploads/2024/12/logo.svg	trademark, no licence stated	Writer's 'W' letter mark, from the site's logo SVG; the wordmark paths were removed
 x	mono	https://cdn.jsdelivr.net/npm/simple-icons@16.38.0/icons/x.svg	CC0-1.0 (Simple Icons); X trademark	X mark, for its MCP server
