@@ -745,6 +745,16 @@ class TestCatalogFailedReads(unittest.TestCase):
         self.assertNotEqual(row.get("status"), "approval")
         self.assertNotIn(key, [i["key"] for i in self.cat.inbox(
             pending=self.srv.state.pending_approvals)])
+        # The tail the held read skipped is asked for by the push that
+        # makes the row the satellite's own again, once.
+        push([{"key": "codex:b"}], loading_harnesses=["claude"])
+        self.assertEqual(len(tails), 1)
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        self.assertEqual([t[1] for t in tails], ["codex:b@sat1", key])
+        push([{"key": "claude:a", "ownership": "attached"},
+              {"key": "codex:b"}])
+        self.assertEqual(len(tails), 2)
 
     def test_a_push_that_isnt_stored_emits_nothing(self):
         auth = self.srv.satellite("sat1")

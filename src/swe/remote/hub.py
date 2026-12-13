@@ -434,6 +434,9 @@ class HubState:
         # Spans queue_tail's check, enqueue and record, so two opens at
         # once can't both queue. Taken before ``_cmd_lock``, never under.
         self._sat_tail_lock = threading.Lock()
+        # Tails owed for kept satellite rows a chat read: key -> machine
+        # id (defer_tail, resume_tails).
+        self._deferred_tails: dict[str, str] = {}
         # Guards every piece of satellite ack
         # bookkeeping below — command streams, result uploads and
         # queue_command all run on different request threads.
@@ -1164,6 +1167,27 @@ class HubState:
             # A map entry at or under the floor can never move it.
             for cid in [c for c, s in seqs.items() if s <= floor]:
                 del seqs[cid]
+
+    def defer_tail(self, mid: str, session_key: str) -> None:
+        """A chat read a kept satellite row (its satellite can't read the
+        harness now): no tail is asked yet, but one is owed once the row
+        is the satellite's own again (``resume_tails``)."""
+        with self._sat_tail_lock:
+            self._deferred_tails[session_key] = mid
+
+    def resume_tails(self, mid: str) -> None:
+        """After ``mid``'s push: ask for each tail owed for one of its
+        rows that is no longer kept. A row gone since is owed nothing."""
+        with self._sat_tail_lock:
+            owed = [k for k, m in self._deferred_tails.items() if m == mid]
+        for key in owed:
+            row, held = self.catalog.row_held(key)
+            if held:
+                continue
+            with self._sat_tail_lock:
+                self._deferred_tails.pop(key, None)
+            if row is not None:
+                self.queue_tail(mid, key, str(row.get("status") or ""))
 
     def queue_tail(self, mid: str, session_key: str, status: str) -> None:
         """Ask a satellite to tail ``session_key``, unless a tail for it
@@ -2932,17 +2956,19 @@ class _Handler(BaseHTTPRequestHandler):
                     self._state.tail_manager.ensure(
                         key, session, str(row.get("status") or "")
                     )
-                elif row.get("remote") and row.get("machine_id") \
-                        and not held:
-                    # A kept row (its satellite can't read the harness
-                    # now) is read from the hub's own history: no tail
-                    # is asked of the satellite for it.
+                elif row.get("remote") and row.get("machine_id"):
                     # A satellite session has no local Session to tail —
-                    # ask its agent to start one instead.
-                    self._state.queue_tail(
-                        str(row["machine_id"]), key,
-                        str(row.get("status") or ""),
-                    )
+                    # ask its agent to start one instead. A kept row (its
+                    # satellite can't read the harness now) is read from
+                    # the hub's own history: the tail waits for the push
+                    # that makes it the satellite's own again.
+                    if held:
+                        self._state.defer_tail(str(row["machine_id"]), key)
+                    else:
+                        self._state.queue_tail(
+                            str(row["machine_id"]), key,
+                            str(row.get("status") or ""),
+                        )
             v2 = protocol.wants_v2(args, self.headers)
             if sep and action == "events":
                 after = self._sse_after(args)
@@ -3149,6 +3175,7 @@ class _Handler(BaseHTTPRequestHandler):
             stored = "slash" in body and slash.save_satellite(
                 self._state.home, mid, body["slash"])
             self._state.catalog.refresh()
+            self._state.resume_tails(mid)
             for hub_key in sorted(keys):
                 hub_row = self._state.catalog.row_for(hub_key) or {}
                 ownership = hub_row.get("ownership")
