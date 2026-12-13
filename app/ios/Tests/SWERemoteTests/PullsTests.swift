@@ -68,12 +68,14 @@ final class PullsDecodingTests: XCTestCase {
           "status": "ok",
           "pr": {
             "number": 5, "title": "Fix the thing", "state": "open",
-            "draft": false, "author": "octocat", "branch": "fix-thing",
+            "draft": false, "author": "octocat", "head_owner": "octocat",
+            "branch": "fix-thing",
             "base": "main", "labels": ["bug"], "mergeable": "mergeable",
             "review_decision": "approved", "checks": "failing",
             "updated_at": "2026-01-02T03:04:05Z",
             "url": "https://github.com/o/r/pull/5",
-            "repo": "o/r", "body": "What broke.", "merge_state": "clean",
+            "repo": "o/r", "cross_repository": true,
+            "body": "What broke.", "merge_state": "clean",
             "additions": 10, "deletions": 2, "changed_files": 3,
             "check_runs": [
               {"name": "tests", "workflow": "CI", "status": "completed",
@@ -86,6 +88,7 @@ final class PullsDecodingTests: XCTestCase {
                          "submitted_at": "2026-01-02T00:00:00Z"}],
             "review_requests": ["octocat"],
             "auto_merge": {"method": "squash", "enabled_at": "2026-01-02T00:00:00Z"},
+            "association": "OWNER", "checkout_trusted": true,
             "worktree": "/home/u/.swe/worktrees/o__r-pr5",
             "suggested_prompt": "Review https://github.com/o/r/pull/5\\n…"
           },

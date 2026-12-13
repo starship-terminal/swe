@@ -1000,8 +1000,10 @@ A `cwd` inside a pull request checkout (`~/.swe/worktrees/<owner>__<repo>-pr<n>`
 the folder `swe gh pr worktree` and the web app's Open in session make,
 or any folder under it) starts nothing until the PR passes the same
 trust rule as `POST /v1/pulls/<o>/<r>/<n>/open` below: the hub reads the
-PR again, and a fork PR whose author is not the repo's owner, an org
-member or a collaborator, or a PR it can't read, is refused with `409
+PR again, and a PR whose head branch is outside the repo, unless its
+author is the repo's owner, an org member or a collaborator and the
+branch is in the author's own fork, or a PR it can't read, is refused
+with `409
 untrusted_checkout` before any keeper, ACP or tmux launch, with a note
 naming the review-by-hand route. `trust_checkout: true` (a strict bool,
 false when absent) is the owner's word that the launch may go ahead
@@ -1390,9 +1392,13 @@ otherwise says in one line that they were left out; failing check
 names are always quoted. `cross_repository` is `gh`'s
 `isCrossRepository` (true for a fork's head branch, false for one in
 the base repo, null when `gh` gave none), and `checkout_trusted` is the
-one flag a client reads before it offers Open: true when `association`
-is `OWNER`, `MEMBER` or `COLLABORATOR` or `cross_repository` is false
-(`github/pulls.checkout_trusted`). When it is false an open without
+one flag a client reads before it offers Open: true when
+`cross_repository` is false, or when `association` is `OWNER`, `MEMBER`
+or `COLLABORATOR` and `head_owner` (the login whose repo holds the head
+branch) equals `author`, ignoring case, both non-empty
+(`github/pulls.checkout_trusted`). A blank or missing `head_owner` (a
+deleted fork, or a row the Repositories page cached before the field
+was read) never counts. When it is false an open without
 `trust_checkout: true` fails (below), so a client should warn and ask
 first. `400 bad_repo` for a malformed owner/repo, `422 bad_pr` for a
 non-number, `404 not_pinned` for a repo the hub doesn't pin; a `gh`
@@ -1432,9 +1438,12 @@ A PR's head is whatever its author pushed, and a harness loads the
 checkout's project config as it starts: Claude's `.claude/settings.json`
 hooks, a `.mcp.json` server, another harness's project file. So before
 the worktree exists the open checks the PR it just read: it goes ahead
-only when `checkout_trusted` holds (the author is the repo's owner, an
-org member or a collaborator, or the head branch lives in the base
-repo, which takes write access to push) or the body sent
+only when `checkout_trusted` holds (the head branch lives in the base
+repo, which takes write access to push, or the author is the repo's
+owner, an org member or a collaborator and the branch lives in the
+author's own fork; a maintainer continuing a contributor's branch as
+their own PR does not count, since the contributor can still push) or
+the body sent
 `trust_checkout: true`, the owner's explicit word after a client's
 warning. Anything else, a PR that could not be read included (even with
 a client `prompt`), settles the launch `failed` with a note such as
@@ -1442,7 +1451,10 @@ a client `prompt`), settles the launch `failed` with a note such as
 owner, a member or a collaborator. A harness runs a checkout's project
 settings (hooks, MCP servers) as it starts. Make the checkout with `swe
 gh pr worktree 5 --repo=o/r`, review it, then start the harness there
-from a terminal." No checkout is made and no harness starts. The
+from a terminal." For a trusted author whose branch sits in another
+fork the note reads "Not started: o/r#5 is octocat's, but its branch
+lives in mallory's fork, and mallory can still push to it." with the
+same advice. No checkout is made and no harness starts. The
 refusal is the whole guard, not a skipped trust-dialog keypress: a
 harness with no trust dialog, or a Claude whose parent folder is already
 trusted, would load the config without asking. Resuming, attaching or

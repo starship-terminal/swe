@@ -44,7 +44,8 @@ _PR_DETAIL_FIELDS = (
     "number,title,state,isDraft,author,headRefName,baseRefName,body,url,"
     "mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,"
     "latestReviews,reviewRequests,additions,deletions,changedFiles,"
-    "labels,createdAt,updatedAt,mergedAt,autoMergeRequest,isCrossRepository"
+    "labels,createdAt,updatedAt,mergedAt,autoMergeRequest,isCrossRepository,"
+    "headRepositoryOwner"
 )
 
 
@@ -214,7 +215,8 @@ def _pr_detail(pr: dict, repo: str) -> dict:
         "repo": repo,
         # True when the head branch lives in another repo (a fork), False
         # when it lives in this one, None when gh didn't say. The hub's
-        # open reads it to decide whether a checkout may start an agent.
+        # open reads it, and the row's head_owner (now in the detail
+        # fields too), to decide whether a checkout may start an agent.
         "cross_repository": cross if isinstance(cross, bool) else None,
         "body": pr.get("body") or "",
         "merge_state": str(pr.get("mergeStateStatus")

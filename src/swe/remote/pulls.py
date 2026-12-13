@@ -15,8 +15,9 @@ open of the PR still starting: ``409 open_pending``) and answers
 behind that launch id:
 
 1. read the PR (``github/pulls.py``), for the prompt and the title;
-   unless ``github/pulls.checkout_trusted`` passes it (a trusted
-   author, or a head branch in the base repo) or the body sent
+   unless ``github/pulls.checkout_trusted`` passes it (a head branch
+   in the base repo, or a trusted author whose own fork holds the
+   branch) or the body sent
    ``trust_checkout: true``, the launch fails here, before any
    checkout or harness: a fork's head can carry project config
    (hooks, MCP servers) a harness runs as it starts;
@@ -192,6 +193,8 @@ def detail(state, owner: str, name: str, number_raw: str,
             lambda: gh_pulls.author_association(pinned, number),
             refresh=_refresh(args), ok=bool)
         pr = {**pr, "worktree": worktree, "association": association}
+        # A page entry cached before head_owner or cross_repository was
+        # read carries "" or no key: checkout_trusted fails it closed.
         pr = {**pr, "checkout_trusted": gh_pulls.checkout_trusted(pr),
               "suggested_prompt": gh_pulls.build_prompt(
             pinned, pr, worktree, limit=protocol.MAX_LAUNCH_PROMPT)}

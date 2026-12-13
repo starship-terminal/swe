@@ -236,9 +236,11 @@ Start then:
 2. `POST /v1/sessions` `{"harness", "cwd": path, "prompt"}`, the hub's
    own launch route (docs/remote-control.md), then `GET /v1/launches/<id>` once a
    second until the session shows up, at most a minute. The route
-   reads the PR again for a `cwd` inside a PR checkout: a fork PR whose
-   author is not the repo's owner, a member or a collaborator (or one
-   it can't read) answers `409 untrusted_checkout`, and the sheet shows
+   reads the PR again for a `cwd` inside a PR checkout: a fork PR goes
+   ahead only when its author is the repo's owner, a member or a
+   collaborator and the branch is in the author's own fork. Any other
+   fork PR (or one it can't read) answers `409 untrusted_checkout`, and
+   the sheet shows
    that note, which names `swe gh pr worktree` to review it from a
    terminal. The sheet never sends `trust_checkout`, so it has no way
    past that yet.

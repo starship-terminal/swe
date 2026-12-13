@@ -10,7 +10,8 @@ folder before it exists) and ``suggested_prompt`` (a review/fix brief
 the Open-in-session sheet prefills and the owner edits), and
 ``checkout_trusted``, whether an open may start an agent in the
 checkout without the owner's explicit word (a fork PR's head can carry
-project config a harness runs as it starts).
+project config a harness runs as it starts): a head branch in the base
+repo, or a trusted author whose own fork holds it.
 """
 
 from __future__ import annotations
@@ -93,17 +94,37 @@ def checkout_trusted(pr: dict | None) -> bool:
 
     A harness loads the project's own config as it starts (Claude's
     ``.claude/settings.json`` hooks, a ``.mcp.json`` server, another
-    harness's project file), and a fork PR's head is whatever its
-    author pushed. So the checkout is trusted only when the author is
-    the repo's owner, an org member or a collaborator
-    (``issues.TRUSTED_ASSOCIATIONS``), or the head branch lives in the
-    base repo, which takes write access to push. Anything unknown (no
-    PR, an association read that failed while ``cross_repository`` is
-    unknown) is untrusted.
+    harness's project file), and a PR's head is whatever the owner of
+    its head repo lets in. So the checkout is trusted only when:
+
+    - the head branch lives in the base repo (``cross_repository`` is
+      False), which takes write access to push; or
+    - the author is the repo's owner, an org member or a collaborator
+      (``issues.TRUSTED_ASSOCIATIONS``) AND the head repo is the
+      author's own (``head_owner`` equals ``author``, ignoring case,
+      both non-empty). A maintainer who reopens a contributor's branch
+      as their own PR is trusted, but the contributor's fork is not.
+
+    Everything else is untrusted: no PR, a failed association read, a
+    blank or missing ``head_owner`` (a deleted fork, or a cached row
+    from before the field was read), a head owner that differs.
     """
     if not isinstance(pr, dict):
         return False
-    return gh_issues.trusted(pr) or pr.get("cross_repository") is False
+    if pr.get("cross_repository") is False:
+        return True
+    return gh_issues.trusted(pr) and _same_login(pr.get("author"),
+                                                 pr.get("head_owner"))
+
+
+def _same_login(author, head_owner) -> bool:
+    """Two GitHub logins naming one account: case-insensitive, and
+    neither blank nor the "-" ``cli._login`` writes for none."""
+    if not isinstance(author, str) or not isinstance(head_owner, str):
+        return False
+    if author in ("", "-") or head_owner in ("", "-"):
+        return False
+    return author.lower() == head_owner.lower()
 
 
 def untrusted_checkout_note(repo: str, number, pr: dict | None,
@@ -113,6 +134,22 @@ def untrusted_checkout_note(repo: str, number, pr: dict | None,
     if not isinstance(pr, dict):
         why = (f"swe couldn't read {repo}#{number} "
                f"({error or 'no reply'}) to check where its code comes from")
+    elif gh_issues.trusted(pr):
+        # A trusted author whose branch sits in someone else's fork (a
+        # maintainer continuing a contributor's PR), or in a fork swe
+        # can't name the owner of.
+        author = pr.get("author")
+        who = author if author not in (None, "", "-") else "its author"
+        owner = pr.get("head_owner")
+        lives = ("lives" if pr.get("cross_repository") is True
+                 else "may live")
+        if isinstance(owner, str) and owner not in ("", "-"):
+            why = (f"{repo}#{number} is {who}'s, but its branch {lives} in "
+                   f"{owner}'s fork, and {owner} can still push to it")
+        else:
+            why = (f"{repo}#{number} is {who}'s, but its branch {lives} in "
+                   "a fork whose owner swe can't tell, so someone else "
+                   "may push to it")
     else:
         author = pr.get("author")
         who = author if author not in (None, "", "-") else "its author"
