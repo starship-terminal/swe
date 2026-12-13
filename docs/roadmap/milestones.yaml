@@ -638,9 +638,10 @@
   questions: []
   verify:
     - "full suite against a throwaway HOME"
-    - "the single-mode invariant matrix holds a seventh rule: a harness reaches a shared server if and only if it is given it"
-    - "enable and disable --for of a shared server change the off list and no harness file for a connected harness"
-    - "swe mcp list --json reports given_to the same in per_server and single mode"
+    - "the single-mode invariant matrix holds two more rules: a connected harness reaches a shared server if and only if it is not turned off for it, and a mode change leaves every harness reaching what it reached before"
+    - "enable and disable --for of a shared server change the off list and that harness's allow rules and leave its warp-gate entry alone"
+    - "enabling a service whose reads are ask for a harness that holds the read grant removes the grant before the service is reachable, and a failed rules write leaves the off list as it was"
+    - "swe mcp list --json reports given_to, and a server added to the hub alone is in neither given_to nor disabled_in for any harness"
     - "end-to-end against a throwaway HOME and a warp-gate with G22"
   tier: implement-hard
   est_runtime: 180m

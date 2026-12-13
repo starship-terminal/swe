@@ -52,7 +52,9 @@ always its own tab or sheet.
 
 | Word | Meaning |
 |---|---|
-| Given | A harness is given a server when its sessions can use it. The opposite of being on that harness's off list (`swe.disabled.<harness>`). |
+| Given | A harness is given a server when its sessions can use it now: its file holds an entry for the server, or its `warp-gate` entry reaches it. |
+| Turned off | The server is on that harness's off list (`swe.disabled.<harness>`). swe keeps the copy the harness had, if it had one. |
+| Not given | Neither: the server is in the hub and this harness was never handed it. `swe mcp add` with no harness leaves a server like this for every harness. |
 | Control pane | The view that lists harnesses and, for one harness, the servers it is given. |
 | Gateway pane | The view that lists services by where they run, and installs, connects and removes them. |
 | Shared | Runs once behind warp-gate for every session. A hub entry with `"shared": true`. |
@@ -67,7 +69,7 @@ Nothing new is stored. Both answers are already in `~/.swe/mcp.json`:
 
 | Question | Where it lives | Who changes it |
 |---|---|---|
-| Given to a harness | `swe.disabled.<harness>`: the names that harness is not given | `swe mcp enable` and `disable --for=<harness>` |
+| Given to a harness | What the harness's file holds, and `swe.disabled.<harness>`: the names turned off for it | `swe mcp enable` and `disable --for=<harness>` |
 | How it runs | The hub entry's `shared` flag, and the catalogue's `stateful` label | `swe mcp gateway share` and `unshare`; the catalogue |
 
 What a harness file holds follows from the two, the gateway settings and
@@ -81,7 +83,26 @@ whether the harness can hold a URL:
 | On, either mode | not shared | its own copy | its own copy |
 
 Each row is for a harness that is given the server. One that is not
-given it holds nothing for it, in every row.
+given it, or has it turned off, holds nothing for it, in every row.
+
+So a harness and a server are in one of three states, and the page
+shows each in its own place:
+
+| State | Control pane |
+|---|---|
+| Given | A row with its switch on |
+| Turned off | A row in the folded "Turned off" group, and in the Add servers sheet |
+| Not given | A row in the Add servers sheet |
+
+Behind the one entry of `single` mode there are only two: a connected
+harness reaches every shared service that is not turned off for it, so
+"not given" does not exist there for a shared server. G39 keeps a mode
+change from moving a server between states (see below).
+
+Not given is not the same as turned off. A full hub sync
+(`swe mcp sync swe --all`) still hands a harness the hub servers it was
+never given, as it does today; the page offers that only as the
+unticked catch-up box. Turning a server off is what keeps it away.
 
 A harness that takes commands only (Claude Desktop) never holds a URL
 entry, so sync leaves the gateway's URL out for it, as it does today.
@@ -115,19 +136,42 @@ Waits for warp-gate G22, which serves a per-harness endpoint.
   as any harness, so it is not a permission boundary; the access token
   (G33) and the per-service reads and writes (G36) are unchanged.
 - `swe mcp enable` and `disable <shared server> --for=<harness>` for a
-  connected harness change only the off list. No harness file changes,
-  and warp-gate picks the change up on its next manifest read. This
-  replaces G27's "finds nothing to switch off while the harness is
-  connected".
-- A harness given no shared service gets no `warp-gate` entry. One given
-  at least one gets the entry.
+  connected harness change the off list, and then bring that harness's
+  allow rules (G36) in line with the services it now reaches, as
+  `connect` does for one harness. The `warp-gate` entry itself does not
+  change. This replaces G27's "finds nothing to switch off while the
+  harness is connected".
+- The order closes the gap between the two writes. warp-gate does not
+  hold a call back for `ask`: that prompt is the harness's own, driven by
+  its allow rules (G36). So when the change takes a grant away (enabling
+  a service whose reads or writes are `ask` for a harness that holds the
+  grant), the allow rules are written first and the off list second, and
+  the service is never reachable under the older grant. When it adds a
+  grant, the off list is written first. If the rules cannot be written
+  the off list is left as it was and the command fails, naming the file.
+- Whether a harness holds the `warp-gate` entry is still decided by
+  `connect` and `disconnect` alone, as in G27. A connected harness keeps
+  the entry when it is given no service at all, so giving it its first
+  one, or taking away its last, never has to add or remove the entry.
+- Turning `single` mode on keeps what each harness reaches. In the same
+  run that writes the entry, each shared server the harness held no entry
+  for, and that is not already turned off for it, goes on its off list.
+  Without that the entry would hand every harness every service. The
+  mode dialog's row says it ("reaches 3 of 19 services"). Going back to
+  `per_server` writes a `/mcp/<name>` entry for each shared server the
+  harness is given, as G27 does.
 - `swe mcp list --json` reports, for each server, `given_to`: the
-  harnesses given it, the same in every mode. `harnesses` keeps meaning
-  "holds an entry for it". The control pane reads `given_to`.
-- G27's invariant test gains a seventh rule: after any sync, a harness
-  reaches a shared server if and only if it is given it.
-- The allow rules of G36 are worked out from the services a harness is
-  given, not from every service.
+  harnesses that hold an entry for it or reach it through their
+  `warp-gate` entry. `harnesses` keeps meaning "holds an entry for it",
+  and `disabled_in` keeps listing the harnesses it is turned off for. A
+  harness in neither `given_to` nor `disabled_in` is not given the
+  server. The control pane reads all three.
+- G27's invariant test gains two rules: after any sync a connected
+  harness reaches a shared server if and only if it is not turned off
+  for it, and a mode change leaves every harness reaching exactly the
+  servers it reached before.
+- The allow rules of G36 are worked out from the services a harness
+  reaches, not from every service that is on.
 
 Until G39 ships, the control pane shows a shared server as given to
 every connected harness in `single` mode, with its switch disabled and
@@ -173,18 +217,30 @@ The switch runs `swe mcp enable` or `disable <name> --for=<harness>`,
 as the grid's cells do today. Nothing else about those commands changes
 in G41.
 
+Until `given_to` is in the list (G39) the pane works the three states
+out from what the list has today: given when the harness is in the
+server's `harnesses`, turned off when it is in `disabled_in`, and not
+given otherwise. In `single` mode a shared server counts as given to
+every connected harness until G39 ships, as "Sync in `single` mode"
+says.
+
 **Add servers** opens a sheet titled "Add servers to <harness>":
 
 | Region | Content |
 |---|---|
 | Search | "Search N servers". |
 | Category tabs | All, Dev, Productivity, Research, Social, Search, Other. |
-| Running on Warp-Gate | Services that are on and not given to this harness, each with **Add**. |
-| In the hub | Other hub servers not given to this harness, each with **Add**. |
+| Running on Warp-Gate | Services that are on and that this harness does not have, turned off or never given, each with **Add**. |
+| In the hub | Every other hub server this harness does not have, each with **Add**. |
 | Footer | "N more in the catalogue", which closes the sheet and opens the gateway pane, and **Done**. |
 
-Add gives the server to this one harness (`enable --for`). Installing a
-catalogue entry is the gateway pane's job, so the sheet never installs.
+Add gives the server to this one harness (`enable --for`), which
+restores a kept copy, writes the hub's definition where the harness
+never had one, or in `single` mode takes the server off the harness's
+off list. So the sheet is the full list of what a harness can still be
+given, and the folded group is a shortcut to the ones turned off.
+Installing a catalogue entry is the gateway pane's job, so the sheet
+never installs.
 
 What the grid did that moves or goes:
 
