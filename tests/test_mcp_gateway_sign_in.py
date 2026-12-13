@@ -274,6 +274,71 @@ class SignInSubprocessTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("State: not signed in", result.stdout)
 
+    def test_sighup_is_passed_on_too(self):
+        self.check_signal_stops_the_run(signal.SIGHUP, "--events")
+
+    def test_a_signal_before_warp_gate_starts_means_it_never_starts(self):
+        from swe.mcp import gateway_commands as gc
+
+        real_path = gc.warp_gate_path
+
+        def path_then_a_signal():
+            # SIGINT reaches swe after its handlers are in, before warp-gate runs.
+            found = real_path()
+            os.kill(os.getpid(), signal.SIGINT)
+            return found
+
+        out = io.StringIO()
+        with patch.dict(os.environ, self.env()), patch.object(gc, "warp_gate_path", path_then_a_signal), \
+                patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(out), \
+                redirect_stderr(io.StringIO()):
+            code = gc.cmd_gateway(["login", "pd__wispr", "--events"])
+        self.assertEqual((code, out.getvalue()), (130, ""))
+        self.assertEqual(gate_calls(self.work), [])
+
+    def test_warp_gate_is_stopped_when_swes_output_closes(self):
+        from swe.mcp import gateway_commands as gc
+
+        (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
+
+        class Closed(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError()
+
+        started = []
+        real_popen = subprocess.Popen
+
+        def tracked(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        with patch.dict(os.environ, self.env()), patch.object(gc.subprocess, "Popen", tracked), \
+                patch("swe.mcp.cli.MCP_SOURCE_FILE", self.hub), redirect_stdout(Closed()), \
+                redirect_stderr(io.StringIO()):
+            code = gc.cmd_gateway(["login", "pd__wispr", "--events"])
+        self.assertEqual(code, 1)
+        # warp-gate did not outlive swe.
+        self.assertIsNotNone(started[0].poll())
+
+    def test_a_process_holding_the_output_open_does_not_hang_swe(self):
+        from swe.mcp import gateway_commands as gc
+
+        # warp-gate leaves a child behind that holds its stdout and stderr.
+        self.reply_script = self.home / "bin" / "warp-gate"
+        self.reply_script.write_text(
+            "#!/bin/sh\n"
+            "echo '{\"event\": \"state\", \"data\": {\"state\": \"signed in\"}}'\n"
+            "(/bin/sleep 20 &)\n"
+            "exit 0\n")
+        started = time.monotonic()
+        result = subprocess.run([sys.executable, "-m", "swe.mcp", "gateway", "login", "pd__wispr",
+                                 "--events"], capture_output=True, text=True, env=self.env(),
+                                timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - started, 12)
+        self.assertIn("signed in", result.stdout)
+        self.assertLess(gc._DRAIN_S, 5)
+
     def test_proceeding_ends_signed_in(self):
         (self.work / "sign-in.json").write_text(json.dumps({"wait": True}))
         proc = self.start("login", "pd__wispr", "--events")
