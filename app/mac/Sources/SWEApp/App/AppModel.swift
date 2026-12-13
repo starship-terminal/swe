@@ -1256,10 +1256,20 @@ final class AppModel {
         }
     }
 
-    /// Open a new agent session on a PR's head: `swe gh pr worktree`
-    /// checks the head out under ~/.swe/worktrees, then the chosen
-    /// terminal gets `cd <checkout> && <harness cli>`.
+    /// Open a new agent session on a PR's head. swe reads the PR first:
+    /// a checkout it doesn't trust (a fork's branch, unless a trusted
+    /// author's own fork holds it) stops here with
+    /// `github.prSessionAsk` set, and the page's confirm calls
+    /// `startPrSession` on "Open anyway". A trusted PR goes straight on.
     func openPrSession(repo: String, number: Int, harness: Harness) async {
+        guard await github.prSessionCleared(repo: repo, pr: number, harness: harness, swe: swe) else { return }
+        await startPrSession(repo: repo, number: number, harness: harness)
+    }
+
+    /// `swe gh pr worktree` checks the head out under ~/.swe/worktrees,
+    /// then the chosen terminal gets `cd <checkout> && <harness cli>`.
+    /// Only `openPrSession` and the confirm's "Open anyway" call this.
+    func startPrSession(repo: String, number: Int, harness: Harness) async {
         guard let path = await github.prWorktree(repo: repo, pr: number, swe: swe) else { return }
         try? await accounts.runInTerminal(line: Self.prSessionLine(path: path, command: harness.command))
     }

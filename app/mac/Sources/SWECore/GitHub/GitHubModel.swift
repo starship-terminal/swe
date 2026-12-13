@@ -1501,6 +1501,36 @@ public final class GitHubModel {
         }
     }
 
+    /// The Open in session waiting on the user's "Open anyway": set by
+    /// `prSessionCleared` when the PR's checkout is one swe doesn't
+    /// trust. The page's confirm clears it.
+    public var prSessionAsk: PrSessionAsk?
+
+    /// Whether Open in session may make PR `pr`'s checkout and start
+    /// `harness` in it without asking. A harness loads a checkout's
+    /// project config as it starts (hooks, MCP servers), and a fork's
+    /// head is whatever the fork's owner pushed, so the PR is read
+    /// first (`swe gh pr view --json`): `checkout_trusted` true clears
+    /// it, and anything else, a failed read included, sets
+    /// `prSessionAsk` and returns false. No checkout is made either way.
+    public func prSessionCleared(repo: String, pr: Int, harness: Harness, swe: SweClient) async -> Bool {
+        let key = "\(repo)#\(pr)"
+        guard !worktreeBusy.contains(key) else { return false }
+        worktreeBusy.insert(key)
+        defer { worktreeBusy.remove(key) }
+        let detail: GhPrDetail?
+        do {
+            detail = try await swe.ghPrView(repo: repo, ref: "\(pr)").pr
+        } catch is CancellationError {
+            return false
+        } catch {
+            detail = nil
+        }
+        guard PrTrust.asks(detail) else { return true }
+        prSessionAsk = PrSessionAsk(repo: repo, number: pr, harness: harness, pr: detail)
+        return false
+    }
+
     /// `swe gh pr worktree`: fetch the PR head into the shared mirror
     /// and keep a detached checkout for it. Returns the checkout path,
     /// or nil with `sessionError` set.

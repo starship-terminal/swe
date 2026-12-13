@@ -117,6 +117,23 @@ def checkout_trusted(pr: dict | None) -> bool:
                                                  pr.get("head_owner"))
 
 
+def view_trusted(repo: str, detail: dict | None) -> bool:
+    """``checkout_trusted`` for a ``cli._pr_detail`` row that carries no
+    ``association`` yet: what ``swe gh pr view --json`` reports, so the
+    Mac app can ask before it opens a terminal in the checkout.
+
+    A head branch in the base repo is trusted whoever wrote it, so the
+    author's association (one more REST read) is fetched only for a PR
+    that is, or may be, a fork's. A failed read leaves it untrusted.
+    """
+    if not isinstance(detail, dict):
+        return False
+    if detail.get("cross_repository") is False:
+        return True
+    association = author_association(repo, detail.get("number"))
+    return checkout_trusted({**detail, "association": association})
+
+
 def _same_login(author, head_owner) -> bool:
     """Two GitHub logins naming one account: case-insensitive, and
     neither blank nor the "-" ``cli._login`` writes for none."""

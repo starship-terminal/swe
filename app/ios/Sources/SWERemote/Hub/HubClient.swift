@@ -228,12 +228,24 @@ struct HubClient: Sendable {
     /// launch in the PR's detached worktree; poll `launch(_:)` for the
     /// session key, as for `startSession`. An empty `prompt` lets the
     /// hub build its review brief; a nil `model` sends no pick.
-    func openPull(repo: String, number: Int, harness: String, prompt: String, model: String? = nil) async throws -> LaunchStatus {
+    ///
+    /// `trustCheckout` is the owner's word that an agent may start in a
+    /// checkout the hub doesn't trust (`checkout_trusted` false): only
+    /// the sheet's "Open anyway" passes true, and the key is left out
+    /// otherwise, so a trusted PR's request is what it always was.
+    func openPull(repo: String, number: Int, harness: String, prompt: String, model: String? = nil,
+                  trustCheckout: Bool = false) async throws -> LaunchStatus {
+        try await send(openPullRequest(repo: repo, number: number, harness: harness, prompt: prompt,
+                                       model: model, trustCheckout: trustCheckout))
+    }
+
+    func openPullRequest(repo: String, number: Int, harness: String, prompt: String, model: String? = nil,
+                         trustCheckout: Bool = false) -> URLRequest {
         var body: [String: Any] = ["harness": harness]
         if !prompt.isEmpty { body["prompt"] = prompt }
         if let model, !model.isEmpty { body["model"] = model }
-        return try await send(request("POST", "/v1/pulls/\(Self.repoPath(repo))/\(number)/open",
-                                      body: body))
+        if trustCheckout { body["trust_checkout"] = true }
+        return request("POST", "/v1/pulls/\(Self.repoPath(repo))/\(number)/open", body: body)
     }
 
     /// `POST /v1/app/repositories/merge {repo, number, method, auto}`:

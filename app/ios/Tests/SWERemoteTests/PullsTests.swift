@@ -87,7 +87,9 @@ final class PullsDecodingTests: XCTestCase {
             "review_requests": ["octocat"],
             "auto_merge": {"method": "squash", "enabled_at": "2026-01-02T00:00:00Z"},
             "worktree": "/home/u/.swe/worktrees/o__r-pr5",
-            "suggested_prompt": "Review https://github.com/o/r/pull/5\\n…"
+            "suggested_prompt": "Review https://github.com/o/r/pull/5\\n…",
+            "head_owner": "octocat", "cross_repository": true,
+            "association": "CONTRIBUTOR", "checkout_trusted": false
           },
           "fetched_at": 1767323045.0
         }
@@ -104,6 +106,10 @@ final class PullsDecodingTests: XCTestCase {
         XCTAssertEqual(pr.autoMerge?.method, "squash")
         XCTAssertEqual(pr.worktree, "/home/u/.swe/worktrees/o__r-pr5")
         XCTAssertTrue(pr.suggestedPrompt?.hasPrefix("Review https://") == true)
+        XCTAssertEqual(pr.headOwner, "octocat")
+        XCTAssertEqual(pr.crossRepository, true)
+        XCTAssertEqual(pr.association, "CONTRIBUTOR")
+        XCTAssertEqual(pr.checkoutTrusted, false)
     }
 
     func testAFailedRefreshKeepsThePullShown() throws {
@@ -241,6 +247,70 @@ final class PullActionsTests: XCTestCase {
         XCTAssertEqual(PullActions.confirmButton(.auto, open), "Arm auto-merge")
         XCTAssertEqual(MergeMethod.allCases.map(\.title),
                        ["Squash and merge", "Rebase and merge", "Create a merge commit"])
+    }
+
+    // MARK: Open in session's trust confirm
+
+    func testOnlyAnExplicitTrueSkipsTheTrustConfirm() throws {
+        XCTAssertFalse(PullTrust.asks(try pr(#""checkout_trusted": true"#)))
+        XCTAssertTrue(PullTrust.asks(try pr(#""checkout_trusted": false"#)))
+        // A hub too old to say, a null, and a PR that could not be read.
+        XCTAssertTrue(PullTrust.asks(try pr(#""draft": false"#)))
+        XCTAssertTrue(PullTrust.asks(try pr(#""checkout_trusted": null"#)))
+        XCTAssertTrue(PullTrust.asks(nil))
+    }
+
+    func testTheTrustConfirmNamesTheAuthorTheForkAndWhatRuns() throws {
+        let fork = try pr(#""author": "octocat", "head_owner": "octocat", "cross_repository": true, "checkout_trusted": false"#)
+        XCTAssertEqual(PullTrust.title, "Open a pull request from a fork?")
+        XCTAssertEqual(PullTrust.confirmButton, "Open anyway")
+        XCTAssertEqual(
+            PullTrust.message(repo: "o/r", number: 5, pr: fork, harness: "Claude Code", machine: "kai-macbook"),
+            "#5 is by octocat, and its branch lives in octocat's fork, which o/r doesn't control."
+                + " Claude Code runs a checkout's hooks and MCP servers as it starts, on kai-macbook."
+                + " Open it only if you trust what's in the branch.")
+    }
+
+    func testTheTrustSourceLineCoversEveryShapeOfUntrustedPull() throws {
+        // A maintainer's PR whose branch sits in someone else's fork.
+        let borrowed = try pr(#""author": "alice", "head_owner": "mallory", "cross_repository": true"#)
+        XCTAssertEqual(PullTrust.source(repo: "o/r", number: 5, pr: borrowed),
+                       "#5 is by alice, and its branch lives in mallory's fork, which o/r doesn't control.")
+        // A deleted fork: gh names no owner.
+        let deleted = try pr(#""author": "alice", "head_owner": "", "cross_repository": true"#)
+        XCTAssertEqual(PullTrust.source(repo: "o/r", number: 5, pr: deleted),
+                       "#5 is by alice, and its branch lives in a fork whose owner SWE can't tell, which o/r doesn't control.")
+        // gh didn't say whether the head is a fork's.
+        let unknown = try pr(#""author": "alice", "head_owner": "mallory""#)
+        XCTAssertEqual(PullTrust.source(repo: "o/r", number: 5, pr: unknown),
+                       "#5 is by alice, and its branch may live in mallory's fork, which o/r doesn't control.")
+        // swe writes "-" for no author.
+        let nobody = try pr(#""author": "-", "head_owner": "mallory", "cross_repository": true"#)
+        XCTAssertEqual(PullTrust.source(repo: "o/r", number: 5, pr: nobody),
+                       "#5's branch lives in mallory's fork, which o/r doesn't control.")
+        XCTAssertEqual(PullTrust.source(repo: "o/r", number: 5, pr: nil),
+                       "SWE couldn't read o/r#5 to check where its code comes from, so its branch may live in a fork o/r doesn't control.")
+    }
+
+    func testOpenSendsTrustCheckoutOnlyWhenAsked() throws {
+        let client = HubClient(baseURL: URL(string: "http://127.0.0.1:8477")!, credential: "c")
+        // A trusted PR's open is the body it always was: no key at all.
+        let plain = client.openPullRequest(repo: "o/r", number: 5, harness: "claude", prompt: "", model: nil)
+        XCTAssertEqual(plain.httpMethod, "POST")
+        XCTAssertEqual(plain.url?.path, "/v1/pulls/o/r/5/open")
+        let plainBody = try XCTUnwrap(JSONSerialization.jsonObject(with: plain.httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(plainBody["harness"] as? String, "claude")
+        XCTAssertNil(plainBody["trust_checkout"])
+        XCTAssertNil(plainBody["prompt"])
+
+        // "Open anyway": a strict JSON true, which the hub requires.
+        let trusted = client.openPullRequest(repo: "o/r", number: 5, harness: "claude", prompt: "Review it",
+                                             model: "opus", trustCheckout: true)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: trusted.httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(body["prompt"] as? String, "Review it")
+        XCTAssertEqual(body["model"] as? String, "opus")
+        let raw = String(decoding: trusted.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(raw.contains(#""trust_checkout":true"#), raw)
     }
 
     func testRunIdComesFromTheActionsJobLink() {

@@ -93,3 +93,44 @@ enum PullActions {
         checks.contains { runId($0.url, repo: repo) == run && $0.state == "failing" }
     }
 }
+
+/// The Open-in-session confirm for a PR whose checkout the hub doesn't
+/// trust (`checkout_trusted` not true): a fork's branch, unless a
+/// trusted author's own fork holds it. The hub starts nothing there
+/// without `trust_checkout: true`, which only the confirm's "Open
+/// anyway" sends. Pure, so tests can feed it hub rows; the words are
+/// the web app's and the Mac's (`GhUI.trustText`, `PrTrust`).
+enum PullTrust {
+    static let title = "Open a pull request from a fork?"
+    static let confirmButton = "Open anyway"
+
+    /// A PR the hub couldn't read (nil), and a hub too old to say, ask too.
+    static func asks(_ pr: PullDetail?) -> Bool { pr?.checkoutTrusted != true }
+
+    /// The confirm's body: where the branch lives, then what `harness`
+    /// runs as it starts and on which machine.
+    static func message(repo: String, number: Int, pr: PullDetail?, harness: String, machine: String) -> String {
+        "\(source(repo: repo, number: number, pr: pr))"
+            + " \(harness) runs a checkout's hooks and MCP servers as it starts, on \(machine)."
+            + " Open it only if you trust what's in the branch."
+    }
+
+    /// Who wrote the PR and whose fork holds its branch; nil is a PR
+    /// the hub couldn't read.
+    static func source(repo: String, number: Int, pr: PullDetail?) -> String {
+        guard let pr else {
+            return "SWE couldn't read \(repo)#\(number) to check where its code comes from, so its branch may live in a fork \(repo) doesn't control."
+        }
+        let lead = login(pr.author).map { "#\(number) is by \($0), and its branch" } ?? "#\(number)'s branch"
+        let lives = pr.crossRepository == true ? "lives" : "may live"
+        let fork = login(pr.headOwner).map { "\($0)'s fork" } ?? "a fork whose owner SWE can't tell"
+        return "\(lead) \(lives) in \(fork), which \(repo) doesn't control."
+    }
+
+    /// A GitHub login worth naming: not blank, not the "-" swe writes
+    /// for none.
+    private static func login(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, value != "-" else { return nil }
+        return value
+    }
+}
