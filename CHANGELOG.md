@@ -84,7 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to main and ship in the next release, plus the day the changelog last
   changed (read from GitHub when the page loads, and left out if GitHub
   does not answer). A version with no release page no longer shows
-  stray brackets, as in "[1.1.0]". Heading anchors are unchanged.
+  stray brackets, as in "[1.1.0]". Heading anchors are unchanged. A
+  version written up but never tagged is headed `X.Y.Z - Unreleased`
+  and shows the same "Not released yet" mark in place of a date; 1.2.4
+  is one, and its entry now says so instead of claiming a release.
 
 ### Fixed
 
@@ -114,16 +117,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Harness MCP configs end mode 600 after `swe mcp sync`.** Sync writes resolved tokens into each harness's MCP config, but its private write only set 0600 on a file it created: a config that already existed kept its mode, so one left 0644 stayed readable by every user on the machine with real tokens in it. A private write now always takes the group and other bits off (0644 and 0640 become 0600, 0755 becomes 0700; a stricter 0400 stays 0400), whether the file is new or not, and through a symlink to the file it points at. Sync also tightens a harness config it finds up to date without rewriting it, and says so on the harness's line ("file mode 0644 tightened to 0600"; with `--dry-run`, "would be tightened", and nothing changes). The `--json` report's rows carry `mode_tightened`. The same rule now covers `swe init`'s MCP write into extra accounts' `.claude.json` and `config.toml`, and the Codex plugin switch's edit of `config.toml`. Backups in `~/.swe/backups` are private too: the folder is 0700, and a backed-up file loses its group and other bits, so the copy of a token-bearing config taken before `swe doctor` syncs it is not readable by others.
 
-## [1.2.4] - 2026-11-15
+## 1.2.4 - Unreleased
 
 ### Fixed
 
-- **1.2.4 ships the builds 1.2.3 could not.** The 1.2.3 tag has no
-  wheel, DMG or appcast: its release run stopped at two test jobs
-  (test stubs the Nix sandbox could not start, and Mac unit tests that
-  blocked every test thread on a 3-core runner). Both are test fixes
-  with no change to the product, and both checks now run on pull
-  requests. Everything listed under 1.2.3 first ships in 1.2.4.
+- **1.2.4 is not released yet, and 1.2.2 is the newest release you can
+  install.** 1.2.4 was prepared on 2026-11-15 to ship the builds 1.2.3
+  could not, but no `v1.2.4` tag was pushed, so it has no wheel, DMG or
+  appcast either. The 1.2.3 tag has none because its release run
+  stopped at two test jobs (test stubs the Nix sandbox could not start,
+  and Mac unit tests that blocked every test thread on a 3-core
+  runner). Both are test fixes with no change to the product, and both
+  checks now run on pull requests. Everything listed under 1.2.3 and
+  under Unreleased first ships in the next release.
 
 ## [1.2.3] - 2026-11-15
 
@@ -6171,8 +6177,7 @@ service / model layering, tests with an 84% coverage floor).
 - Stdlib-only core; optional FastMCP server extra for session history MCP tool
 - Test suite (15 unit tests) with isolated `$HOME` fixtures
 
-[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.4...HEAD
-[1.2.4]: https://github.com/starship-terminal/swe/releases/tag/v1.2.4
+[Unreleased]: https://github.com/starship-terminal/swe/compare/v1.2.3...HEAD
 [1.2.3]: https://github.com/starship-terminal/swe/releases/tag/v1.2.3
 [1.2.2]: https://github.com/starship-terminal/swe/releases/tag/v1.2.2
 [1.2.1]: https://github.com/starship-terminal/swe/releases/tag/v1.2.1
