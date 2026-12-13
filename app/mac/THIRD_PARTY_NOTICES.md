@@ -381,6 +381,12 @@ Where each came from is in `Resources/harness-icons.tsv`:
   1.95.1 (MIT). Playwright's is the logo playwright.dev serves, kept in
   colour. Each is a trademark of its owner, used only to name the service,
   and its source URL is in `harness-icons.tsv`.
+- The marks for Amplitude, Attio, Axiom, Close, Context7, Fathom AI,
+  Fireflies.ai, Guru, Jam, Klaviyo, Krisp, Read AI, Trigger.dev and
+  Whimsical come from each vendor's own site or brand page (the source URL
+  is in `harness-icons.tsv`). A few are cropped from the vendor's lockup to
+  the symbol, and a drop-shadow filter is removed from two. None states a
+  licence; each is a trademark of its owner, used only to name the service.
 - The `tool-*.svg` marks Settings draws for uninstalled terminals and
   editors — Ghostty, iTerm2, WezTerm, Cursor, Zed, VSCodium and Xcode —
   come from Simple Icons (simple-icons, CC0-1.0); Visual Studio Code's
