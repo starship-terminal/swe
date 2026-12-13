@@ -95,27 +95,95 @@ def _unreadable_tools(mcp_tools) -> set[str]:
             if cfg.get("io_type") == "toml_region":
                 load_codex_servers(p)
             else:
-                load_json(p)
+                load_json(p, empty_ok=cfg.get("empty_ok", False))
         except Exception:
             out.add(tool)
     return out
 
 
-def _registered_paths(mcp_tools) -> set:
-    """Resolved config paths swe already reads, to skip on the disk pass."""
-    from pathlib import Path
+def _resolved(path) -> Path | None:
+    try:
+        return Path(str(path)).expanduser().resolve()
+    except (OSError, RuntimeError):
+        # RuntimeError: ``~missing-user`` has no home to expand into.
+        return None
 
+
+def _read_retired(path: Path, key: str, empty_ok: bool = False) -> tuple[dict | None, bool]:
+    """``(servers, unreadable)`` for one config file: ``({}, False)`` when
+    it is not there, ``(None, True)`` when it is there and cannot be read.
+
+    No ``exists()`` check first: on a folder that cannot be listed it says
+    False, and the file would pass for missing rather than unreadable. A
+    blank file is unreadable too: only the harness's live file is created
+    empty, and a blank retired one may be an edit cut short.
+    """
+    try:
+        data = load_json(path, empty_ok=empty_ok)
+    except CorruptConfigurationError as exc:
+        if isinstance(exc.__cause__, NotADirectoryError):
+            return {}, False
+        return None, True
+    servers = data.get(key)
+    return (servers if isinstance(servers, dict) else {}), False
+
+
+def _legacy_state() -> tuple[set[str], bool, list[str]]:
+    """What the retired config files (``legacy_paths``) still hold:
+    ``(names, gate_held, unreadable)``.
+
+    Never a source for the hub, only a trace: a hub server whose only
+    copy is in a retired file is not orphaned, nor is a shared one behind
+    the gateway's single entry held there, and a retired file that cannot
+    be read stops orphan detection. It counts whatever the new file holds:
+    a sync narrowed with --only writes some servers to the new file and
+    leaves the rest only here, and swe never rewrites a retired file, so
+    a name in it keeps its hub server from --prune for good. That errs
+    toward keeping a definition, never toward deleting one.
+    """
+    from swe.mcp import cli as mcp_cli
+
+    names: set[str] = set()
+    gate_held = False
+    unreadable: list[str] = []
+    for row in mcp_cli.retired_configs():
+        servers, broken = _read_retired(row["path"], row["key"])
+        if broken:
+            unreadable.append(str(row["path"]))
+            continue
+        for name, entry in servers.items():
+            names.add(name)
+            if (name == gateway.GATE_NAME and isinstance(entry, dict)
+                    and gateway.is_single_entry(normalize_server(entry))):
+                gate_held = True
+    return names, gate_held, unreadable
+
+
+def _legacy_paths() -> list[Path]:
+    """Every retired config file, expanded."""
+    from swe.mcp import cli as mcp_cli
+
+    return [row["path"] for row in mcp_cli.retired_configs()]
+
+
+def _registered_paths(mcp_tools) -> set:
+    """Resolved config paths to skip on the disk pass: the ones swe already
+    reads, and every retired one (``legacy_paths``), registered or not.
+
+    A retired file (Antigravity's ~/.gemini/antigravity/mcp_config.json)
+    holds swe's own earlier writes. Scanned, a stale copy there would read
+    as a harness edit and overwrite a newer hub definition, and a server
+    removed from the hub would come back as new. Sync names what is left
+    in it instead.
+    """
     out = set()
     for tool in mcp_tools:
-        cfg = get_tool_config(tool) or {}
-        path = cfg.get("path")
-        if not path:
-            continue
-        try:
-            out.add(Path(str(path)).expanduser().resolve())
-        except (OSError, RuntimeError):
-            # RuntimeError: ``~missing-user`` has no home to expand into.
-            continue
+        path = (get_tool_config(tool) or {}).get("path")
+        if path and (real := _resolved(path)) is not None:
+            out.add(real)
+    for path in _legacy_paths():
+        if (real := _resolved(path)) is not None:
+            out.add(real)
     return out
 
 
@@ -169,7 +237,12 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
     mcp_tools = get_mcp_tools(registry)
     source = _load_source_servers()
     settings = _gateway_settings()
-    unreadable = _unreadable_tools(mcp_tools)
+    # The retired files are read once, before the live configs: a sync
+    # writing the live file in between must not make a server they hold
+    # look orphaned. One that is there but unreadable holds no names, so
+    # it stops orphan detection like an unreadable live config.
+    legacy_names, legacy_gate, legacy_unreadable = _legacy_state()
+    unreadable = _unreadable_tools(mcp_tools) | set(legacy_unreadable)
 
     by_name: dict[str, dict] = {}
     # Whether any harness holds the gateway's one entry. The entry is what
@@ -259,12 +332,14 @@ def discover_mcp_servers(*, include_in_source: bool = False) -> list[McpFinding]
         # uninstall touches no harness file until the sync that follows,
         # and pruning in between would delete the hub's only definition.
         # A hub server stored under the entry's own name stays too.
+        gate_held = gate_held or legacy_gate
         behind_gate = set()
         if gate_held:
             behind_gate = {n for n, server in source.items()
                            if gateway.is_shared(server) and gateway.gate_shaped(server)
                            } | {gateway.GATE_NAME}
-        for name in sorted(set(source) - set(by_name) - held_off - behind_gate):
+        for name in sorted(set(source) - set(by_name) - held_off - behind_gate
+                           - legacy_names):
             findings.append(
                 McpFinding(
                     name=name,

@@ -116,9 +116,21 @@ MCP_CONFIG_MAP = {
         "label": "LM Studio",
     },
     "gemini": {
-        "path": Path.home() / ".gemini" / "antigravity" / "mcp_config.json",
+        # Antigravity (the app and its `agy` CLI) reads ~/.gemini/config/
+        # since it moved its data there in October 2026 (a `.migrated`
+        # marker sits beside the file). Docs: antigravity.google/docs/mcp.
+        # It takes ``serverUrl`` or ``url`` for a remote server; swe writes
+        # ``url``, which every reader of a raw entry here understands.
+        "path": Path.home() / ".gemini" / "config" / "mcp_config.json",
         "key": "mcpServers",
         "label": "Gemini",
+        # Where swe wrote before the move. Antigravity no longer reads it:
+        # sync names any servers still there and leaves the file alone,
+        # and `swe mcp discover` skips it, so a stale copy never overwrites
+        # the hub or brings back a server removed from it.
+        "legacy_paths": (Path.home() / ".gemini" / "antigravity" / "mcp_config.json",),
+        # Antigravity creates this file empty; read that as no servers.
+        "empty_ok": True,
     },
     "opencode": {
         "path": Path.home() / ".config" / "opencode" / "opencode.json",
@@ -344,7 +356,7 @@ def _strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def load_json(path: Path) -> dict:
+def load_json(path: Path, *, empty_ok: bool = False) -> dict:
     """Parse a harness MCP config file, strictly.
 
     These files hold far more than the MCP slice — ``~/.claude.json``
@@ -361,6 +373,13 @@ def load_json(path: Path) -> dict:
         return {}
     except (OSError, UnicodeError) as exc:
         raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
+    if empty_ok and not text.strip():
+        # Antigravity creates its mcp_config.json empty, and refusing it
+        # as corrupt left the harness with no way to receive a server.
+        # Opt-in per config: an empty ~/.claude.json can be a harness's
+        # truncate-then-write caught halfway, and saving over it would
+        # drop everything the harness was about to write.
+        return {}
     if path.suffix == ".jsonc":
         text = _strip_jsonc(text)
     return parse_json_object(text, path)
@@ -599,7 +618,7 @@ def get_tool_loader(tool_name: str):
         if not p.exists():
             return {}
         try:
-            data = load_json(p)
+            data = load_json(p, empty_ok=cfg.get("empty_ok", False))
         except CorruptConfigurationError as exc:
             # Diagnostics go to stderr so `mcp ... --json` output stays
             # machine-readable.
@@ -644,7 +663,7 @@ def get_tool_saver(tool_name: str):
                 print(c("yellow", f"  {p}: layout not recognised — "
                                 "comments could not be preserved"),
                       file=sys.stderr)
-        existing = load_json(p) if p.exists() else {}
+        existing = load_json(p, empty_ok=cfg.get("empty_ok", False)) if p.exists() else {}
         existing[key] = servers
         save_json(p, existing)
     return _save
@@ -1144,7 +1163,9 @@ def convert_server_for_target(cfg: dict, source_tool: str, target_tool: str) -> 
 # claude's ``disabled``/``autoApprove``, timeouts) that must survive an
 # overwrite, because emit stamps its own defaults for some of them.
 _CANONICAL_SERVER_KEYS = frozenset(
-    {"command", "args", "env", "environment", "url", "headers", "http_headers"}
+    # ``serverUrl`` is read as ``url`` (Antigravity's spelling), so an
+    # overwrite drops it rather than leave a stale URL beside the new one.
+    {"command", "args", "env", "environment", "url", "serverUrl", "headers", "http_headers"}
 )
 
 
@@ -1182,8 +1203,8 @@ def _merge_format_keys(existing: dict, converted: dict) -> dict:
             continue
         if to_gateway and k in _VENDOR_AUTH_KEYS:
             continue
-        if k == "type" and ("url" in converted
-                            or ("url" in existing) != ("url" in converted)):
+        held_url = "url" in existing or "serverUrl" in existing
+        if k == "type" and ("url" in converted or held_url != ("url" in converted)):
             # "type" describes the transport (droid's sse/http, opencode's
             # local/remote). The converted definition's transport is the
             # source of truth: keeping a stale "sse" beside http — or a
@@ -1941,6 +1962,60 @@ def _print_catch_up(catch_up: dict) -> None:
         print(f"    {row['name']}: {'; '.join(parts)}")
 
 
+def _home_rel(path: str) -> str:
+    home = str(Path.home())
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+def retired_configs() -> list[dict]:
+    """Every config file a harness has stopped reading (``legacy_paths``),
+    for every known harness, registered here or not:
+    ``[{tool, path, key, live, empty_ok}]`` with ``path`` (the retired
+    file) and ``live`` (the file the harness reads now) expanded.
+
+    A retired path that is the live file under another name (a link
+    either way, or the same file) is not retired: the harness reads it.
+    """
+    out = []
+    for tool, cfg in MCP_CONFIG_MAP.items():
+        for path in cfg.get("legacy_paths", ()):
+            try:
+                retired = Path(str(path)).expanduser()
+                live = Path(str(cfg["path"])).expanduser()
+                if retired.resolve() == live.resolve():
+                    continue
+            except (OSError, RuntimeError):
+                continue  # ``~missing-user`` has no home to expand into
+            out.append({"tool": tool, "path": retired, "key": cfg.get("key", "mcpServers"),
+                        "live": live, "empty_ok": cfg.get("empty_ok", False)})
+    return out
+
+
+def legacy_configs(targets) -> list[dict]:
+    """Old config files a target's harness has stopped reading that still
+    hold servers: ``[{name, label, path, moved_to, servers}]``.
+
+    A harness that moved its MCP config (Antigravity, to ~/.gemini/config/)
+    leaves swe's earlier writes behind. Sync writes only the new file and
+    never deletes the old one, so it says what is left there instead.
+    """
+    out: list[dict] = []
+    wanted = set(targets)
+    for row in retired_configs():
+        if row["tool"] not in wanted:
+            continue
+        try:
+            servers = load_json(row["path"], empty_ok=True).get(row["key"])
+        except CorruptConfigurationError:
+            continue
+        if isinstance(servers, dict) and servers:
+            cfg = get_tool_config(row["tool"]) or {}
+            out.append({"name": row["tool"], "label": cfg.get("label", row["tool"]),
+                        "path": str(row["path"]), "moved_to": str(row["live"]),
+                        "servers": sorted(servers)})
+    return out
+
+
 def _sync(args, report: dict | None, skip_missing: bool = False):
     """The body of ``swe mcp sync``; fills ``report`` when one is given.
 
@@ -2028,6 +2103,15 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                 print(f"    {c('dim', 'marked off for every harness not already holding them')}")
         if report is not None:
             report["adopted"] = adopted
+        legacy = legacy_configs(targets) if code == 0 else []
+        for row in legacy:
+            print(c("dim", f"\n  {row['label']} no longer reads {_home_rel(row['path'])}; "
+                           f"it reads {_home_rel(row['moved_to'])}. The old file still holds "
+                           f"{len(row['servers'])} server(s), left as they are: "
+                           f"{', '.join(sanitize(name) for name in row['servers'])}. Add any you still want with "
+                           "swe mcp add."))
+        if report is not None:
+            report["legacy_configs"] = legacy
         return code
 
     only_flag = None

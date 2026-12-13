@@ -201,6 +201,7 @@
       "api",
       "notes"
     ],
+    "legacy_configs": [],
     "catch_up": {
       "targets": [
         {
