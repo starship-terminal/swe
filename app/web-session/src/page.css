@@ -1,10 +1,17 @@
-/* The standalone /session/ page only; a page that embeds the view keeps its
- * own document styles. */
+/* The standalone /session/ page only (the web app's frame, the Mac and iPhone
+ * embeds load it too); a page that embeds the view keeps its own document
+ * styles. The page itself never scrolls: only the timeline and the areas in
+ * the view do. Nothing in the view may stretch the document (the timeline is
+ * the containing block of its rows), and should anything still, a focus or a
+ * press cannot carry the header off the screen, nor a rubber band pull the
+ * page. */
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {

@@ -290,3 +290,68 @@ describe("the reset key of a row's boundary", () => {
     expect(subject(same([first, middle, last, tool(6, "t1")]))).not.toBe(a);
   });
 });
+
+describe("a checkpoint the keeper saved before a turn (G19)", () => {
+  const checkpoint = (seq: number, turnId: string | undefined, over: object = {}): TimelineItem =>
+    ({ kind: "checkpoint", seq, ts: seq, turnId, what: "created", checkpointId: `cp-${seq}`, files: 3, ...over }) as unknown as TimelineItem;
+
+  it("makes no group of its own when the turn did no other work", () => {
+    // The keeper's order: the person's message, the checkpoint, the reply. No tool call, no thought.
+    const rows = buildRows(input([msg(1, "t1", "user"), checkpoint(2, "t1"), msg(3, "t1", "assistant")]), []);
+    expect(kinds(rows)).toEqual(["user", "assistant"]);
+  });
+
+  it("stays in the group of the work it came with", () => {
+    const rows = buildRows(input([msg(1, "t1", "user"), checkpoint(2, "t1"), tool(3, "t1"), msg(4, "t1", "assistant")]), []);
+    expect(kinds(rows)).toEqual(["user", "work", "assistant"]);
+    expect(groups(rows)[0]?.entries.map((entry) => entry.kind)).toEqual(["checkpoint", "tool"]);
+  });
+
+  it("still makes a group when it was skipped or restored: those say something", () => {
+    const skipped = buildRows(input([msg(1, "t1", "user"), checkpoint(2, "t1", { skipped: true, note: "No checkpoint: too many files." }), msg(3, "t1", "assistant")]), []);
+    expect(kinds(skipped)).toEqual(["user", "work", "assistant"]);
+    const restored = buildRows(input([msg(1, "t1", "user"), msg(2, "t1", "assistant"), checkpoint(3, undefined, { what: "restored" })]), []);
+    expect(kinds(restored)).toContain("work");
+  });
+});
+
+describe("the time a work group says it worked", () => {
+  const request = (seq: number, ts: number, turnId: string, answeredAt?: number): TimelineItem =>
+    ({
+      kind: "request",
+      seq,
+      ts,
+      turnId,
+      requestId: `r${seq}`,
+      event: { v: 2, type: "approval.requested", session: "s", seq, ts, data: { request_id: `r${seq}`, kind: "plan", prompt: "plan" } },
+      ...(answeredAt === undefined ? {} : { resolution: { seq: seq + 1, ts: answeredAt, source: "user", decision: "allow" } }),
+    }) as unknown as TimelineItem;
+
+  it("leaves out the minutes the agent waited for an approval, and says them apart", () => {
+    // 12 s of work: reading (0 to 6 s), then ExitPlanMode asks at 6 s, waits 191 s for the person, and ends 6 s after the answer.
+    const items = [
+      msg(1, "t1", "user"),
+      tool(2, "t1", { ts: 1000, completedAt: 1006, name: "Read" }),
+      tool(3, "t1", { ts: 1006, completedAt: 1203, name: "ExitPlanMode" }),
+      request(4, 1006, "t1", 1197),
+      msg(6, "t1", "assistant"),
+    ];
+    const [group] = groups(buildRows(input(items), []));
+    expect(group?.span).toBe(12);
+    expect(group?.waited).toBe(191);
+  });
+
+  it("counts a wait once when two requests were open at the same time", () => {
+    const items = [tool(2, "t1", { ts: 0, completedAt: 100 }), request(3, 10, "t1", 60), request(4, 20, "t1", 70), msg(6, "t1", "assistant")];
+    const [group] = groups(buildRows(input(items), []));
+    expect(group?.waited).toBe(60);
+    expect(group?.span).toBe(40);
+  });
+
+  it("counts a request still open up to now", () => {
+    const items = [tool(2, "t1", { ts: 0, completedAt: 100 }), request(3, 40, "t1"), msg(6, "t1", "assistant")];
+    const [group] = groups(buildRows(input(items, { now: 70 }), []));
+    expect(group?.waited).toBe(30);
+    expect(group?.span).toBe(70);
+  });
+});

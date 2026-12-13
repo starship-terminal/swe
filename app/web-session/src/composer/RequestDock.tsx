@@ -319,21 +319,22 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
   return (
     <section
       aria-label={approval ? "Approval needed" : "Question from the agent"}
-      className="sv-enter sv-glass pointer-events-auto flex flex-col rounded-glass px-3.5 py-3 shadow-sm"
+      className="sv-enter sv-glass pointer-events-auto flex min-h-0 flex-col justify-end overflow-clip rounded-glass px-3.5 py-3 shadow-sm"
       data-dock={approval ? "approval" : "input"}
       data-request-id={event.data.request_id}
       data-request-seq={event.seq}
       ref={section}
       role="group"
     >
-      {/* What it is, then the request's text in an area of its own (it scrolls past 10 rem), then the answers. The dock does not
-          shrink below its content: when the stack is short the area above the bar scrolls, anchored at its bottom, where the answers are. */}
-      <p ref={heading} aria-live="polite" className="flex items-center gap-1.5 text-xs font-medium text-primary focus:outline-none" tabIndex={-1}>
+      {/* What it is, then the request's text in an area of its own (it scrolls past 10 rem), then the answers. When the room
+          above the bar is short the text gives way (it shrinks and scrolls); the heading and the answers keep their size, and
+          should even they not fit, the dock loses its top (justify-end, clipped), never its answers. */}
+      <p ref={heading} aria-live="polite" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-primary focus:outline-none" data-dock-heading tabIndex={-1}>
         <StateArrow colour="yellow" />
         {approval ? "Approval needed" : "The agent has a question"}
         {approval || waiting > 0 ? <span className="font-normal text-muted">{`${approval ? ` · ${kind}` : ""}${waiting > 0 ? ` · ${waiting} more waiting` : ""}`}</span> : null}
       </p>
-      <div className={cx(own?.area ?? "max-h-40", "overflow-y-auto")} data-dock-text>
+      <div className={cx(own?.area ?? "max-h-40", "min-h-0 overflow-y-auto")} data-dock-text>
         {own !== undefined ? <own.Body text={event.data.prompt} /> : <Clipped className="mt-1.5" text={event.data.prompt} />}
         <ToolDetails tool={tool} />
         {textQuestion ? (

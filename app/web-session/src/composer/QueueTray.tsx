@@ -376,14 +376,15 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
   const expanded = open || editing;
 
   return (
-    <div className="sv-enter sv-glass pointer-events-auto flex shrink-0 flex-col rounded-glass px-1.5 py-1 shadow-sm" data-tray="queued">
+    // It gives way before a waiting request's dock does (shrink-4): its list shrinks and scrolls, down to the strip (min-h-10.5: py-1, h-8, the border).
+    <div className="sv-enter sv-glass pointer-events-auto flex min-h-10.5 shrink-4 flex-col overflow-clip rounded-glass px-1.5 py-1 shadow-sm" data-tray="queued">
       {orphans.map(([id, edit]) => (
         <Orphan key={id} edit={edit} id={id} onKeep={onKeep} setEdit={setEdit} store={store} />
       ))}
       {queue.length > 0 ? (
         <>
-          <div className="sv-collapse" data-open={expanded} id="sv-queue-list" inert={!expanded}>
-            <div className="sv-collapse-inner">
+          <div className="sv-collapse min-h-0" data-open={expanded} id="sv-queue-list" inert={!expanded}>
+            <div className="sv-collapse-inner flex flex-col">
               {made || editing ? (
                 <>
                   {refusal !== null ? (
@@ -391,7 +392,7 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
                       {refusal}
                     </p>
                   ) : null}
-                  <ul className={cx("flex flex-col gap-1 overflow-y-auto pb-1", editing ? "max-h-72" : "max-h-44")}>
+                  <ul className={cx("flex min-h-0 flex-col gap-1 overflow-y-auto pb-1", editing ? "max-h-72" : "max-h-44")}>
                     {shown.map((item) => (
                       <Guard key={item.command_id} message="This queued message could not be shown." part="queued" resetKey={`${item.text}\u0000${item.mode ?? ""}`}>
                         <Item edit={edits[item.command_id]} item={item} onAccepted={accepted} refusal={refusal} setEdit={setEdit} confirmMs={confirmMs} settleMs={settleMs} steerEffect={steerEffect} steerOk={steerOk} store={store} />
@@ -406,7 +407,7 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
           <button
             aria-controls="sv-queue-list"
             aria-expanded={expanded}
-            className="flex h-8 w-full items-center gap-2 rounded-control px-1.5 text-left text-xs font-medium text-secondary motion-safe:transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive"
+            className="flex h-8 w-full shrink-0 items-center gap-2 rounded-control px-1.5 text-left text-xs font-medium text-secondary motion-safe:transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive"
             onClick={() => setOpen(!expanded)}
             type="button"
           >

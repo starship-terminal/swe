@@ -3,18 +3,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore, type SessionStore } from "../../core";
 import { cx, Icon, Spinner } from "../../ui";
 import { chipName, readChoices, shortName } from "./choices";
-import { replyRunning } from "../busy";
 import { SettingsSheet } from "./SettingsSheet";
 
 /**
  * The model chip in the bar's slot: the model in force, as the agent lists it, with a chevron, and it opens the
- * session settings. On a phone it is an icon alone, so the bar's controls never crowd or move. Not drawn when the
+ * session settings. With plan mode on it says so first ("Plan", and a plan icon), so a message is never sent unaware. On a
+ * phone it shows the model's first two words on the row under the box. Not drawn when the
  * session offers nothing the page may change (no options known, or only the permission mode, which is shown and
  * never changed from here). A spinner takes the icon while any change is out.
  */
 export function SettingsChip({ store, settleMs }: { store: SessionStore; settleMs: number }) {
   const view = useSessionStore(store, (s) => s.sessionOptions);
-  const replying = useSessionStore(store, replyRunning);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -38,7 +37,10 @@ export function SettingsChip({ store, settleMs }: { store: SessionStore; settleM
   const changing = [view.model, view.effort, view.plan_mode].some((option) => option?.pending != null);
   // A value that is not text (a hub that sent something else) is no name: the chip stays, and says nothing of the model.
   const name = view.model === undefined || typeof view.model.value !== "string" ? "" : chipName(view.model.value, list);
-  const label = `Session settings${name === "" ? "" : `: ${name}`}${changing ? ". Changing" : ""}`;
+  // Plan mode in force is said before the model: the agent will only plan, whatever is typed.
+  const planning = view.plan_mode?.value === true;
+  const said = [...(planning ? ["plan mode on"] : []), ...(name === "" ? [] : [name])].join(", ");
+  const label = `Session settings${said === "" ? "" : `: ${said}`}${changing ? ". Changing" : ""}`;
 
   return (
     <div data-slot="model-chip">
@@ -68,10 +70,20 @@ export function SettingsChip({ store, settleMs }: { store: SessionStore; settleM
         title={label}
         type="button"
       >
-        {changing ? <Spinner className="size-4.5 p-0.5" /> : <Icon className="size-4.5" name="sliders" />}
+        {changing ? <Spinner className="size-4.5 p-0.5" /> : <Icon className="size-4.5" name={planning ? "plan" : "sliders"} />}
+        {planning ? (
+          <span className="shrink-0 text-sm font-medium text-primary" data-chip-plan>
+            Plan
+          </span>
+        ) : null}
+        {planning && name !== "" ? (
+          <span aria-hidden="true" className="text-muted">
+            ·
+          </span>
+        ) : null}
         {name !== "" ? <span className="hidden max-w-36 truncate text-sm sm:inline" data-chip-name>{name}</span> : null}
-        {/* On a phone the name is short, and only while no reply runs: Stop and Queue need the room then. */}
-        {name !== "" && !replying ? <span className="max-w-24 truncate text-sm sm:hidden" data-chip-short>{shortName(name)}</span> : null}
+        {/* On a phone the bar puts the chip on a row of its own under the box: the short name always fits there. */}
+        {name !== "" ? <span className="max-w-28 truncate text-sm sm:hidden" data-chip-short>{shortName(name)}</span> : null}
         <Icon className="hidden size-3 rotate-90 sm:block" name="chevron" />
       </button>
       {target !== null ? (

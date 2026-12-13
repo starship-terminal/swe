@@ -39,8 +39,13 @@ export interface WorkGroup {
   ended: boolean;
   /** The agent is still at it: the turn is open and nothing was written after this group. */
   running: boolean;
-  /** Seconds from the first entry to the last one's end, or null while it runs. */
+  /**
+   * Seconds from the first entry to the last one's end, less the time the agent spent waiting on the person (an
+   * approval or a question open meanwhile), or null while it runs.
+   */
   span: number | null;
+  /** Seconds within the group's time that the agent waited on an approval or a question. */
+  waited: number;
   tools: number;
   thoughts: number;
   failed: number;
@@ -122,11 +127,45 @@ function endOf(entry: WorkEntry): number {
   return entry.kind === "tool" ? (entry.completedAt ?? entry.ts) : entry.ts;
 }
 
-function group(entries: WorkEntry[], turnId: string | undefined): WorkGroup {
+/** A time the agent waited on the person: from a request's arrival to its answer (or to now, for one still open). */
+export interface Wait {
+  from: number;
+  to: number;
+}
+
+/** The waits of the session's requests, sorted and merged where they overlap. */
+export function waitsOf(items: readonly TimelineItem[], now: number = Date.now() / 1000): Wait[] {
+  const spans: Wait[] = [];
+  for (const item of items) {
+    if (item.kind !== "request") continue;
+    const to = item.resolution === undefined ? now : item.resolution.ts;
+    if (to === undefined || to <= item.ts) continue;
+    spans.push({ from: item.ts, to });
+  }
+  spans.sort((a, b) => a.from - b.from);
+  const merged: Wait[] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && span.from <= last.to) last.to = Math.max(last.to, span.to);
+    else merged.push({ ...span });
+  }
+  return merged;
+}
+
+/** How much of `[start, end]` the waits cover, in seconds. */
+function waitedWithin(waits: readonly Wait[], start: number, end: number): number {
+  let total = 0;
+  for (const wait of waits) total += Math.max(0, Math.min(end, wait.to) - Math.max(start, wait.from));
+  return total;
+}
+
+function group(entries: WorkEntry[], turnId: string | undefined, waits: readonly Wait[] = []): WorkGroup {
   const id = `work-${(entries[0] as WorkEntry).seq}`;
   const tools = entries.filter((e) => e.kind === "tool");
   const start = Math.min(...entries.map((e) => e.ts));
   const end = Math.max(...entries.map(endOf));
+  // A tool call that waited for an approval ends after the answer: the minutes the agent sat waiting are not work.
+  const waited = waitedWithin(waits, start, end);
   return {
     kind: "work",
     key: id,
@@ -136,7 +175,8 @@ function group(entries: WorkEntry[], turnId: string | undefined): WorkGroup {
     entries,
     ended: false,
     running: false,
-    span: Math.max(0, end - start),
+    span: Math.max(0, end - start - waited),
+    waited,
     tools: tools.length,
     thoughts: entries.filter((e) => e.kind === "thinking").length,
     failed: tools.filter((e) => e.kind === "tool" && e.status === "error").length,
@@ -267,15 +307,23 @@ function footerFor(
   };
 }
 
+/**
+ * A run of steps that is only a checkpoint the keeper saved before the turn (G19): no work of the agent's, and nothing
+ * to read (the turn's footer offers its Restore). A skipped checkpoint and a restore still make a group: they say something.
+ */
+function onlySavedCheckpoints(run: readonly WorkEntry[]): boolean {
+  return run.every((entry) => entry.kind === "checkpoint" && entry.what === "created" && entry.skipped !== true);
+}
+
 /** The rows of one run of one turn, with its work groups made. */
-function segmentRows(segment: Segment): Row[] {
+function segmentRows(segment: Segment, waits: readonly Wait[] = []): Row[] {
   const rows: Row[] = [];
   let run: WorkEntry[] = [];
   // An anchored row (the plan card, a task) that falls among work steps waits for the group to end, so it never
   // splits a work group: it goes right after the steps it came among (G20).
   let held: Row[] = [];
   const close = () => {
-    if (run.length > 0) rows.push(group(run, segment.turnId));
+    if (run.length > 0 && !onlySavedCheckpoints(run)) rows.push(group(run, segment.turnId, waits));
     run = [];
     rows.push(...held);
     held = [];
@@ -312,7 +360,10 @@ function segmentRows(segment: Segment): Row[] {
 
 /** The parts of the session the timeline reads: a view selects these one by one, so a ping redraws nothing. */
 export type TimelineInput = Pick<SessionState, "items" | "live" | "turns" | "stopped" | "openTurn" | "phase"> &
-  Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps" | "changeSets" | "checkpoints">>;
+  Partial<Pick<SessionState, "plan" | "planAt" | "tasks" | "caps" | "changeSets" | "checkpoints">> & {
+    /** Seconds now, for the wait of a request still open (tests pass their own). */
+    now?: number;
+  };
 
 /** The last row that is not an anchored one (the plan card, a task): an anchored row never says whether work goes on. */
 function lastFlowRow(rows: readonly Row[]): Row | undefined {
@@ -333,6 +384,7 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
   const plan = planAnchor({ plan: session.plan ?? null, planAt: session.planAt ?? null, openTurn: session.openTurn });
   const anchors = [...(plan === null ? [] : [plan]), ...taskAnchors({ tasks, items: session.items, caps: session.caps ?? null, phase: session.phase })];
   const runs = segments(merged(items, anchors));
+  const waits = waitsOf(session.items, session.now);
   // A live reply whose turn has no item yet still needs a place: a run of its own turn, or, for text
   // with no turn on it (the protocol allows that, and a legacy session's live text has none), the last run.
   for (const live of session.live) {
@@ -344,7 +396,7 @@ export function buildRows(session: TimelineInput, sends: readonly SendView[]): R
   const stopped = new Set(session.stopped);
   const rows: Row[] = [];
   runs.forEach((run, index) => {
-    const own = segmentRows(run);
+    const own = segmentRows(run, waits);
     const isLastRunOfTurn = lastRunOf.get(run.turnId) === index;
     const isLastRun = index === runs.length - 1;
     // Live text goes after the last items of its turn; text with no turn goes with the last run.
@@ -423,6 +475,7 @@ export function rowsEqual(a: Row, b: Row): boolean {
         a.running === other.running &&
         a.ended === other.ended &&
         a.span === other.span &&
+        a.waited === other.waited &&
         a.entries.length === other.entries.length &&
         a.entries.every((entry, index) => entry === other.entries[index])
       );

@@ -30,6 +30,31 @@ describe("the recorded session, drawn", () => {
     expect(text(log)).toContain("Second reply");
   });
 
+  it("says the time the agent waited on an approval apart from the time it worked", async () => {
+    const t = setup();
+    const at = (type: string, seq: number, ts: number, data: unknown, turn = true): Frame =>
+      ({ v: 2, type, session: KEY, seq, ts, ...(turn ? { turn_id: "t1" } : {}), data }) as unknown as Frame;
+    await settle(() =>
+      void t.transport.last.send(
+        snapshotFrame({ ...(loadFixture("default").snapshots[0]?.body as Fixture["snapshots"][number]["body"]), messages: [], plan: null, tasks: [], checkpoints: [], changes: null, state: "idle", open_turn: null, head: 0 } as never),
+        at("session.state", 0, 999, { state: "idle", live: [], pending: [], head: 0, epoch: 0 }, false),
+        at("turn.started", 1, 999, {}),
+        at("message.completed", 2, 999, { id: "u1", kind: "user", text: "Plan the retry" }),
+        at("tool.started", 3, 1000, { call_id: "c1", name: "Read", summary: "Read src/upload.ts" }),
+        at("tool.completed", 4, 1006, { call_id: "c1", status: "ok" }),
+        at("tool.started", 5, 1006, { call_id: "c2", name: "ExitPlanMode", summary: "ExitPlanMode" }),
+        at("approval.requested", 6, 1006, { request_id: "r1", kind: "plan", prompt: "The plan", options: [{ id: "allow", label: "Allow", kind: "allow" }] }),
+        // The person answered three minutes later; the agent then worked six seconds more.
+        at("approval.resolved", 7, 1197, { request_id: "r1", source: "user", decision: "allow" }),
+        at("tool.completed", 8, 1203, { call_id: "c2", status: "ok" }),
+        at("message.completed", 9, 1204, { id: "a1", kind: "assistant", text: "Done." }),
+        at("turn.ended", 10, 1204, { status: "completed" }),
+      ),
+    );
+    const header = button(q(t.el, '[role="log"]') as HTMLElement, "Worked for") as HTMLButtonElement;
+    expect(text(header)).toBe("Worked for 12s · waited 3m 11s · 2 tool calls");
+  });
+
   it("opens a work group on click and shows each step; a tool opens again for its input, output and diff", async () => {
     const t = setup();
     await play(t, "default");

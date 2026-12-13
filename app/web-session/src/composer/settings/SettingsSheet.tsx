@@ -8,7 +8,7 @@ import { cx, Icon, Spinner } from "../../ui";
 import { Guard } from "../Guard";
 import { usePresses, type Presses } from "../press";
 import { ChoiceList } from "./ChoiceList";
-import { NAME_CHARS, readChoices, safeOptions, shown } from "./choices";
+import { NAME_CHARS, offList, readChoices, safeOptions, shown } from "./choices";
 import { Notes } from "./Notes";
 import { pickOption } from "./pick";
 import { turnNote } from "./words";
@@ -37,6 +37,12 @@ function Section({ title, note, children }: { title: string; note?: string | nul
 }
 
 /** Why a row cannot be changed now, in the selector's own sentence. */
+/** How many models the sheet lists: the agent's, and the value in force when it is not among them (it is a row of its own). */
+function modelCount(listed: number, extra: boolean): string {
+  const rows = listed + (extra ? 1 : 0);
+  return `${rows.toLocaleString("en-US")} ${rows === 1 ? "model" : "models"}`;
+}
+
 function WhyNot({ message }: { message: string | null }) {
   return message === null ? null : (
     <p className="px-1 pb-1.5 text-xs text-secondary" data-why-not role="status">
@@ -76,7 +82,11 @@ function Body({ store, presses, ready, closing }: BodyProps) {
               <span className="min-w-0 break-words capitalize" data-agent>
                 {shown(agent ?? "This agent", 40)}
               </span>
-              {models !== null ? <span className="shrink-0 text-xs text-secondary">{`${models.list.length.toLocaleString("en-US")} ${models.list.length === 1 ? "model" : "models"}`}</span> : null}
+              {models !== null ? (
+                <span className="shrink-0 text-xs text-secondary" data-model-count>
+                  {modelCount(models.list.length, offList(view.model.value, models))}
+                </span>
+              ) : null}
             </div>
             <ChoiceList closing={closing} list={models} name="model" noun="model" presses={presses} query={query} ready={ready} store={store} view={view.model} />
             {typeof view.model.reported === "string" && view.model.reported !== view.model.value ? (

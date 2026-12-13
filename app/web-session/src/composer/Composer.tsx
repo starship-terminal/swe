@@ -97,37 +97,6 @@ function useFloating(): { host: RefObject<HTMLDivElement | null>; stack: RefObje
   return { host, stack };
 }
 
-/** Keeps a scroll area at its end while its content changes size, unless the person has scrolled away from the end. */
-function useStickToBottom(area: RefObject<HTMLDivElement | null>): void {
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (el === null || typeof ResizeObserver === "undefined") return;
-    let atEnd = true;
-    const onScroll = (): void => {
-      atEnd = el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
-    };
-    const follow = (): void => {
-      if (atEnd) el.scrollTop = el.scrollHeight;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    // Its size changes when the room does; its content's when a request, the tray or a note comes or goes.
-    const watcher = new ResizeObserver(follow);
-    watcher.observe(el);
-    for (const child of Array.from(el.children)) watcher.observe(child);
-    const content = new MutationObserver(() => {
-      for (const child of Array.from(el.children)) watcher.observe(child);
-      follow();
-    });
-    content.observe(el, { childList: true, subtree: true });
-    follow();
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      watcher.disconnect();
-      content.disconnect();
-    };
-  }, [area]);
-}
-
 function ReadOnlyBar({ store, cause, settleMs, waitMs }: { store: SessionStore; cause: Cause; settleMs: number; waitMs: number }) {
   const { host, stack } = useFloating();
   return (
@@ -396,10 +365,6 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
     box.current?.focus();
   };
 
-  // The area above the bar scrolls when the room is short (the keyboard is up, a menu is open). It stays at its bottom, where
-  // the answers are, as its content changes size.
-  useStickToBottom(above);
-
   const note = connectionNote(connection, loaded);
   const steerReason = busyTurn && !steerOk ? "This agent cannot send a message ahead of the queue. A message sent now waits and goes when the reply ends." : null;
   const reason = notice ?? blockedBy ?? (hasContent ? steerReason : null) ?? note;
@@ -437,12 +402,15 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
 
   return (
     <div ref={host} className="sv-composer-host pointer-events-none absolute inset-0 z-10 flex flex-col justify-end" data-composer="form" data-composer-host>
-      <div ref={stack} className={cx("sv-composer mx-auto flex w-full max-w-3xl flex-col gap-2", menu === "send" ? "max-h-3/4" : "max-h-1/2")}>
-        {/* While the send menu is open it and the bar can use the whole height limit: what is above keeps at least 5 rem (the request's answers),
-            the menu scrolls inside what is left of it, and the stack may stand a little over its limit rather than hide a waiting request. */}
-        <div ref={above} className={cx("flex flex-col gap-2 overflow-y-auto", menu === "send" ? "min-h-20 empty:min-h-0" : "min-h-0")} data-composer-above>
+      <div ref={stack} className={cx("sv-composer mx-auto flex w-full max-w-3xl flex-col gap-2", menu === "send" || requestOpen ? "max-h-3/4" : "max-h-1/2")}>
+        {/* What is above the bar never scrolls as a whole, and never hides a waiting request's answers: when the room is short
+            (a short view, the keyboard up, the tray open, the send menu open) the tray's list and the request's text shrink and
+            scroll in their own areas, and the answers keep their size, next to the bar. Should even that not fit, the area
+            gives way at its top (justify-end, clipped), never at its bottom. A waiting request may use three quarters of the
+            height, as the send menu does; while that menu is open what is above keeps at least 5 rem. */}
+        <div ref={above} className={cx("flex flex-col justify-end gap-2 overflow-clip", menu === "send" ? "min-h-20 empty:min-h-0" : "min-h-0")} data-composer-above>
           {(!persistent && outboxNote !== "") || (kept === "memory" && text !== "") || reason !== null || dropped.length > 0 ? (
-            <div className="flex shrink-0 flex-col gap-1.5">
+            <div className="flex max-h-24 shrink-0 flex-col gap-1.5 overflow-y-auto">
               {!persistent && outboxNote !== "" ? (
                 <p className="sv-glass pointer-events-auto rounded-glass px-3 py-1.5 text-xs text-secondary" data-outbox-note role="status">
                   {asArrived(outboxNote)}
@@ -541,7 +509,10 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               ))}
             </ul>
           ) : null}
-          <div className="flex items-end gap-1">
+          {/* One row from `sm` up: attach, the box, the chip, stop, send. On a phone the box takes the whole width on a row of its
+              own (order-first), and attach, the chip and stop and send sit on the row under it; the document order, which a
+              keyboard and a screen reader follow, is the same at every width. */}
+          <div className="flex flex-wrap items-end gap-1 sm:flex-nowrap">
             <input ref={picker} accept={ACCEPT} aria-label="Choose files to attach" className="hidden" multiple onChange={(event) => addFiles(event.currentTarget.files)} tabIndex={-1} type="file" />
             <div className="relative">
               <RoundButton
@@ -561,7 +532,7 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               aria-busy={submitting}
               aria-describedby={reason === null ? undefined : reasonId}
               aria-label="Message"
-              className="max-h-50 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm leading-6 placeholder:text-muted focus:outline-none"
+              className="max-h-50 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm leading-6 placeholder:text-muted focus:outline-none max-sm:order-first max-sm:basis-full max-sm:px-2.5"
               onChange={(event) => {
                 const value = event.currentTarget.value;
                 update((now) => ({ ...now, text: value }));
@@ -579,6 +550,8 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               value={text}
             />
             {chip}
+            {/* On a phone: pushes stop and send to the right of the row under the box. */}
+            <span aria-hidden="true" className="flex-1 sm:hidden" data-bar-spacer />
             {busyTurn ? (
               <RoundButton
                 aria-describedby={stopDisabled && refusalMessage !== null ? reasonId : undefined}

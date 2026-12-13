@@ -836,35 +836,78 @@ describe("keeping the timeline clear of the bar", () => {
 });
 
 describe("the area above the bar when the room is short", () => {
-  it("is anchored at its bottom, where the answers are, and follows its content", async () => {
-    const heights = new Map<Element, number>();
-    const callbacks: (() => void)[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(callback: () => void) {
-          callbacks.push(callback);
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    try {
-      const m = mount();
-      const above = q(m.el, "[data-composer-above]") as HTMLElement;
-      Object.defineProperty(above, "scrollHeight", { configurable: true, get: () => heights.get(above) ?? 300 });
-      Object.defineProperty(above, "clientHeight", { configurable: true, value: 100 });
-      above.scrollTop = 0;
-      callbacks.forEach((notify) => notify()); // its content or its room changed
-      expect(above.scrollTop).toBe(300); // at the end: the answers
-      // The person scrolls up to read: it does not drag them back.
-      above.scrollTop = 40;
-      above.dispatchEvent(new Event("scroll"));
-      heights.set(above, 340);
-      callbacks.forEach((notify) => notify());
-      expect(above.scrollTop).toBe(40);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  // Layout contract (jsdom has no layout): the answers of a waiting request cannot be clipped, whatever else is above the
+  // bar. Nothing depends on where a scroll position is kept (WebKit lost it on the iPhone, 2026-12-13): what gives way when
+  // the room is short is the tray's list and the request's text, which scroll in their own areas, never the answers.
+  // src/session/screens/layout.mjs checks the result in a real browser at 390x600.
+  const classes = (el: Element | null) => Array.from((el as HTMLElement).classList);
+
+  it("gives way at its top, never at its bottom, and does not scroll as a whole", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3); // a request waits, and a message is queued
+    await click(q(m.el, "[data-tray] button[aria-controls]")); // the tray open
+    const above = q(m.el, "[data-composer-above]");
+    expect(classes(above)).toEqual(expect.arrayContaining(["flex", "flex-col", "justify-end", "min-h-0", "overflow-clip"]));
+    expect(classes(above)).not.toContain("overflow-y-auto");
+    // A waiting request may have three quarters of the height, as the send menu does.
+    expect(classes(q(m.el, ".sv-composer"))).toContain("max-h-3/4");
+  });
+
+  it("keeps the dock's heading and answers whole and lets its text shrink and scroll", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    const dock = q(m.el, "[data-dock]");
+    expect(classes(dock)).toEqual(expect.arrayContaining(["flex", "flex-col", "justify-end", "min-h-0", "overflow-clip"]));
+    expect(classes(q(m.el, "[data-dock-answers]"))).toContain("shrink-0");
+    expect(classes(q(m.el, "[data-dock] [data-dock-heading]"))).toContain("shrink-0");
+    const words = q(m.el, "[data-dock-text]");
+    expect(classes(words)).toEqual(expect.arrayContaining(["min-h-0", "overflow-y-auto"]));
+    expect(classes(words)).not.toContain("shrink-0");
+    // The answers come after the text, at the bottom of the dock, next to the bar.
+    expect((words as Element).compareDocumentPosition(q(m.el, "[data-dock-answers]") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lets the tray give way before the dock: its list shrinks to its strip, and the strip stays", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    await click(q(m.el, "[data-tray] button[aria-controls]"));
+    const tray = q(m.el, "[data-tray]");
+    expect(classes(tray)).toEqual(expect.arrayContaining(["min-h-10.5", "shrink-4"]));
+    expect(classes(tray)).not.toContain("shrink-0");
+    expect(classes(q(m.el, "#sv-queue-list"))).toContain("min-h-0");
+    expect(classes(q(m.el, "#sv-queue-list ul"))).toEqual(expect.arrayContaining(["min-h-0", "overflow-y-auto"]));
+    expect(classes(q(m.el, "[data-tray] button[aria-controls]"))).toContain("shrink-0");
+    // The tray is above the dock: the answers stay next to the bar.
+    expect((tray as Element).compareDocumentPosition(q(m.el, "[data-dock]") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("the bar on a phone", () => {
+  // Layout contract: below the `sm` width the box takes the bar's whole width, and attach, the settings chip and
+  // send (or stop and queue) sit on a row under it. From `sm` up the bar is one row.
+  it("puts the box on a row of its own, with the buttons under it", async () => {
+    const m = mount();
+    await idle(m);
+    const row = (box(m).parentElement as HTMLElement).classList;
+    expect(Array.from(row)).toEqual(expect.arrayContaining(["flex", "flex-wrap", "sm:flex-nowrap"]));
+    expect(Array.from(box(m).classList)).toEqual(expect.arrayContaining(["max-sm:order-first", "max-sm:basis-full", "flex-1"]));
+    // A spacer between the chip and the send button pushes send to the right on a phone; from `sm` up it is not drawn.
+    const spacer = q(m.el, "[data-bar-spacer]") as HTMLElement;
+    expect(Array.from(spacer.classList)).toEqual(expect.arrayContaining(["flex-1", "sm:hidden"]));
+    expect(spacer.getAttribute("aria-hidden")).toBe("true");
+    // In the document, the order a keyboard goes through is unchanged: attach, the box, the chip, send.
+    const order = all(m.el, "form[aria-label='Composer'] button, form[aria-label='Composer'] textarea").map((el) => el.getAttribute("aria-label"));
+    expect(order.indexOf("Attach")).toBeLessThan(order.indexOf("Message"));
+    expect(order.indexOf("Message")).toBeLessThan(order.indexOf("Send message"));
+  });
+
+  it("keeps stop and queue on the row under the box while a reply runs", async () => {
+    const m = mount();
+    await play(m, "streaming", 0, 3);
+    const spacer = q(m.el, "[data-bar-spacer]") as HTMLElement;
+    const stop = btn(m, "Stop the reply") as HTMLElement;
+    const queue = btn(m, "Queue message") as HTMLElement;
+    expect(spacer.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stop.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

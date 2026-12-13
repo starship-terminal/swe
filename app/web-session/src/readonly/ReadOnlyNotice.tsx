@@ -17,9 +17,10 @@ export interface ReadOnlyNoticeProps {
   waitMs?: number;
 }
 
-function Line({ children, alert = false }: { children: string; alert?: boolean }) {
+/** A line of the bar. `code` is the hub's error code, kept on the line for tests and tools, never shown to the person. */
+function Line({ children, alert = false, code }: { children: string; alert?: boolean; code?: string }) {
   return (
-    <p className={cx("text-xs", alert ? "text-danger-text" : "text-secondary")} role={alert ? "alert" : undefined}>
+    <p className={cx("text-xs", alert ? "text-danger-text" : "text-secondary")} data-refusal-code={code === undefined || code === "" ? undefined : code} role={alert ? "alert" : undefined}>
       {children}
     </p>
   );
@@ -138,10 +139,9 @@ export function ReadOnlyNotice({ store, cause, settleMs = SETTLE_MS, waitMs = WA
       {phase.name === "quiet" ? <Line>{`${where === "that machine" ? "That machine has" : `${where} has`} not answered. Nothing has changed here yet.`}</Line> : null}
       {phase.name === "unseen" ? <Line>The hub said it continued this session, but this view has not seen it change. Reload the page if the message box does not appear.</Line> : null}
       {phase.name === "refused" ? (
-        <>
-          <Line alert>{asArrived(phase.message)}</Line>
-          {phase.code !== "" ? <p className="text-xs text-muted">{phase.code}</p> : null}
-        </>
+        <Line alert code={phase.code}>
+          {asArrived(phase.message)}
+        </Line>
       ) : null}
       {phase.name === "failed" ? <Line alert>{`The hub did not answer, so the session may or may not have been continued. Check it before trying again. ${asArrived(phase.message)}`}</Line> : null}
       {phase.name === "unsent" ? <Line alert>{asArrived(phase.message)}</Line> : null}

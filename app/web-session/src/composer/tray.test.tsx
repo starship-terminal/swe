@@ -206,7 +206,7 @@ describe("the queued tray", () => {
     // The strip is below its list, so the list grows upward from it.
     expect((q(tray(m), "#sv-queue-list") as HTMLElement).compareDocumentPosition(strip(m)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const stack = q(m.el, "[data-composer-above]") as HTMLElement;
-    expect(stack.classList.contains("overflow-y-auto")).toBe(true);
+    expect(stack.classList.contains("overflow-clip")).toBe(true); // it gives way at its top: the tray and the request's text shrink, not the answers
     expect((stack.parentElement as HTMLElement).classList.contains("max-h-1/2")).toBe(true);
   });
 

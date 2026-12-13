@@ -118,13 +118,29 @@ export function Timeline({ store }: { store: SessionStore }) {
     else el.scrollTop = el.scrollHeight;
   }, []);
 
+  // The window's size when it was last seen. A scroll that comes with a new size is the browser's, not the person's: the
+  // view was rotated or dragged narrower, the rows wrapped, and the browser kept the top row in place (scroll anchoring),
+  // which leaves a window that was at the end short of it. A reader who was at the end stays there.
+  const size = useRef<{ width: number; height: number } | null>(null);
+  const resized = useCallback((el: HTMLElement): boolean => {
+    const now = { width: el.clientWidth, height: el.clientHeight };
+    const before = size.current;
+    size.current = now;
+    return before !== null && (before.width !== now.width || before.height !== now.height);
+  }, []);
+
   const onScroll = useCallback(() => {
     const el = scroller.current;
     if (el === null) return;
+    if (resized(el) && stuck.current && anchor.current === null) {
+      el.scrollTop = el.scrollHeight;
+      setAtEnd(true);
+      return;
+    }
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
     stuck.current = near;
     setAtEnd(near);
-  }, []);
+  }, [resized]);
 
   // Opening or closing something is the person's own doing: the height it changes is not a reason to jump to
   // the end (which would carry the header they just pressed off the top). They stop following the end until
@@ -162,17 +178,24 @@ export function Timeline({ store }: { store: SessionStore }) {
     if (stuck.current) el.scrollTop = el.scrollHeight;
   }, [rows, items]);
 
-  // A change of height with no new row (a reply wrapping, an image) follows the end too.
+  // A change of height with no new row (a reply wrapping, an image) follows the end too, and so does a change of the
+  // window's own size (a rotation, a window resized).
   useEffect(() => {
     const target = content.current;
-    if (target === null || typeof ResizeObserver === "undefined") return;
+    const el = scroller.current;
+    if (target === null || el === null || typeof ResizeObserver === "undefined") return;
     const watcher = new ResizeObserver(() => {
-      if (stuck.current && anchor.current === null && scroller.current !== null) scroller.current.scrollTop = scroller.current.scrollHeight;
+      resized(el);
+      if (stuck.current && anchor.current === null) {
+        el.scrollTop = el.scrollHeight;
+        setAtEnd(true);
+      }
     });
     // The border box: the composer's height is this element's bottom padding, and a content box would not change with it.
     watcher.observe(target, { box: "border-box" });
+    watcher.observe(el);
     return () => watcher.disconnect();
-  }, [rows.length > 0]);
+  }, [rows.length > 0, resized]);
 
   // Rows that appear after the first draw fade in; the first draw (a whole history) does not. A reply that
   // finishes keeps its place without a second entrance: its live row and its message share an identity.
@@ -253,7 +276,9 @@ export function Timeline({ store }: { store: SessionStore }) {
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <main ref={scroller} aria-label="Timeline" className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-safe-right pl-safe-left" onScroll={onScroll}>
+      {/* `relative`: the containing block of what it scrolls. Text for a screen reader only (`sr-only`, absolutely placed) in a
+          row would otherwise be placed against an ancestor outside the scroll area, and stretch the page under the view. */}
+      <main ref={scroller} aria-label="Timeline" className="relative flex min-h-0 flex-1 flex-col overflow-y-auto pr-safe-right pl-safe-left" onScroll={onScroll}>
         {body}
       </main>
       {!atEnd ? (

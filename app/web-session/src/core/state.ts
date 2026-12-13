@@ -63,6 +63,8 @@ export type RequestEvent = FrameOf<"approval.requested"> | FrameOf<"input.reques
 
 export interface Resolution {
   seq: number;
+  /** When it was answered (the hub's `ts`, seconds): a work group's "Worked for" leaves out the time the agent waited. */
+  ts?: number;
   /** What closed it. `dropped` is the client's own: the hub's state frame stopped listing it. */
   source: ApprovalResolvedData["source"] | "dropped";
   decision?: ApprovalResolvedData["decision"];
