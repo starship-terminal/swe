@@ -1607,10 +1607,20 @@ const PrFilter = (() => {
     if (!alive()) return;
     // The hub read the PR again and doesn't trust it after all (it
     // changed since the panel's read): its note shows, and the next
-    // Start asks.
+    // Start asks. What the panel read is now in dispute, so the PR is
+    // read again past the hub's cache and the confirm names what that
+    // read found; if it still says trusted, against the hub's refusal,
+    // the confirm says SWE couldn't check where the code comes from.
     const refused = launched.status === 409 && launched.data && launched.data.error
       && launched.data.error.code === "untrusted_checkout";
-    if (refused) x.trust = { asks: true, pr: x.trust ? x.trust.pr : null };
+    if (refused) {
+      x.trust = null;
+      x.trustRead = GhUI.pullTrust(s.repo, s.number, true).then((fresh) => {
+        const trust = { asks: true, pr: fresh.asks ? fresh.pr : null };
+        if (s.session === x) x.trust = trust;
+        return trust;
+      });
+    }
     await followLaunch(launched, "gh-pr-sheet", alive, say);
   }
 

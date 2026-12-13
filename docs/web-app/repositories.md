@@ -266,7 +266,10 @@ Start (or Open anyway) then:
    `409 untrusted_checkout`; the sheet shows that note, which names
    `swe gh pr worktree` to review it from a terminal. That only happens
    when the PR stopped being trusted between the sheet's read and the
-   launch, and the next Start asks.
+   launch. The sheet then reads the PR again past the hub's cache, and
+   the next Start asks with what that read found; if it still says
+   trusted, against the refusal, the confirm says SWE couldn't check
+   where the code comes from.
 3. The sheet closes and the session's chat opens
    (`#/sessions?chat=<key>`). A harness swe can't read sessions of says
    it started with no chat to open; a failed launch shows its note; one

@@ -539,18 +539,36 @@ fetchRoutes.push(
   globalThis.api = direct;
 
   // The hub's own check wins: a PR the panel read as trusted that the
-  // launch route refuses shows the note, and the next Start asks.
-  pull.data.pr = fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
-  await reopen();
+  // launch route refuses shows the note, and the next Start asks with
+  // what a fresh read finds, never with the record now in dispute.
+  const trusted = () => fork({ head_owner: "o", cross_repository: false, checkout_trusted: true });
   const routes = fetchRoutes.splice(0, fetchRoutes.length);
   fetchRoutes.push(routes[0], ["/v1/sessions", { status: 409, body: { error: { code: "untrusted_checkout",
     message: "Not started: o/r#7 comes from a fork." } } }]);
+  pull.data.pr = trusted();
+  await reopen();
+  // Between the panel's read and the launch the head moved to mallory's fork.
+  pull.data.pr = fork({ head_owner: "mallory" });
+  apiPaths.length = 0;
   q("#gh-session-start").onclick();
   await tick();
   out.refusalShown = !d._html.includes("gh-trust") && text().includes("Not started: o/r#7 comes from a fork.");
+  out.refusedRereads = apiPaths.includes("/v1/pulls/o/r/7?refresh=1");
   q("#gh-session-start").onclick();
   await tick();
   out.refusedThenAsks = d._html.includes("gh-trust");
+  out.refusedNamesTheFreshRead = text().includes("its branch lives in mallory's fork");
+  // A fresh read that still says trusted, against the hub's refusal:
+  // the confirm claims no source.
+  pull.data.pr = trusted();
+  await reopen();
+  q("#gh-session-start").onclick();
+  await tick();
+  q("#gh-session-start").onclick();
+  await tick();
+  out.refusedUnknownSource = d._html.includes("gh-trust")
+    && text().includes("SWE couldn't check where this pull request comes from")
+    && text().includes("SWE couldn't read o/r#7 to check where its code comes from");
   fetchRoutes.length = 0;
   fetchRoutes.push(...routes);
 
@@ -1223,6 +1241,10 @@ class TestLaunchModelMenu(unittest.TestCase):
         self.assertTrue(out["readLandsThenAsks"], "the read landing untrusted brings the confirm")
         self.assertTrue(out["refusalShown"], "the hub's 409 note shows")
         self.assertTrue(out["refusedThenAsks"], "after the hub's refusal the next Start asks")
+        self.assertTrue(out["refusedRereads"], "the refusal makes the panel read the PR again, past the cache")
+        self.assertTrue(out["refusedNamesTheFreshRead"], "the confirm names what the fresh read found")
+        self.assertTrue(out["refusedUnknownSource"],
+                        "a fresh read that disagrees with the refusal claims no source")
         self.assertTrue(out["bothNamed"], "the author and the fork's owner are both named")
         self.assertTrue(out["escaped"], "logins are escaped")
 
