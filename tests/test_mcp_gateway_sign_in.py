@@ -178,6 +178,20 @@ class SignInInProcessTest(unittest.TestCase):
         code, out, _ = self.run_cmd("add", "so__new", "--sign-in", "--json")
         self.assertEqual(code, 1)
 
+    def test_services_rows_carry_the_hosts_hub_url_host_only(self):
+        from swe.mcp import gateway_commands as gc
+
+        self.assertEqual(gc.reached_at({"url": "https://api.example.test/mcp?key=abc"}),
+                         "api.example.test")
+        self.assertIsNone(gc.reached_at({"url": "https://${HOST}/mcp"}))
+        self.assertIsNone(gc.reached_at({"command": "node"}))
+        self.assertIsNone(gc.reached_at({"url": "http://[::1"}))
+        self.assertIsNone(gc.reached_at(None))
+        data = gc._with_hosts({"services": [{"id": "pd__wispr"}, {"id": "so__hn"}, "odd",
+                                            {"id": "ghost"}]})
+        self.assertEqual(data["services"], [{"id": "pd__wispr", "host": "api.example.test"},
+                                            {"id": "so__hn"}, "odd", {"id": "ghost"}])
+
     def test_the_relay_restores_the_signal_handlers(self):
         before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
         self.run_cmd("login", "pd__wispr", "--json")
