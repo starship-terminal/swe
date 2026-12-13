@@ -173,11 +173,7 @@ class RenderTests(unittest.TestCase):
     def test_unreleased_says_it_has_not_shipped(self):
         text = ("## [Unreleased]\n\n### Added\n\n- A thing.\n\n"
                 "## [1.0.0] - 2026-10-13\n")
-        self.assertFalse(docs_site.unreleased_is_empty(text))
-        render = docs_site._renderer(
-            changelog=True,
-            unreleased_empty=docs_site.unreleased_is_empty(text))
-        html = render(text)
+        html = docs_site._renderer(changelog=True)(text)
         self.assertIn('<h2 id="unreleased" class="release">', html)
         self.assertIn('<span class="pill">Not released yet</span>', html)
         self.assertIn(docs_site.UNRELEASED_NOTE, html)
@@ -188,26 +184,56 @@ class RenderTests(unittest.TestCase):
 
     def test_an_empty_unreleased_section_says_so(self):
         text = "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n"
-        self.assertTrue(docs_site.unreleased_is_empty(text))
-        render = docs_site._renderer(changelog=True, unreleased_empty=True)
-        html = render(text)
+        html = docs_site._renderer(changelog=True)(text)
+        self.assertIn('<h2 id="unreleased" class="release">', html)
         self.assertIn(docs_site.UNRELEASED_EMPTY_NOTE, html)
         self.assertNotIn("Not released yet", html)
         self.assertNotIn(docs_site.UNRELEASED_NOTE, html)
         self.assertNotIn("changelog-updated", html)
 
     def test_unreleased_is_empty_in_every_shape_of_nothing(self):
-        empty = docs_site.unreleased_is_empty
+        def is_empty(text: str) -> bool:
+            html = docs_site._renderer(changelog=True)(text)
+            # No placeholder survives, whichever way it was settled.
+            self.assertNotIn("\x00", html)
+            self.assertIn('class="release-note"', html)
+            empty = docs_site.UNRELEASED_EMPTY_NOTE in html
+            self.assertNotEqual(empty, docs_site.UNRELEASED_NOTE in html)
+            self.assertNotEqual(empty, "Not released yet" in html)
+            return empty
+
         # No release yet: Unreleased ends the file, or only links follow.
-        self.assertTrue(empty("# Changelog\n\n## [Unreleased]\n"))
-        self.assertTrue(empty("# Changelog\n\n## [Unreleased]"))
-        self.assertTrue(empty("## [Unreleased]\n\n[Unreleased]: https://x.test\n"))
-        # Written without brackets.
-        self.assertTrue(empty("## Unreleased\n\n## 1.0.0 - 2026-10-13\n"))
-        # A sub-heading or an entry is content.
-        self.assertFalse(empty("## [Unreleased]\n\n### Added\n\n## [1.0.0]\n"))
-        self.assertFalse(empty("## [Unreleased]\n\n- A thing.\n"))
-        self.assertFalse(empty("## [Unreleased]\n\nSoon.\n\n[x]: https://x.test\n"))
+        self.assertTrue(is_empty("# Changelog\n\n## [Unreleased]\n"))
+        self.assertTrue(is_empty("# Changelog\n\n## [Unreleased]"))
+        self.assertTrue(is_empty(
+            "## [Unreleased]\n\n[Unreleased]: https://x.test\n"))
+        # Every spelling of the heading Markdown accepts: no brackets,
+        # escaped brackets, a linked name, the underlined form.
+        self.assertTrue(is_empty("## Unreleased\n\n## 1.0.0 - 2026-10-13\n"))
+        self.assertTrue(is_empty(
+            "## \\[Unreleased\\]\n\n## [1.0.0] - 2026-10-13\n"))
+        self.assertTrue(is_empty(
+            "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n\n"
+            "[Unreleased]: https://x.test\n"))
+        self.assertTrue(is_empty(
+            "Unreleased\n----------\n\n## 1.0.0 - 2026-10-13\n"))
+        # A sub-heading, an entry or a sentence is content.
+        self.assertFalse(is_empty(
+            "## [Unreleased]\n\n### Added\n\n## [1.0.0] - 2026-10-13\n"))
+        self.assertFalse(is_empty("## [Unreleased]\n\n- A thing.\n"))
+        self.assertFalse(is_empty(
+            "## \\[Unreleased\\]\n\nSoon.\n\n[x]: https://x.test\n"))
+
+    def test_what_follows_unreleased_is_kept_whole(self):
+        # Settling the placeholders reads ahead; it must not eat anything.
+        html = docs_site._renderer(changelog=True)(
+            "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n\n- First.\n")
+        self.assertIn('<h2 id="100---2026-10-13" class="release">', html)
+        self.assertIn("<li>First.</li>", html)
+        html = docs_site._renderer(changelog=True)(
+            "## [Unreleased]\n\n### Added\n\n- New.\n")
+        self.assertIn('<h3 id="added">', html)
+        self.assertIn("<li>New.</li>", html)
 
     def test_a_heading_reads_with_a_space_as_plain_text(self):
         # Feed readers and scrapers drop the tags: "1.2.2 4 Nov 2026",
@@ -233,7 +259,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn(".doc h2.release", page)
         self.assertIn("commits?path=CHANGELOG.md", page)
         # After a release there is no slot, so the page asks for nothing.
-        empty = docs_site._renderer(changelog=True, unreleased_empty=True)(
+        empty = docs_site._renderer(changelog=True)(
             "## [Unreleased]\n\n## [1.0.0] - 2026-10-13\n")
         self.assertNotIn("api.github.com",
                          docs_site.render_page("changelog", empty))

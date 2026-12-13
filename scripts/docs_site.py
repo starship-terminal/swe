@@ -60,10 +60,14 @@ _RELEASE_HEADING = re.compile(r"^(?P<name>.+) - (?P<date>\d{4}-\d{2}-\d{2})$")
 # A heading name whose "[x]" has no link definition: Markdown leaves the
 # brackets in, as it does for versions that never got a release page.
 _UNLINKED = re.compile(r"\[([^\[\]]+)\]")
-# "## [Unreleased]" (or "## Unreleased") with nothing under it before the
-# next version, the link definitions, or the end of the file.
-_EMPTY_UNRELEASED = re.compile(
-    r"(?mi)^## \[?Unreleased\]?[ \t]*(?:\n\s*)?(?=^## |^\[[^\]]+\]:|\Z)")
+# Placeholders the Unreleased heading leaves for its pill and note, and
+# the start of whatever was rendered after them. NUL cannot come from
+# Markdown text, so nothing a changelog says can forge one.
+_PILL_SLOT = "\x00unreleased-pill\x00"
+_NOTE_SLOT = "\x00unreleased-note\x00"
+_UNRELEASED_SLOTS = re.compile(
+    re.escape(f"{_PILL_SLOT}</h2>\n{_NOTE_SLOT}\n")
+    + r"(?P<gap>\s*)(?P<after><h2|\S|\Z)")
 # Fixed English names: strftime("%b") follows the build machine's locale.
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -295,11 +299,6 @@ def readable_date(iso: str) -> str | None:
     return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
 
 
-def unreleased_is_empty(changelog: str) -> bool:
-    """True when the Markdown has no entries under ``## [Unreleased]``."""
-    return bool(_EMPTY_UNRELEASED.search(changelog))
-
-
 def _nav() -> str:
     return """<header class="top">
   <div class="wrap">
@@ -343,13 +342,14 @@ def github_slug(text: str) -> str:
     return _NON_WORD.sub("", plain).replace(" ", "-")
 
 
-def _renderer(changelog: bool = False, unreleased_empty: bool = False):
+def _renderer(changelog: bool = False):
     """A mistune renderer that adds ``id`` anchors to h1-h4. One per
     document: the slug dedupe counter is per page, like GitHub's.
 
     With ``changelog``, each h2 is laid out as a release: a dated one
     shows its date as ``4 Nov 2026`` on the right, and Unreleased gets a
-    "Not released yet" pill and a line saying what the section is. A
+    "Not released yet" pill and a line saying what the section is, or
+    a line saying nothing is merged when no entry follows it. A
     name left as ``[1.1.0]`` for want of a link definition loses its
     brackets. The ``id`` still comes from the heading as written, so
     links copied from GitHub's CHANGELOG.md keep working."""
@@ -396,19 +396,33 @@ def _renderer(changelog: bool = False, unreleased_empty: bool = False):
             text = bare(text)
             if re.sub(r"<[^>]+>", "", text).strip().lower() != "unreleased":
                 return None
-            if unreleased_empty:
-                return (f'<h2 id="{slug}" class="release">'
-                        f'<span>{anchor}{text}</span></h2>\n'
-                        f'<p class="release-note">{UNRELEASED_EMPTY_NOTE}</p>\n')
+            # Whether the section has entries is known only once the
+            # blocks after this heading are rendered: settle() decides.
             return (f'<h2 id="{slug}" class="release">'
-                    f'<span>{anchor}{text}</span> '
-                    f'<span class="pill">Not released yet</span></h2>\n'
-                    f'<p class="release-note">{UNRELEASED_NOTE}'
-                    f'<span id="changelog-updated"></span></p>\n')
+                    f'<span>{anchor}{text}</span>{_PILL_SLOT}</h2>\n'
+                    f'{_NOTE_SLOT}\n')
 
-    return mistune.create_markdown(
+    markdown = mistune.create_markdown(
         escape=False, renderer=Anchored(),
         plugins=["table", "strikethrough", "task_lists"])
+    if not changelog:
+        return markdown
+
+    def settle(match: re.Match) -> str:
+        """Fill the Unreleased slots: empty when the next thing on the
+        page is another h2 or the end. Judged on the rendered page, so
+        every spelling of the heading Markdown accepts counts, and link
+        definitions under it (which render to nothing) do not."""
+        after = match.group("after")
+        if not after or after.startswith("<h2"):
+            pill, note = "", UNRELEASED_EMPTY_NOTE
+        else:
+            pill = ' <span class="pill">Not released yet</span>'
+            note = UNRELEASED_NOTE + '<span id="changelog-updated"></span>'
+        return (f'{pill}</h2>\n<p class="release-note">{note}</p>\n'
+                + match.group("gap") + after)
+
+    return lambda text: _UNRELEASED_SLOTS.sub(settle, markdown(text))
 
 
 _MERMAID = """<script type="module">
@@ -467,9 +481,7 @@ def build_pages(root: Path) -> tuple[dict[str, str], list[str]]:
     for src, slug in SOURCES.items():
         text = (root / src).read_text(encoding="utf-8")
         text = rewrite_links(text, src, root, missing)
-        render = (_renderer(changelog=True,
-                            unreleased_empty=unreleased_is_empty(text))
-                  if slug == "changelog" else _renderer())
+        render = _renderer(changelog=slug == "changelog")
         pages[slug] = render_page(slug, render(text))
     pages["cli"] = render_page("cli", _renderer()(cli_page(root)))
     return pages, missing
