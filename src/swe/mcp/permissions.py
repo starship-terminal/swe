@@ -771,18 +771,40 @@ def locked_ledger(path: Path | None = None):
     return locked_beside(path)
 
 
-def load_ledger(path: Path | None = None) -> dict[str, list[str]]:
-    """``{harness: [rules sync wrote]}``; empty when missing or unreadable."""
+def read_ledger(path: Path | None = None) -> dict[str, list[str]]:
+    """``{harness: [rules sync wrote]}``, read strictly: empty when there
+    is no ledger yet, and ``CorruptConfigurationError`` for one that
+    exists and cannot be read or parsed, or holds no ``harnesses`` map.
+
+    For the run that is about to change rules. A ledger it cannot read is
+    not an empty one: every rule sync wrote would read as the user's and
+    stay, and the next record would replace the file and drop the other
+    harnesses' records for good."""
     path = path or ledger_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise CorruptConfigurationError(
+            f"Cannot read {path} ({exc}): it records the allow rules swe wrote. "
+            "Fix the file, or remove it to treat every rule in place as your own.") from exc
     harnesses = data.get("harnesses") if isinstance(data, dict) else None
     if not isinstance(harnesses, dict):
-        return {}
+        raise CorruptConfigurationError(
+            f"{path} holds no harnesses map: it records the allow rules swe wrote. "
+            "Fix the file, or remove it to treat every rule in place as your own.")
     return {h: [r for r in rules if isinstance(r, str)]
             for h, rules in harnesses.items() if isinstance(rules, list)}
+
+
+def load_ledger(path: Path | None = None) -> dict[str, list[str]]:
+    """``{harness: [rules sync wrote]}``; empty when missing or unreadable.
+    For a preview, which writes nothing."""
+    try:
+        return read_ledger(path)
+    except CorruptConfigurationError:
+        return {}
 
 
 def save_ledger(ledger: dict[str, list[str]], path: Path | None = None) -> None:

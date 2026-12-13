@@ -2719,7 +2719,10 @@ def _sync(args, report: dict | None, skip_missing: bool = False):
                         perm_kinds.update(mcp_permissions.prefetch(
                             mcp_permissions.needs_index(perm_hub, perm_shared),
                             mcp_permissions.kinds_from_gate))
-                    perm_ledger = mcp_permissions.load_ledger()
+                    # Strictly: a ledger that cannot be read stops the run
+                    # here, before this harness is written, as any file
+                    # sync would have to write over unread does.
+                    perm_ledger = mcp_permissions.read_ledger()
                     # The entries the file holds now, read strictly. A file
                     # that does not read (a half-made edit) is not an
                     # empty one, and the entries this run holds for it

@@ -191,6 +191,14 @@ A rule file that cannot be read (a half-edited `settings.json`) changes
 nothing, and the ledger keeps what sync owned, so a later `ask` still
 takes the old rule out.
 
+A ledger that exists and cannot be read or parsed, or holds no
+`harnesses` map, stops a real run before it writes the harness it has
+reached: read as empty, every rule sync wrote would pass for the user's
+and stay, and the next record would replace the file and lose the other
+harnesses' records. The run ends with the reason and what to do (fix the
+file, or remove it to keep every rule in place as the user's own). No
+ledger at all is an empty one. A dry run reads it leniently.
+
 ### Two syncs at once
 
 A sync reads the hub, the ledger and every harness file at its start and
@@ -221,7 +229,12 @@ beside the ledger (`mcp-permissions.json.lock`, an `flock`):
    where the first read failed too. This harness's rules and their
    ledger records are left as they are, and the run reports the rule
    file as `unwritable`, as for a rule file that cannot be read. Nothing
-   is recorded for a save that will be refused.
+   is recorded for a save that will be refused. When the run has an
+   entry to write there, that save then stops the run, as it does for
+   any harness file sync cannot read: `swe mcp sync` ends with the error
+   and prints no `--json` document, the harnesses after it are not
+   synced, and the ledger and the file are left as they were, so the
+   next run on a readable file settles the rules.
 4. Codex only (it changes nothing after step 3's read, so it matters
    when the run does change an entry): drop from each entry
    the approval keys `config.toml` no longer holds for it. The run saves

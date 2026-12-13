@@ -339,7 +339,8 @@ def load_codex_servers(path: Path = CODEX_CONFIG) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
-        text = path.read_text()
+        # UTF-8 whatever the locale: it is what the writer emits.
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         # Bytes that do not decode are a file that cannot be read, as for
         # ``load_json``: never an empty one, and never a crash mid-sync.
@@ -363,7 +364,7 @@ def save_codex_servers(servers: dict[str, dict], path: Path = CODEX_CONFIG) -> b
     the entries the file really holds.
     """
     try:
-        text = path.read_text() if path.exists() else ""
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
     except (OSError, UnicodeError) as exc:
         raise CorruptConfigurationError(f"Cannot read {path}: {exc}") from exc
     _, existing_region, _ = split_codex_toml(text)

@@ -710,6 +710,56 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("default_tools_approval_mode", held["api"])
         self.assertNotIn("codex", self.ledger()["harnesses"])
 
+    def test_a_ledger_that_cannot_be_read_stops_the_run_before_it_writes(self):
+        # Read as empty, the rule sync wrote would pass for the user's
+        # and stay, and the next record would replace the file and lose
+        # Codex's record with it.
+        from swe.configuration import CorruptConfigurationError
+
+        self.run_sync(targets=("claude", "codex"))
+        ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        good = ledger.read_text()
+        self.hub.write_text(json.dumps(hub(services={"api": {"reads": "ask"}}, servers={
+            "api": {"command": "node", "args": ["/srv/api.js"], "shared": True},
+            "local": {"command": "node", "args": ["/srv/local.js"]}})))
+        before = (self.settings.read_text(), self.claude.read_text(), self.codex.read_text())
+        for broken in ("{ half written", '{"schema": 1}', "[]"):
+            with self.subTest(broken=broken):
+                ledger.write_text(broken)
+                with self.assertRaises(CorruptConfigurationError) as caught:
+                    self.run_sync(targets=("claude", "codex"))
+                self.assertIn("mcp-permissions.json", str(caught.exception))
+                self.assertEqual(ledger.read_text(), broken)
+                self.assertEqual((self.settings.read_text(), self.claude.read_text(),
+                                  self.codex.read_text()), before)
+                # A preview still runs: it writes nothing.
+                self.run_sync("--dry-run", targets=("claude",))
+        # Readable again: the rule comes out, and Codex's record was kept.
+        ledger.write_text(good)
+        self.run_sync(targets=("claude", "codex"))
+        self.assertNotIn("permissions", json.loads(self.settings.read_text()))
+        self.assertNotIn("default_tools_approval_mode", load_codex_servers(self.codex)["api"])
+        # No ledger at all is an empty one.
+        ledger.unlink()
+        self.run_sync(targets=("claude",))
+        self.assertEqual(permissions.read_ledger(), {})
+
+    def test_codex_config_is_read_as_utf8_whatever_the_locale(self):
+        self.codex.parent.mkdir()
+        self.codex.write_bytes('[mcp_servers.api]\ncommand = "café"\n'.encode("utf-8"))
+        real = pathlib.Path.read_text
+        asked = []
+
+        def read_text(path, *args, **kwargs):
+            if path == self.codex:
+                asked.append(kwargs.get("encoding") or (args[0] if args else None))
+            return real(path, *args, **kwargs)
+        with patch.object(pathlib.Path, "read_text", read_text):
+            self.assertEqual(load_codex_servers(self.codex), {"api": {"command": "café"}})
+            from swe.mcp.codex_io import save_codex_servers
+            save_codex_servers({"api": {"command": "café"}, "b": {"command": "x"}}, self.codex)
+        self.assertEqual(asked, ["utf-8", "utf-8"])
+
     def test_a_servers_value_that_is_no_object_blocks_nothing(self):
         # The file parses, so the save goes through and replaces the odd
         # value: the rules must be settled too, or a rule sync wrote
