@@ -341,13 +341,14 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
             "pd__gslides": "googleslides", "node_repl": "nodejs", "codex-computer-use": "codex",
             "openaiDeveloperDocs": "openai", "dv__github": "github", "dv__linear": "linear", "pd__notion": "notion",
             "sr__brave": "brave", "dv__supabase": "supabase", "dv__sentry": "sentry", "dv__vercel": "vercel",
-            "sr__exa": "exa", "tinyfish": "tinyfish",
+            "sr__exa": "exa", "tinyfish": "tinyfish", "pd__fathom": "fathom", "dv__playwright": "playwright",
+            "sr__context7": "context7",
         ]
         for (server, logo) in expected {
             #expect(WarpGate.logoID(for: server) == logo, "\(server)")
         }
         for server in ["sources", "constellations", "lazyweb", "rf__lazyweb", "openpencil", "paper-design",
-                       "pd__fathom", "dv__playwright", "sr__context7", "trigger"] {
+                       "trigger"] {
             #expect(WarpGate.logoID(for: server) == nil, "\(server)")
         }
     }
