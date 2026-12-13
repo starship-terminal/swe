@@ -210,6 +210,10 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li><p><strong>Grok 4.6 shows its intelligence score on the Models page.</strong> Artificial Analysis scored only the Xhigh run of Grok 4.6 on Intelligence Index v5, and the app showed the High entry, which has none. A family now shows the entry Artificial Analysis has scored.</p>
 </li>
 </ul>
+<h3 id="security"><a class="anchor" href="#security"></a>Security</h3>
+<ul>
+<li><strong>Harness MCP configs end mode 600 after <code>swe mcp sync</code>.</strong> Sync writes resolved tokens into each harness's MCP config, but its private write only set 0600 on a file it created: a config that already existed kept its mode, so one left 0644 stayed readable by every user on the machine with real tokens in it. A private write now always takes the group and other bits off (0644 and 0640 become 0600, 0755 becomes 0700; a stricter 0400 stays 0400), whether the file is new or not, and through a symlink to the file it points at. Sync also tightens a harness config it finds up to date without rewriting it, and says so on the harness's line (&quot;file mode 0644 tightened to 0600&quot;; with <code>--dry-run</code>, &quot;would be tightened&quot;, and nothing changes). The <code>--json</code> report's rows carry <code>mode_tightened</code>. The same rule now covers <code>swe init</code>'s MCP write into extra accounts' <code>.claude.json</code> and <code>config.toml</code>, and the Codex plugin switch's edit of <code>config.toml</code>. Backups in <code>~/.swe/backups</code> are private too: the folder is 0700, and a backed-up file loses its group and other bits, so the copy of a token-bearing config taken before <code>swe doctor</code> syncs it is not readable by others.</li>
+</ul>
 <h2 id="124---2026-11-15"><a class="anchor" href="#124---2026-11-15"></a><a href="https://github.com/starship-terminal/swe/releases/tag/v1.2.4">1.2.4</a> - 2026-11-15</h2>
 <h3 id="fixed-1"><a class="anchor" href="#fixed-1"></a>Fixed</h3>
 <ul>
@@ -366,7 +370,7 @@ set. A stale agent left by an old swe keeps no home here: bootout and
 delete its plist (<code>launchctl bootout gui/$UID/&lt;label&gt;</code>, then remove
 <code>~/Library/LaunchAgents/&lt;label&gt;.plist</code>), then <code>warp-gate install</code>.</li>
 </ul>
-<h3 id="security"><a class="anchor" href="#security"></a>Security</h3>
+<h3 id="security-1"><a class="anchor" href="#security-1"></a>Security</h3>
 <ul>
 <li><p><strong>Behind <code>tailscale serve</code>, only the Tailscale daemon's own live
 connections can name the client.</strong> The hub believes serve's forwarded
@@ -3225,7 +3229,7 @@ in the Nix build sandbox. It now resolves <code>env</code> through <code>PATH</c
 falling back to <code>/usr/bin/env</code>.</p>
 </li>
 </ul>
-<h3 id="security-1"><a class="anchor" href="#security-1"></a>Security</h3>
+<h3 id="security-2"><a class="anchor" href="#security-2"></a>Security</h3>
 <ul>
 <li><p><strong>Remote: ntfy approval buttons can no longer switch off later
 approvals.</strong> A notification's action token accepted any menu row
@@ -4941,7 +4945,7 @@ the old hour steps persist, and clamped to a minute through a year.
 The legacy hours setting still loads.</p>
 </li>
 </ul>
-<h3 id="security-2"><a class="anchor" href="#security-2"></a>Security</h3>
+<h3 id="security-3"><a class="anchor" href="#security-3"></a>Security</h3>
 <ul>
 <li><strong>The <code>server</code> extra now requires <code>mcp&gt;=1.30.0,&lt;2</code></strong> (was <code>&gt;=1.0.0</code>),
 the first 1.x release patched for

@@ -47,8 +47,12 @@ of which hold credentials. The sensitive paths:
   the app before its first save, so git skips it whatever `~/.swe/.gitignore`
   says. The root `.gitignore` that `swe init` writes lists `secrets/` too.
 - Harness MCP configs written by `swe mcp sync` contain *resolved* tokens and
-  are mode 600 for that reason. Review `--dry-run` output before syncing in a
-  shared environment.
+  are mode 600 for that reason: every write takes the group and other bits
+  off (a stricter mode such as 400 is kept), and a sync that finds a config
+  up to date still tightens its mode. Review `--dry-run` output before
+  syncing in a shared environment.
+- `~/.swe/backups/` (mode 700) holds copies of files swe rewrote, harness MCP
+  configs included; a backed-up file has no group or other bits.
 
 `~/.config/swe` was the root before 0.2.7. A machine upgraded from it may still
 have a copy of the old files; `swe init --migrate` moves them rather than
