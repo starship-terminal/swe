@@ -3,11 +3,17 @@
 
 import sys
 
-from importlib import import_module
+# Before anything heavy: a stop that reaches `swe mcp gateway login` or
+# `logout` while swe is still starting is held for the relay.
+from swe.early_stop import hold
 
-from swe import __version__
-from swe.json_output import emit, error_stream, take_json_flag
-from swe.console import c
+hold(sys.argv[1:])
+
+from importlib import import_module  # noqa: E402
+
+from swe import __version__  # noqa: E402
+from swe.json_output import emit, error_stream, take_json_flag  # noqa: E402
+from swe.console import c  # noqa: E402
 
 
 def _configuration_error() -> type[Exception]:

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`swe mcp gateway login` and `logout` sign in to a hosted service.** They run warp-gate's sign-in or sign-out for a service that needs a browser sign-in and pass its output through unchanged: each step with how it ended, then one state (signed in, not signed in, stopped, no sign-in needed, signed out, sign-out incomplete), with warp-gate's exit status for it (0, 1, or 130 when stopped). `--json` prints warp-gate's one document at the end with the steps on stderr as they happen, and `--events` prints one JSON line per change as it happens, for the Mac app. `login --no-browser` prints the sign-in address only. Ctrl-C, or SIGTERM sent to swe, is passed to warp-gate, which stops and still says how the run ended. A warp-gate that is missing, or too old for the command or a flag, is named with the update it needs. `swe mcp gateway add` now passes `--no-sign-in` and `--no-browser` on. warp-gate keeps the sign-in in `~/.warp-gate/oauth` and never prints a token; swe reads none of it.
+
 ## [1.2.4] - 2026-12-13
 
 ### Added
