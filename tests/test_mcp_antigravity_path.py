@@ -291,11 +291,19 @@ class LegacyFileDiscoveryTest(unittest.TestCase):
         self.assertEqual(calls[0], "legacy")
         self.assertEqual(calls.count("legacy"), 1)
 
-    def test_legacy_names_stop_counting_once_the_new_file_is_written(self):
-        found = self.run_discover({"docs": {"command": "node"}, "gone": {"command": "x"}},
-                                  {"gone": {"command": "x"}}, {"gemini": {}},
+    def test_legacy_names_still_count_after_a_narrowed_sync(self):
+        # `sync --only=docs` wrote docs to the new file; kept is still only
+        # in the retired one and must not read as orphaned.
+        found = self.run_discover({"docs": {"command": "node"}, "kept": {"command": "x"}},
+                                  {"kept": {"command": "x"}}, {"gemini": {}},
                                   live_servers={"docs": {"command": "node"}})
-        self.assertEqual(found.get("gone"), "orphaned")
+        self.assertNotIn("kept", found)
+
+    def test_an_unreadable_legacy_file_counts_beside_a_written_new_file(self):
+        found = self.run_discover({"docs": {"command": "node"}, "kept": {"command": "x"}},
+                                  {}, {"gemini": {}}, legacy_text="{not json",
+                                  live_servers={"docs": {"command": "node"}})
+        self.assertNotIn("kept", found)
 
     def test_a_server_only_in_the_legacy_file_is_not_orphaned(self):
         found = self.run_discover({"docs": {"command": "node"}},

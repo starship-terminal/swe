@@ -130,12 +130,14 @@ def _legacy_state() -> tuple[set[str], bool, list[str]]:
     """What the retired config files (``legacy_paths``) still hold:
     ``(names, gate_held, unreadable)``.
 
-    Never a source for the hub, only a trace until the harness's new file
-    is written: a hub server whose only copy is in a retired file is not
-    orphaned, nor is a shared one behind the gateway's single entry held
-    there, and a retired file that cannot be read stops orphan detection.
-    Once the new file holds a server, a sync has written it, and the
-    retired file no longer counts.
+    Never a source for the hub, only a trace: a hub server whose only
+    copy is in a retired file is not orphaned, nor is a shared one behind
+    the gateway's single entry held there, and a retired file that cannot
+    be read stops orphan detection. It counts whatever the new file holds:
+    a sync narrowed with --only writes some servers to the new file and
+    leaves the rest only here, and swe never rewrites a retired file, so
+    a name in it keeps its hub server from --prune for good. That errs
+    toward keeping a definition, never toward deleting one.
     """
     from swe.mcp import cli as mcp_cli
 
@@ -143,9 +145,6 @@ def _legacy_state() -> tuple[set[str], bool, list[str]]:
     gate_held = False
     unreadable: list[str] = []
     for row in mcp_cli.retired_configs():
-        live, _ = _read_retired(row["live"], row["key"], row["empty_ok"])
-        if live:
-            continue
         servers, broken = _read_retired(row["path"], row["key"])
         if broken:
             unreadable.append(str(row["path"]))
