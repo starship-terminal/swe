@@ -59,7 +59,7 @@ struct WarpGateServiceSheet: View {
             actions: .init(
                 back: { dismiss() },
                 setOn: { on in Task { await setOn(on) } },
-                setExpose: { expose in Task { await run(.expose) { try await model.setExpose(service.id, expose: expose, swe: app.swe) } } },
+                setExpose: { expose in Task { await setExpose(expose) } },
                 saveKey: { name in Task { await saveKey(name) } },
                 refreshTools: { Task { await loadTools(refresh: true) } },
                 update: { Task { await update() } },
@@ -110,6 +110,14 @@ struct WarpGateServiceSheet: View {
                 }
             }
         }
+    }
+
+    /// On demand or listed. Where the harness allow rules follow it, their
+    /// sync is owed from then on and its preview opens, as a switch's does.
+    private func setExpose(_ expose: String) async {
+        var owed: WarpGateChange?
+        await run(.expose) { owed = try await model.setExpose(service.id, expose: expose, swe: app.swe) }
+        if let owed { preview(owed) }
     }
 
     private func saveKey(_ name: String) async {

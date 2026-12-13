@@ -73,7 +73,7 @@ struct McpWarpGateView: View {
         WarpGateBoardView(
             phase: model.phase, status: model.status, services: model.services,
             loading: model.loading, servicesError: model.servicesError,
-            applying: model.isWriting, syncOwed: model.syncOwed,
+            applying: model.isWriting, syncOwed: model.syncOwed, owedNote: model.owed?.owedNote,
             reachedAtURL: reachedAtURL, addErrors: addErrors, query: $query, category: $category,
             actions: WarpGateBoardView.Actions(
                 setOn: { change = $0 ? .turnOn : .turnOff },
@@ -131,6 +131,8 @@ struct WarpGateBoardView: View {
     var applying = false
     /// A change's sync did not finish: the strip offers to finish it.
     var syncOwed = false
+    /// The strip's line for the sync owed; nil for the usual one.
+    var owedNote: String?
     /// Hub servers reached at a URL: see `WarpGateBoard.make`.
     var reachedAtURL: Set<String> = []
     /// Catalogue entries whose add failed, with warp-gate's reason.
@@ -162,7 +164,7 @@ struct WarpGateBoardView: View {
         VStack(alignment: .leading, spacing: 16) {
             WarpGateStrip(phase: phase, status: status,
                           connected: services.map { $0.connectedSummary(enabled: status?.enabled ?? false) },
-                          applying: applying, syncOwed: syncOwed, actions: actions)
+                          applying: applying, syncOwed: syncOwed, owedNote: owedNote, actions: actions)
             switch phase {
             case .notInstalled, .failed:
                 // Nothing to list: the strip says why.
@@ -377,6 +379,8 @@ struct WarpGateStrip: View {
     var applying = false
     /// A change's sync did not finish.
     var syncOwed = false
+    /// What is owed, in the strip's words; nil for a sync that stopped.
+    var owedNote: String?
     var actions: WarpGateBoardView.Actions
 
     private var endpoint: String {
@@ -414,7 +418,7 @@ struct WarpGateStrip: View {
             if syncOwed {
                 HStack(spacing: 8) {
                     StateArrow(kind: .yellow)
-                    Text("The last sync did not finish, so some harness files still hold the old entries.")
+                    Text(owedNote ?? WarpGateChange.finishSync.owedNote)
                         .font(Theme.caption).foregroundStyle(Theme.textSecondary)
                     Button("Finish the sync") { actions.finishSync() }
                         .buttonStyle(.plain)
