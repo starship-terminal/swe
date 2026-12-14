@@ -18,6 +18,8 @@ const SessionChat = (() => {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
     // The row is asked for again while the hub hasn't read it yet.
     rowTimer: null, rowTries: 0,
+    // A mirrored copy's history is read again on its own timer.
+    historyTimer: null,
     // This browser's read cursor follows the chat once history drew,
     // on a shown tab (readPending: drew while hidden).
     readOpen: false, readPending: false,
@@ -3527,8 +3529,9 @@ const SessionChat = (() => {
       // A dropped connection, an unreadable body (both 0 here) or a 5xx
       // is read again, on the row's backoff; close() cancels it.
       if (status !== 0 && !(status >= 500)) return;
-      clearTimeout(chat.rowTimer);
-      chat.rowTimer = setTimeout(() => {
+      // Its own timer: a row retry may still be due, and must stay.
+      clearTimeout(chat.historyTimer);
+      chat.historyTimer = setTimeout(() => {
         if (gen === chat.gen) rereadHistory(gen, tries + 1, redraw);
       }, ROW_RETRY_MS[Math.min(tries, ROW_RETRY_MS.length - 1)]);
     });
@@ -3658,6 +3661,8 @@ const SessionChat = (() => {
     chat.gen++;
     clearTimeout(chat.rowTimer);
     chat.rowTimer = null;
+    clearTimeout(chat.historyTimer);
+    chat.historyTimer = null;
     chat.held = null;
     closeStream();
     if (chat.key && chat.readOpen) unreadHook("closed", chat.key);
@@ -5132,8 +5137,6 @@ const SessionChat = (() => {
     if (chat.key && keyFromHash() !== chat.key) close();
   });
   document.addEventListener("visibilitychange", () => {
-    // History that drew while hidden: read from now.
-    if (document.visibilityState === "visible" && chat.readPending) noteShown();
     if (document.visibilityState === "visible" && chat.key && chat.opened) {
       // Back on the tab: a model switched elsewhere meanwhile shows now,
       // and so do sends another device queued, edited or removed.
@@ -5154,6 +5157,9 @@ const SessionChat = (() => {
         openStream(chat.gen, resumeSeq());
       }
     }
+    // History that drew while hidden is read from now, after what was
+    // waiting has been put on screen above.
+    if (document.visibilityState === "visible" && chat.readPending) noteShown();
   });
 
   return {

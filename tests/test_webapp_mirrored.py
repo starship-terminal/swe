@@ -525,6 +525,42 @@ class TestMirroredChat(unittest.TestCase):
         # Redrawn whole after the failed try: each message once.
         self.assertEqual(out["shown"], ["1", "2", "3"])
 
+    def test_a_cached_mirror_retries_its_row_and_its_history_apart(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            let reading = true;
+            const due = [];
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            const loadingAnswer = { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } };
+            globalThis.api = async (path) => {
+              if (reading && (path.includes("/messages") || path.startsWith("/v1/sessions?"))) return loadingAnswer;
+              if (path.includes("/messages")) return { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { due.push(fn); return due.length; } return realTimeout(fn, ms); };
+            globalThis.clearTimeout = (id) => { if (typeof id === "number" && id <= due.length) due[id - 1] = null; else realClear(id); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            // Opened from a cached Sessions row that already says mirrored.
+            await SessionChat.open("claude:s1", { row });
+            await tick();
+            const pending = due.filter(Boolean).length;
+            reading = false;
+            for (const fn of due.filter(Boolean)) await fn();
+            await tick();
+            return { pending, known: T.chat.rowKnown, errorHidden: ids['chat-error'].classList.contains('hidden') };""")
+        self.assertEqual(out["pending"], 2, "the row retry and the history retry are both due")
+        self.assertTrue(out["known"])
+        self.assertTrue(out["errorHidden"])
+
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
             T.chat.row = { mirrored: true, attachable: true, ownership: "observed" };
