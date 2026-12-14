@@ -27,6 +27,7 @@
           "api",
           "notes"
         ],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
@@ -54,6 +55,7 @@
         "gateway_entry": "unsupported",
         "gateway_services": [],
         "gateway_removed": [],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": true,
@@ -74,6 +76,7 @@
         "gateway_entry": "off",
         "gateway_services": [],
         "gateway_removed": [],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
@@ -102,6 +105,7 @@
           "api",
           "notes"
         ],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
@@ -125,6 +129,7 @@
           "api",
           "notes"
         ],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
@@ -148,6 +153,7 @@
           "api",
           "notes"
         ],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,
@@ -181,6 +187,7 @@
           "api",
           "notes"
         ],
+        "gateway_kept_off": [],
         "gateway_header": null,
         "disabled": [],
         "local_only": false,

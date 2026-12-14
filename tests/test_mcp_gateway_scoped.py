@@ -17,6 +17,7 @@ import unittest
 
 from swe.mcp import gateway
 from tests.test_mcp_gateway_single import (GATE, HARNESSES, MAC_FIXTURES, PORT,
+                                           _share_marks, _without_share_marks,
                                            SingleModeCase)
 
 SHARED = ("api", "notes")
@@ -480,6 +481,7 @@ class ScopedMatrixTest(unittest.TestCase):
         selections = {"all": (), "only api": ("--only=api",)}
         broken = []
         runs = 0
+        kept_runs = 0
         for kind, keyed, gate, api, enabled, mode, off, change, picked in itertools.product(
                 ("stdio", "url"), (True, False), ("none", "ours", "foreign"),
                 ("none", "url", "same", "changed"), (False, True), ("per_server", "single"),
@@ -517,12 +519,15 @@ class ScopedMatrixTest(unittest.TestCase):
                 broken.append(f"the preview wrote a file: {case}")
             changed = copy.deepcopy(hub)
             apply(changed)
+            marks = (_share_marks(self.cli, hub, changed, ["api"], {"cursor": held})
+                     if change == "share api" else {})
+            previewed = _without_share_marks(previewed, marks)
             self.write(changed, held)
             if self.sync("--dry-run", *flags) != previewed:
                 broken.append(f"preview differs: {case}")
 
             # The run itself.
-            code, _, _, _ = self.sync(*flags)
+            code, report, _, _ = self.sync(*flags)
             after = self.held()
             # 3. no ${NAME} with no value
             if "${" in json.dumps(after):
@@ -531,6 +536,13 @@ class ScopedMatrixTest(unittest.TestCase):
                 if keyed or after != held:
                     broken.append(f"exit {code}: {case} -> {after}")
                 continue
+            # The hub changes only by the marks that keep the harness's
+            # reach as the entry goes in (G39), which the report names.
+            kept = [n for row in report["targets"] for n in row["gateway_kept_off"]]
+            kept_runs += bool(kept)
+            if kept:
+                off = changed.setdefault("swe", {}).setdefault("disabled", {})
+                off.setdefault("cursor", []).extend(kept)
             if json.loads(self.hub.read_text()) != changed:
                 broken.append(f"hub changed: {case}")
             # 2. only the gateway's entries
@@ -570,3 +582,5 @@ class ScopedMatrixTest(unittest.TestCase):
                     broken.append(f"catch-up differs: {case}\n  listed {left}\n  full   {done}")
         self.assertEqual(runs, 4608)
         self.assertEqual(broken[:8], [], f"{len(broken)} of {runs} combinations broke a rule")
+        # Some runs put the entry in where cursor never held api (G39).
+        self.assertGreater(kept_runs, 0)

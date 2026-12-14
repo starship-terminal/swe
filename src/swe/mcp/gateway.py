@@ -25,7 +25,10 @@ The gateway's own settings sit beside the servers in mcp.json:
 ``warp-gate uninstall``, so sync never points a harness at a gateway
 that isn't installed. ``mode`` says what sync writes: ``per_server`` is
 one ``/mcp/<name>`` entry per shared server, ``single`` is one entry
-named ``warp-gate`` at ``/mcp``. ``token: true`` means warp-gate wants
+named ``warp-gate`` at ``/mcp``. A warp-gate that serves each harness
+only what is not on its off list (``swe.disabled.<harness>``, warp-gate's
+G22) says so on ``/health``, and then the entry names the harness:
+``/mcp?for=<harness>``. ``token: true`` means warp-gate wants
 ``Authorization: Bearer <token>`` on every request, the token being the
 contents of warp-gate's token file, so sync writes that header into
 every gateway entry. warp-gate keeps more keys there (``idle_minutes``,
@@ -43,10 +46,17 @@ any other ``type``.
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
+import re
 import stat
 import string
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 GATEWAY_KEY = "gateway"
 SHARED_KEY = "shared"
@@ -69,6 +79,20 @@ MODES = (DEFAULT_MODE, "single")
 # at. swe reserves the name: it is never a hub server.
 GATE_NAME = "warp-gate"
 SINGLE_PATH = "/mcp"
+# warp-gate's G22: ``/mcp?for=<harness>`` serves that harness only the
+# services it is given (those not on ``swe.disabled.<harness>``). A
+# gateway that can says so in ``features`` on ``/health``; one with no
+# ``features`` predates it and serves every service whatever the query.
+FOR_PARAM = "for"
+HARNESS_FEATURE = "harness"
+HEALTH_PATH = "/health"
+# warp-gate's ``gateway.HARNESS_RE``: what it accepts as ``for``.
+HARNESS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# warp-gate re-reads the manifest at most every 2 s (its RELOAD_EVERY_S),
+# when a request or ``/status`` asks. Waiting a little longer, then asking
+# ``/status``, means the off list just written is the one it serves from.
+STATUS_PATH = "/status"
+RELOAD_WAIT_S = 2.2
 TOKEN_KEY = "token"
 # ``gateway.services.<name>.auth: "oauth"``: warp-gate runs that URL
 # service's sign-in itself (its G16), so a harness's own ``oauth`` key on
@@ -330,7 +354,7 @@ def entry_for(name: str, port: int, token: str | None = None) -> dict:
 
 def _loopback_path(canonical) -> str | None:
     """The path of a canonical definition that is a URL on the gateway's
-    host, any port; None for anything else."""
+    host, any port, query included; None for anything else."""
     if not isinstance(canonical, dict) or canonical.get("command"):
         return None
     url = canonical.get("url")
@@ -371,21 +395,124 @@ def is_gateway_entry(name: str, canonical, settings: dict | None = None) -> bool
     return _loopback_path(canonical) == PATH_PREFIX + name
 
 
-def single_url(port: int) -> str:
-    """The gateway's one endpoint, which serves every shared server."""
-    return f"http://{HOST}:{port}{SINGLE_PATH}"
+def is_harness_name(name) -> bool:
+    """Whether warp-gate takes ``name`` as ``for``: 1 to 64 letters,
+    digits, ``.``, ``_`` and ``-``, starting with a letter or a digit."""
+    return isinstance(name, str) and HARNESS_RE.fullmatch(name) is not None
 
 
-def single_entry(port: int, token: str | None = None) -> dict:
-    """The canonical definition of the one ``warp-gate`` entry, with the
-    access token's header when the gateway asks for one."""
-    return with_token({"url": single_url(port)}, token)
+def single_url(port: int, harness: str | None = None) -> str:
+    """The gateway's one endpoint. Named for ``harness``
+    (``/mcp?for=<harness>``, warp-gate's G22) it serves that harness only
+    the services it is given; plain, every shared server. A name warp-gate
+    would refuse gets the plain URL."""
+    url = f"http://{HOST}:{port}{SINGLE_PATH}"
+    return f"{url}?{FOR_PARAM}={harness}" if is_harness_name(harness) else url
+
+
+def single_entry(port: int, token: str | None = None, harness: str | None = None) -> dict:
+    """The canonical definition of the one ``warp-gate`` entry, named for
+    ``harness`` when given, with the access token's header when the
+    gateway asks for one."""
+    return with_token({"url": single_url(port, harness)}, token)
 
 
 def is_single_entry(canonical) -> bool:
     """Whether a harness's canonical definition is the gateway's one
-    endpoint. Any loopback port counts, as for ``is_gateway_entry``."""
-    return _loopback_path(canonical) in (SINGLE_PATH, SINGLE_PATH + "/")
+    endpoint as swe writes it: no query, or one that holds ``for`` alone
+    (named for a harness, or a ``for`` warp-gate would refuse, which sync
+    then writes again). Any loopback port counts, as for
+    ``is_gateway_entry``. A loopback ``/mcp`` with any other query is not
+    swe's: it is the harness's own server under the name."""
+    path = _loopback_path(canonical)
+    if path is None:
+        return False
+    head, _, query = path.partition("?")
+    if head not in (SINGLE_PATH, SINGLE_PATH + "/"):
+        return False
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return all(key == FOR_PARAM for key, _ in pairs) and (bool(pairs) or not query)
+
+
+def entry_harness(canonical) -> str | None:
+    """The harness a ``warp-gate`` entry names (``/mcp?for=<harness>``), or
+    None: a plain entry, another query, or a ``for`` that is empty, given
+    twice or of a shape warp-gate refuses."""
+    if not is_single_entry(canonical):
+        return None
+    values = parse_qs(urlsplit(canonical["url"]).query, keep_blank_values=True).get(FOR_PARAM)
+    if not values or len(values) != 1 or not is_harness_name(values[0]):
+        return None
+    return values[0]
+
+
+def entry_port(canonical) -> int | None:
+    """The loopback port a ``warp-gate`` entry goes to, or None when it is
+    not one. An entry left on an old port after a port change still goes
+    there until a sync rewrites it."""
+    if not is_single_entry(canonical):
+        return None
+    try:
+        return urlsplit(canonical["url"]).port
+    except ValueError:
+        return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: a listener on the gateway's port that sends the
+    request elsewhere must not get the access token sent on with it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _loopback_opener():
+    """An opener for the gateway's own loopback endpoints: no proxy (one
+    configured without a loopback bypass would see the access token in
+    cleartext) and no redirect."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def health_features(port: int, timeout: float = 1.0) -> list[str] | None:
+    """What the gateway on ``port`` says it can do (``/health``'s
+    ``features``): a list, empty for a gateway that predates them, or None
+    when nothing answers with a JSON object. ``/health`` needs no token."""
+    try:
+        with _loopback_opener().open(f"http://{HOST}:{port}{HEALTH_PATH}",
+                                     timeout=timeout) as resp:
+            body = json.loads(resp.read() or b"null")
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        # HTTPException: a body cut short (IncompleteRead) answers nothing.
+        return None
+    if not isinstance(body, dict):
+        return None
+    features = body.get("features")
+    return [f for f in features if isinstance(f, str)] if isinstance(features, list) else []
+
+
+def wait_for_reload(port: int, token: str | None = None) -> bool:
+    """Wait until the gateway on ``port`` serves from the manifest as it is
+    now: past its reload interval, then ``/status``, which re-reads it.
+    True only when ``/status`` answered, which confirms the reload. A grant
+    that widens what a harness may run unasked is written only after a
+    confirmed reload, so a service just withheld is never reached under
+    it; on False the caller writes no such grant."""
+    time.sleep(RELOAD_WAIT_S)
+    headers = auth_header(token) if token else {}
+    request = urllib.request.Request(f"http://{HOST}:{port}{STATUS_PATH}", headers=headers)
+    try:
+        with _loopback_opener().open(request, timeout=5.0) as resp:
+            resp.read()
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def filters_by_harness(features: list[str] | None) -> bool | None:
+    """Whether a gateway serves each harness its own services: True when
+    ``features`` lists ``harness``, False when it answered without it,
+    None when it did not answer."""
+    return None if features is None else HARNESS_FEATURE in features
 
 
 def matches_hub(name: str, hub_server, canonical, settings: dict) -> bool:

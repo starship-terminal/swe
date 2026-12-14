@@ -45,6 +45,10 @@ class ServerRow:
     # The harness a sync adopted the hub entry from (``swe.adopted_from``);
     # None for a server added straight to the hub or not in it.
     adopted_from: str | None = None
+    # Harnesses given the server (G39): those that hold an entry for it,
+    # and those whose warp-gate entry reaches it. A harness in neither
+    # this nor ``disabled_in`` is not given it.
+    given_to: list = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {
@@ -64,6 +68,7 @@ class ServerRow:
             "disabled_in": self.disabled_in,
             "type": self.type,
             "adopted_from": self.adopted_from,
+            "given_to": self.given_to,
         }
 
 

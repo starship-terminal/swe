@@ -117,10 +117,15 @@ public struct McpServer: Codable, Sendable, Equatable, Identifiable {
     public var isRemote: Bool { transport == "http" || transport == "sse" }
 
     /// The gateway's one entry as `swe mcp list` shows it in a harness:
-    /// named `warp-gate`, not in the hub, at a loopback `/mcp` address.
+    /// named `warp-gate`, not in the hub, at a loopback `/mcp` address,
+    /// plain or carrying only `for` query parameter(s) (which sync writes
+    /// once warp-gate filters by harness, including malformed values sync
+    /// later replaces; `swe mcp list` masks values as `***`). Any other
+    /// query makes it the harness's own server under the name.
     public var isGatewayEntry: Bool {
         name == WarpGate.entryName && !inHub
-            && url?.wholeMatch(of: /http:\/\/127\.0\.0\.1:\d+\/mcp\/?/) != nil
+            && url?.wholeMatch(
+                of: /http:\/\/127\.0\.0\.1:\d+\/mcp\/?(\?for(=[^&#]*)?(&for(=[^&#]*)?)*)?/) != nil
     }
 
     /// Whether the definition a sync copies from `source` is at a URL: a

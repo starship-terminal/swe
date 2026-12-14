@@ -178,6 +178,20 @@ import Testing
         #expect(usage.lastUsed == "2026-11-06T12:00:00Z")
     }
 
+    @Test func theNamedGatewayEntrySwePrintsStaysOutOfTheGrid() async throws {
+        // `swe mcp list` as it prints named entries (G39): the selector's
+        // value masked, `?for=***`. The grid still leaves the entry to the
+        // gateway pane, and keeps every other server.
+        let (swe, _) = try client("swe-mcp-list-reach")
+        let inventory = try await swe.mcpServers(health: false)
+        let gate = try #require(inventory.servers.first { $0.name == "warp-gate" })
+        #expect(gate.url?.hasSuffix("/mcp?for=***") == true)
+        #expect(gate.isGatewayEntry)
+        let grid = inventory.withoutGatewayEntry.servers.map(\.name)
+        #expect(!grid.contains("warp-gate"))
+        #expect(grid == inventory.servers.map(\.name).filter { $0 != "warp-gate" })
+    }
+
     @Test func mcpListDecodesServersWithoutHealth() async throws {
         let (swe, _) = try client("swe-mcp-list")
         let inventory = try await swe.mcpServers(health: false)
