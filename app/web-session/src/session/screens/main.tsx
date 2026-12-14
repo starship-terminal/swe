@@ -346,4 +346,25 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 void run()
   .then(clicks)
   .then(() => Object.assign(window, { __ready: true }))
+  .then(showCheck)
   .catch((error: unknown) => Object.assign(window, { __failed: String(error) }));
+
+/**
+ * `&check=<name>` runs one of layout-checks.js's checks once the scene is ready and writes PASS or FAIL over the top of
+ * the page: for a browser no script can drive (Safari in the iOS Simulator), whose screenshot is then the result.
+ */
+async function showCheck(): Promise<void> {
+  const name = params.get("check");
+  if (name === null) return;
+  // A plain script (the Chrome and WebKit runners inject it as it is), run here the same way.
+  const { default: source } = await import("./layout-checks.js?raw");
+  new Function(source)();
+  await sleep(500);
+  const checks = (window as unknown as { __layout: Record<string, () => unknown> }).__layout;
+  const result = (await checks[name]?.()) as { ok?: boolean } | undefined;
+  const note = document.createElement("pre");
+  note.dataset["layoutCheck"] = result?.ok === true ? "pass" : "fail";
+  note.textContent = `${result?.ok === true ? "PASS" : "FAIL"} ${name} ${window.innerWidth}x${window.innerHeight}\n${JSON.stringify(result)}`;
+  note.className = "fixed inset-x-0 top-0 z-50 m-0 bg-card p-1 text-xs whitespace-pre-wrap text-primary";
+  document.body.append(note);
+}

@@ -15,6 +15,7 @@ import { Menu, type MenuItem } from "./Menu";
 import { stepPrimary, type PrimaryAction, type PrimaryEvent, type PrimaryState } from "./primary";
 import { QueueTray } from "./QueueTray";
 import { RequestDock, SETTLE_MS } from "./RequestDock";
+import { allot } from "./room";
 import { SettingsChip } from "./settings";
 import { steerEffectOf, steerWording } from "./steer";
 import { MAX_MESSAGE_CHARS, submitMessage } from "./submit";
@@ -25,8 +26,6 @@ import { useDraft } from "./useDraft";
 export const COMPOSER_PLACEHOLDER = "Ask anything";
 const QUEUE_PLACEHOLDER = "Queue a message";
 
-/** The tallest the box grows before it scrolls. */
-const MAX_BOX_PX = 200;
 /** What the file picker offers; the hub's own list decides (it answers 422 with its reason for anything else). */
 const ACCEPT = ".png,.jpg,.jpeg,.gif,.webp,.heic,.pdf,.txt,.md,.csv,.json,.log,.diff,.patch";
 /** How long the primary button is held, while a reply runs, before its menu opens. */
@@ -97,35 +96,211 @@ function useFloating(): { host: RefObject<HTMLDivElement | null>; stack: RefObje
   return { host, stack };
 }
 
-/** Keeps a scroll area at its end while its content changes size, unless the person has scrolled away from the end. */
-function useStickToBottom(area: RefObject<HTMLDivElement | null>): void {
+/** What room.ts decided that the parts draw differently, not only at another height. */
+interface Fit {
+  squeezeList: boolean;
+  hideStrip: boolean;
+  compactBar: boolean;
+}
+
+/**
+ * Shares the room between the top of the view and the keyboard among the composer's parts (room.ts has the rule): it
+ * measures what does not give way, sets the heights of what does as CSS variables on the stack (`data-room` turns them
+ * on), and says what must be drawn differently. It runs when the room or the content changes size, and after `deps`.
+ */
+function useRoom(
+  refs: { host: RefObject<HTMLDivElement | null>; stack: RefObject<HTMLDivElement | null>; above: RefObject<HTMLDivElement | null>; inner: RefObject<HTMLDivElement | null>; box: RefObject<HTMLTextAreaElement | null> },
+  queued: boolean,
+  deps: readonly unknown[],
+): Fit {
+  const [fit, setFit] = useState<Fit>({ squeezeList: false, hideStrip: false, compactBar: false });
+  const applied = useRef(fit);
+  applied.current = fit;
+  const measure = useRef<() => void>(() => {});
+  const stripSeen = useRef(0);
+  const textSeen = useRef(0);
+  // Where the room last scrolled a question's text to (its first choice), or null when it did not.
+  const textScrolled = useRef<number | null>(null);
+  // The choice and the room the text was last scrolled for: it is scrolled again only when one of them changes.
+  const revealed = useRef<{ choice: HTMLElement; room: string } | null>(null);
+  // The queued row whose editor the person was last in (its id).
+  const activeEdit = useRef<string | null>(null);
+  // The rows open in their editors at the last measure (their ids).
+  const openEdits = useRef<Set<string>>(new Set());
+  measure.current = () => {
+    const host = refs.host.current;
+    const stack = refs.stack.current;
+    const above = refs.above.current;
+    const inner = refs.inner.current;
+    const box = refs.box.current;
+    if (host === null || stack === null || above === null || inner === null || box === null || host.clientHeight === 0) return;
+    const pad = getComputedStyle(host);
+    const room = host.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
+    // What the stack's content takes, not the stack (held to the room, it can be smaller): the area above the bar at its
+    // whole content, and every other part, with the gaps between them.
+    const parts = Array.from(stack.children) as HTMLElement[];
+    const gap = parseFloat(getComputedStyle(stack).rowGap) || 0;
+    const total = parts.reduce((sum, el) => sum + (el === above ? inner.offsetHeight : el.offsetHeight), 0) + gap * Math.max(0, parts.length - 1);
+    // Every size below is measured, or in rem: a larger root font (text scaling) keeps the rule true.
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const text = stack.querySelector<HTMLElement>("[data-dock-text]");
+    const tray = stack.querySelector<HTMLElement>("[data-tray]");
+    const strip = tray?.querySelector<HTMLElement>("[data-tray-strip]") ?? null;
+    const list = tray?.getAttribute("data-tray-open") === "true" ? tray.querySelector<HTMLElement>("[data-tray-list]") : null;
+    const editing = list?.getAttribute("data-editing") === "true";
+    // The list's area as it is drawn now, open, closed or between the two (it slides): what the rest is measured without.
+    const listShown = tray?.querySelector<HTMLElement>("#sv-queue-list")?.offsetHeight ?? 0;
+    // The strip as hiding it would give back: the strip, the tray's padding and border, and the stack's gap. Kept from when it
+    // was last drawn, for the moments it is hidden.
+    let stripShown = 0;
+    if (tray !== null && tray !== undefined && strip !== null) {
+      const chrome = tray.offsetHeight - (Array.from(tray.children) as HTMLElement[]).reduce((sum, el) => sum + el.offsetHeight, 0);
+      stripShown = strip.offsetHeight + chrome + gap;
+      stripSeen.current = stripShown;
+    }
+    // The row being edited, whole, with the list's own padding: what the list keeps whatever else gives way.
+    // With several rows open in their editors, the one the person is in (the focus is in it), else one just opened, else the
+    // one they were last in, else the lowest: only that one is kept whole and brought into view; the others stay put.
+    let editRow: HTMLElement | null = null;
+    if (editing && list !== null && list !== undefined) {
+      const open = (Array.from(list.querySelectorAll("[data-queued] textarea")) as HTMLElement[]).map((t) => t.closest<HTMLElement>("[data-queued]")).filter((r): r is HTMLElement => r !== null);
+      const focused = open.find((r) => r.contains(document.activeElement));
+      // One opened since the last measure (its Edit was just pressed) comes before the one remembered.
+      const opened = open.find((r) => !openEdits.current.has(r.getAttribute("data-queued") ?? ""));
+      editRow = focused ?? opened ?? open.find((r) => r.getAttribute("data-queued") === activeEdit.current) ?? open.at(-1) ?? null;
+      activeEdit.current = editRow?.getAttribute("data-queued") ?? null;
+      openEdits.current = new Set(open.map((r) => r.getAttribute("data-queued") ?? ""));
+    } else openEdits.current = new Set();
+    const listMin = editRow !== null && list !== null && list !== undefined ? editRow.offsetHeight + parseFloat(getComputedStyle(list).paddingBottom) + parseFloat(getComputedStyle(list).paddingTop) : 0;
+    const choice = text?.querySelector<HTMLElement>("[data-choices] [data-option]");
+    const choiceEnd = text !== null && text !== undefined && choice !== null && choice !== undefined ? choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 0.25 * rem : 0;
+    // A question's least, when everything else has given way: one whole choice (the text then scrolls to it), not the prompt.
+    const choiceAlone = choice !== null && choice !== undefined ? choice.offsetHeight + 0.5 * rem : 0;
+    // The text's own height; while it is not drawn (it gave way entirely), as it was when last drawn.
+    if (text !== null && text !== undefined && text.getClientRects().length > 0) textSeen.current = text.scrollHeight;
+    const wide = window.matchMedia?.("(min-width: 640px)").matches === true;
+    // The bar's second row (a round button and the row's gap), in what was measured unless the bar is on one row now.
+    const button = stack.querySelector<HTMLElement>("form[aria-label='Composer'] button[aria-label='Send message'], form[aria-label='Composer'] button[aria-label='Queue message']");
+    const barRow = wide ? 0 : (button?.offsetHeight ?? 2.25 * rem) + 0.25 * rem;
+    const result = allot(
+      {
+        room,
+        fixed: total - (text?.offsetHeight ?? 0) - box.offsetHeight - listShown - stripShown + (applied.current.compactBar ? barRow : 0),
+        request: text !== null,
+        text: text === null ? 0 : textSeen.current,
+        // About a line of prose (its top margin and a line), or one whole choice; at the least, nothing of prose.
+        textMin: choiceEnd > 0 ? choiceEnd : 1.875 * rem,
+        textFloor: choiceAlone,
+        textCap: (text?.closest("[data-dock-kind=plan]") !== null && wide ? 12 : 10) * rem,
+        box: box.scrollHeight,
+        boxMin: parseFloat(getComputedStyle(box).minHeight) || 2.25 * rem,
+        list: list?.scrollHeight ?? 0,
+        listCap: (editing ? 18 : 11) * rem,
+        listRow: 2.75 * rem,
+        listMin,
+        strip: queued ? stripShown || stripSeen.current || 3.125 * rem : 0,
+        stripLocked: editing || tray?.querySelector("[data-orphan]") != null,
+        barRow,
+      },
+      rem,
+    );
+    stack.style.setProperty("--sv-text-max", `${Math.floor(result.text)}px`);
+    stack.style.setProperty("--sv-box-max", `${Math.floor(result.box)}px`);
+    stack.style.setProperty("--sv-list-max", `${Math.floor(result.list)}px`);
+    stack.setAttribute("data-room", result.overflow ? "overflow" : "fits");
+    // The request's prose gave way entirely: its area is not drawn (and what is in it, a Details button, is out of the tab
+    // order) until there is room again. A question's text never does: it scrolls to its first choice instead.
+    stack.toggleAttribute("data-text-none", text !== null && result.text < 1);
+    // When the room comes back (the keyboard goes down, the text gets smaller), a question this scrolled goes back to its
+    // top: its prompt shows again. Not when the person scrolled it further since: it stays where they left it. (A taller
+    // area holds less to scroll, so the browser may have brought it back part of the way itself.)
+    // It scrolls to the choice only when the room changes (or a new question comes), never on a measure for content alone
+    // (a label opened in full): a person who scrolled the text elsewhere keeps their place.
+    if (text !== null && choice !== null && choice !== undefined) {
+      const roomKey = `${Math.floor(result.text)}:${rem}`;
+      if (result.text < choiceEnd) {
+        if (revealed.current?.choice !== choice || revealed.current.room !== roomKey) {
+          text.scrollTop = Math.max(0, choice.getBoundingClientRect().top - text.getBoundingClientRect().top + text.scrollTop - 0.25 * rem);
+          textScrolled.current = text.scrollTop;
+          revealed.current = { choice, room: roomKey };
+        }
+      } else {
+        if (textScrolled.current !== null && text.scrollTop <= textScrolled.current + 1) text.scrollTop = 0;
+        textScrolled.current = null;
+        revealed.current = null;
+      }
+    } else {
+      textScrolled.current = null;
+      revealed.current = null;
+    }
+    // The row being edited in view: in its list (which may be scrolled to another row), and, when the room is too short for
+    // everything (rule D), in the area above the bar, whose resting place is otherwise its bottom (the answers). The person is
+    // typing there. Only these two scroll areas move, never the page.
+    if (editRow !== null && list !== null && list !== undefined) {
+      const inList = (): void => {
+        const row = editRow.getBoundingClientRect();
+        const area = list.getBoundingClientRect();
+        if (row.top < area.top) list.scrollTop -= area.top - row.top;
+        else if (row.bottom > area.top + list.clientHeight) list.scrollTop += row.bottom - (area.top + list.clientHeight);
+      };
+      inList();
+      if (result.overflow) {
+        const row = editRow.getBoundingClientRect();
+        const area = above.getBoundingClientRect();
+        if (row.top < area.top) above.scrollTop -= area.top - row.top;
+        else if (row.bottom > area.bottom) above.scrollTop += row.bottom - area.bottom;
+      }
+    }
+    const same = applied.current.squeezeList === result.squeezeList && applied.current.hideStrip === result.hideStrip && applied.current.compactBar === result.compactBar;
+    if (same) return;
+    // A guard against flipping back and forth (a drawing that, once changed, measures as needing the old one): going back to
+    // the state of two changes ago within a quarter of a second does not happen; the drawing stays as it is.
+    const next = { squeezeList: result.squeezeList, hideStrip: result.hideStrip, compactBar: result.compactBar };
+    const key = JSON.stringify(next);
+    const now = Date.now();
+    const [before, last] = [flips.current.at(-2), flips.current.at(-1)];
+    // Only with everything the person changes as it was (the room, the width, the draft, the request, the queue): a keyboard
+    // going up and down again, or a draft growing, is a real change.
+    const where = [room, host.clientWidth, box.scrollHeight, text?.scrollHeight ?? -1, list?.scrollHeight ?? -1, queued].join(":");
+    if (before !== undefined && last !== undefined && before.key === key && before.where === where && now - last.at < 250) {
+      // Looked at again once the quarter has passed: a real change (the keyboard went down again) still lands.
+      if (retry.current === null) retry.current = setTimeout(() => {
+        retry.current = null;
+        measure.current();
+      }, 120);
+      return;
+    }
+    flips.current = [...flips.current.slice(-1), { key, at: now, where }];
+    setFit(next);
+  };
+  const flips = useRef<{ key: string; at: number; where: string }[]>([]);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (retry.current !== null) clearTimeout(retry.current);
+  }, []);
+  // At once when what is drawn changes (a request, a menu, the queue, the draft), so the first frame is already shared out.
+  useLayoutEffect(() => measure.current(), deps);
   useLayoutEffect(() => {
-    const el = area.current;
-    if (el === null || typeof ResizeObserver === "undefined") return;
-    let atEnd = true;
-    const onScroll = (): void => {
-      atEnd = el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
+    if (typeof ResizeObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // Later, not in the observer's own callback: the heights it sets change the sizes it watches.
+    const soon = (): void => {
+      if (timer === null) timer = setTimeout(() => {
+        timer = null;
+        measure.current();
+      }, 0);
     };
-    const follow = (): void => {
-      if (atEnd) el.scrollTop = el.scrollHeight;
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    // Its size changes when the room does; its content's when a request, the tray or a note comes or goes.
-    const watcher = new ResizeObserver(follow);
-    watcher.observe(el);
-    for (const child of Array.from(el.children)) watcher.observe(child);
-    const content = new MutationObserver(() => {
-      for (const child of Array.from(el.children)) watcher.observe(child);
-      follow();
-    });
-    content.observe(el, { childList: true, subtree: true });
-    follow();
+    const watcher = new ResizeObserver(soon);
+    for (const el of [refs.host.current, refs.stack.current, refs.inner.current, refs.box.current]) if (el !== null) watcher.observe(el);
+    const content = new MutationObserver(soon);
+    if (refs.stack.current !== null) content.observe(refs.stack.current, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-expanded", "data-open", "data-tray-open"] });
     return () => {
-      el.removeEventListener("scroll", onScroll);
+      if (timer !== null) clearTimeout(timer);
       watcher.disconnect();
       content.disconnect();
     };
-  }, [area]);
+  }, deps);
+  return fit;
 }
 
 function ReadOnlyBar({ store, cause, settleMs, waitMs }: { store: SessionStore; cause: Cause; settleMs: number; waitMs: number }) {
@@ -187,9 +362,10 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
   const stopGuard = useRef(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const above = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
-  const plus = useRef<HTMLButtonElement>(null);
+  const plus = useRef<HTMLButtonElement | null>(null);
   const composing = useRef(false);
   const uploadCount = useRef(0);
   const openUploads = useRef(0);
@@ -229,13 +405,16 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
   else if (uploading) blockedBy = "Waiting for the attachment to upload.";
   else if (text.length > MAX_MESSAGE_CHARS) blockedBy = `This message is over ${MAX_MESSAGE_CHARS.toLocaleString("en-US")} characters. Shorten it to send it.`;
 
-  // Grow with the text, up to a ceiling, then scroll.
+  // Grow with the text, up to a ceiling, then scroll. The ceiling is the box's max-height: 200 px (`max-h-50`), or what
+  // room.ts gives it when the room is short or a request waits.
   useLayoutEffect(() => {
     const el = box.current;
     if (el === null) return;
     el.style.height = "auto";
-    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, MAX_BOX_PX)}px`;
+    if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+
+  const fit = useRoom({ host, stack, above, inner, box }, queue.length > 0, [requestOpen, menu, queue.length, text]);
 
   // Drafts that were not touched for two weeks are dropped when the box opens, and all of them when the device signs out.
   useEffect(() => {
@@ -396,10 +575,6 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
     box.current?.focus();
   };
 
-  // The area above the bar scrolls when the room is short (the keyboard is up, a menu is open). It stays at its bottom, where
-  // the answers are, as its content changes size.
-  useStickToBottom(above);
-
   const note = connectionNote(connection, loaded);
   const steerReason = busyTurn && !steerOk ? "This agent cannot send a message ahead of the queue. A message sent now waits and goes when the reply ends." : null;
   const reason = notice ?? blockedBy ?? (hasContent ? steerReason : null) ?? note;
@@ -435,14 +610,43 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
     [],
   );
 
+  // The attach button sits before the box from `sm` up and on the row under it on a phone. It is drawn in both places, one
+  // of them hidden (display: none), so the keyboard goes through the bar in the order it is on screen at every width: on a
+  // phone the box, attach, the chip, send. Its menu opens in the stack, above the bar, as the send menu does.
+  const attachButton = (where: "wide" | "phone"): ReactNode => (
+    <div className={cx("relative", where === "wide" ? "hidden sm:block" : "sm:hidden")} data-attach={where}>
+      <RoundButton
+        aria-expanded={menu === "attach"}
+        aria-haspopup="menu"
+        disabled={submitting}
+        icon="plus"
+        label="Attach"
+        onClick={(event) => {
+          plus.current = event.currentTarget;
+          setMenu((now) => (now === "attach" ? null : "attach"));
+        }}
+        title="Attach files"
+      />
+    </div>
+  );
+
   return (
     <div ref={host} className="sv-composer-host pointer-events-none absolute inset-0 z-10 flex flex-col justify-end" data-composer="form" data-composer-host>
-      <div ref={stack} className={cx("sv-composer mx-auto flex w-full max-w-3xl flex-col gap-2", menu === "send" ? "max-h-3/4" : "max-h-1/2")}>
-        {/* While the send menu is open it and the bar can use the whole height limit: what is above keeps at least 5 rem (the request's answers),
-            the menu scrolls inside what is left of it, and the stack may stand a little over its limit rather than hide a waiting request. */}
-        <div ref={above} className={cx("flex flex-col gap-2 overflow-y-auto", menu === "send" ? "min-h-20 empty:min-h-0" : "min-h-0")} data-composer-above>
+      <div ref={stack} className="sv-composer mx-auto flex max-h-full w-full max-w-3xl flex-col gap-2">
+        {/* Everything here fits between the top of the view and the keyboard or the home indicator (the host's padding): the
+            stack may take the whole of that room, and room.ts shares it out when it is short (useRoom). A waiting request's
+            answers never shrink; the open tray's list, the request's text, the box and the tray's strip give way, in that
+            order. What still does not fit scrolls: this area is a scroll area anchored at its bottom by layout alone
+            (column-reverse, one child), so the answers are in view at rest and the rest is reached by scrolling, never cut
+            off. A menu opened above the bar takes its room from here, and scrolls when it has too little. */}
+        <div
+          ref={above}
+          className="pointer-events-auto flex min-h-0 flex-col-reverse overflow-y-auto overscroll-contain"
+          data-composer-above
+        >
+          <div ref={inner} className="flex shrink-0 flex-col gap-2">
           {(!persistent && outboxNote !== "") || (kept === "memory" && text !== "") || reason !== null || dropped.length > 0 ? (
-            <div className="flex shrink-0 flex-col gap-1.5">
+            <div className="flex max-h-24 shrink-0 flex-col gap-1.5 overflow-y-auto">
               {!persistent && outboxNote !== "" ? (
                 <p className="sv-glass pointer-events-auto rounded-glass px-3 py-1.5 text-xs text-secondary" data-outbox-note role="status">
                   {asArrived(outboxNote)}
@@ -479,17 +683,24 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
             </div>
           ) : null}
           <Guard message="The queue could not be shown. Queued messages are still sent when the reply ends." part="tray" resetKey={queue}>
-            <QueueTray confirmMs={confirmMs} onKeep={keep} settleMs={settleMs} store={store} />
+            <QueueTray concealed={fit.hideStrip} confirmMs={confirmMs} onKeep={keep} settleMs={settleMs} squeezed={fit.squeezeList} store={store} />
           </Guard>
           <Guard message="This request could not be shown. Answer it in the terminal or on another device." part="dock">
-            <RequestDock confirmMs={confirmMs} scope={sessionKey} settleMs={settleMs} store={store} />
+            <RequestDock confirmMs={confirmMs} queuedHidden={fit.hideStrip ? queue.length : 0} scope={sessionKey} settleMs={settleMs} store={store} />
           </Guard>
+          </div>
         </div>
         {/* In the stack, between what is above the bar and the bar: it does not cover a request that is waiting (the dock
             makes room and stays in view) or the draft (a draft of several lines has its first line level with the button). */}
         {menu === "send" ? (
-          <div className="flex min-h-16 justify-end overflow-y-auto" data-send-menu>
+          <div className="flex min-h-10 items-start justify-end overflow-y-auto" data-send-menu>
             <Menu items={sendItems} label="Send options" onClose={closeMenu} placement="inline" />
+          </div>
+        ) : null}
+        {/* The attach menu too: in the stack, so it covers neither a waiting request's answers nor anything above the view. */}
+        {menu === "attach" ? (
+          <div className="flex min-h-10 items-start justify-start overflow-y-auto" data-attach-menu>
+            <Menu items={attachItems} label="Attach" onClose={closeMenu} placement="inline" />
           </div>
         ) : null}
         <form
@@ -541,27 +752,17 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               ))}
             </ul>
           ) : null}
-          <div className="flex items-end gap-1">
+          {/* One row from `sm` up: attach, the box, the chip, stop, send. On a phone the box takes the whole width on a row of its
+              own, and attach, the chip and stop and send sit on the row under it, in the order a keyboard goes through them. */}
+          <div className="flex flex-wrap items-end gap-1 sm:flex-nowrap">
             <input ref={picker} accept={ACCEPT} aria-label="Choose files to attach" className="hidden" multiple onChange={(event) => addFiles(event.currentTarget.files)} tabIndex={-1} type="file" />
-            <div className="relative">
-              <RoundButton
-                ref={plus}
-                aria-expanded={menu === "attach"}
-                aria-haspopup="menu"
-                disabled={submitting}
-                icon="plus"
-                label="Attach"
-                onClick={() => setMenu((now) => (now === "attach" ? null : "attach"))}
-                title="Attach files"
-              />
-              {menu === "attach" ? <Menu items={attachItems} label="Attach" onClose={closeMenu} placement="above-start" /> : null}
-            </div>
+            {attachButton("wide")}
             <textarea
               ref={box}
               aria-busy={submitting}
               aria-describedby={reason === null ? undefined : reasonId}
               aria-label="Message"
-              className="max-h-50 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm leading-6 placeholder:text-muted focus:outline-none"
+              className={cx("sv-box max-h-50 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm leading-6 placeholder:text-muted focus:outline-none", !fit.compactBar && "max-sm:basis-full max-sm:px-2.5")}
               onChange={(event) => {
                 const value = event.currentTarget.value;
                 update((now) => ({ ...now, text: value }));
@@ -578,7 +779,10 @@ function Form({ store, sessionKey, upload, settleMs, holdMs, confirmMs, chip }: 
               rows={1}
               value={text}
             />
+            {attachButton("phone")}
             {chip}
+            {/* On a phone: pushes stop and send to the right of the row under the box. */}
+            <span aria-hidden="true" className={cx("flex-1 sm:hidden", fit.compactBar && "hidden")} data-bar-spacer />
             {busyTurn ? (
               <RoundButton
                 aria-describedby={stopDisabled && refusalMessage !== null ? reasonId : undefined}

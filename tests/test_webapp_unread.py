@@ -219,6 +219,8 @@ class TestSessionUnread(unittest.TestCase):
 HOOKS_FLOW = r"""
 const calls = [];
 globalThis.SessionUnread = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); } });
+// claude:s1 is open with its history drawn.
+T.chat.readOpen = true;
 document.body = document.createElement('body');
 ids.panel = document.createElement('div');
 document.visibilityState = 'visible';
@@ -255,8 +257,8 @@ return { whileHidden, calls };
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestChatCallsTheReadHooks(ChatScript):
-    """chat.js reaches SessionUnread on open, the row read, live messages
-    on a shown tab, the tab shown again and close."""
+    """chat.js reaches SessionUnread once history drew, on the row read,
+    live messages on a shown tab, the tab shown again and close."""
 
     def test_hooks_are_wired(self):
         out = self.run_js(HOOKS_FLOW)
@@ -266,9 +268,54 @@ class TestChatCallsTheReadHooks(ChatScript):
             ["activity", "claude:s1", 99],      # the hidden one, revealed on show
             ["activity", "claude:s1"],          # the tab shown again
             ["closed", "claude:s1"],
-            ["opened", "claude:s2", 55],        # the list's row, at once
+            ["opened", "claude:s2", 55],        # the list's row, once history drew
             ["seen", "claude:s2", 77],          # the catalog row, once read
         ])
+
+    def test_a_chat_closed_before_any_history_drew_leaves_the_cursor_alone(self):
+        out = self.run_js(HOOKS_FLOW.split("appended(1,")[0] + r"""
+T.chat.readOpen = false;
+const quiet = (e) => { for (const m of ['addEventListener', 'setAttribute', 'removeAttribute']) e[m] ||= () => {}; return e; };
+const stubEl = (id) => { const e = quiet(document.createElement('div')); e.id = id; return e; };
+document.getElementById = (id) => ids[id] || (ids[id] = stubEl(id));
+for (const id in ids) quiet(ids[id]);
+globalThis.Fmt = new Proxy({}, { get: () => () => '' });
+globalThis.Sk = new Proxy({}, { get: () => () => '' });
+globalThis.icon = () => '';
+globalThis.authHeaders = () => ({});
+globalThis.fetch = () => new Promise(() => {});
+// A hub still reading this session answers both opening reads 503.
+globalThis.api = async () => ({ status: 503, data: { error: { code: 'catalog_loading', message: 'still reading' } } });
+await SessionChat.open('claude:s2');
+SessionChat.close();
+return { calls };
+""")
+        self.assertEqual([c[0] for c in out["calls"]], [])
+
+    def test_history_that_draws_on_a_hidden_tab_opens_the_cursor_when_it_shows(self):
+        out = self.run_js(HOOKS_FLOW.split("appended(1,")[0] + r"""
+T.chat.readOpen = false;
+const quiet = (e) => { for (const m of ['addEventListener', 'setAttribute', 'removeAttribute']) e[m] ||= () => {}; return e; };
+const stubEl = (id) => { const e = quiet(document.createElement('div')); e.id = id; return e; };
+document.getElementById = (id) => ids[id] || (ids[id] = stubEl(id));
+for (const id in ids) quiet(ids[id]);
+globalThis.Fmt = new Proxy({}, { get: () => () => '' });
+globalThis.Sk = new Proxy({}, { get: () => () => '' });
+globalThis.icon = () => '';
+globalThis.authHeaders = () => ({});
+globalThis.fetch = () => new Promise(() => {});
+globalThis.api = async (path) => path.startsWith('/v1/sessions?key=')
+  ? { status: 200, data: { sessions: [{ key: 'claude:s2', mirrored: true, last_active_at: 77 }], machines: [] } }
+  : path.includes('/messages') ? { status: 200, data: { messages: [] } } : { status: 404, data: null };
+document.hidden = true; document.visibilityState = 'hidden';
+await SessionChat.open('claude:s2');
+const hidden = calls.map((c) => c[0]);
+document.hidden = false; document.visibilityState = 'visible';
+docListeners.visibilitychange();
+return { hidden, shown: calls.map((c) => c[0]) };
+""")
+        self.assertNotIn("opened", out["hidden"])
+        self.assertEqual(out["shown"].count("opened"), 1)
 
 
 if __name__ == "__main__":

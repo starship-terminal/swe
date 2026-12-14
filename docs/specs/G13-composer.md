@@ -63,8 +63,10 @@ line is never hidden, and a dock that appears moves the content, which keeps
 following the end if the person was there), and "Jump to latest" sits above it.
 The same bar on desktop, centred at the timeline's width (`max-w-3xl`).
 Everything the composer draws is held to half of the space above the keyboard or the home
-indicator (`max-h-1/2` on the stack; the bottom padding is the host's, so the keyboard is not counted in
-the half); the notes, tray and dock scroll inside what is left, and the bar never leaves the screen.
+indicator (`max-h-1/2` on the stack, `max-h-3/4` while a request waits or the send menu is open; the bottom padding is
+the host's, so the keyboard is not counted); the tray's list and the request's text shrink and scroll inside what is left,
+and the bar never leaves the screen. Below the `sm` width the box takes the bar's whole width, with attach, the settings
+chip and stop and send on a row under it (2026-12-13).
 
 **Measurements.** t3code's source is not on this machine (the same as for G12),
 so nothing was read from it. The numbers below are estimated from Kai's
@@ -324,10 +326,12 @@ Cancel to go back." (the tool is named from the call the request asks about, els
 
 **Layout: what the agent writes scrolls, the answers do not.** The dock is a column: its heading (what it is), then the request's text
 (prompt, details, the agent's own choices, "N more options") in an area of its own that scrolls past 10 rem (`max-h-40 overflow-y-auto`), and
-under it the status line, the standing note and the decisions (Allow, Always allow, Deny, Skip). The dock does not shrink below its
-content, so the decisions are never cut, whatever the text holds; when the stack is short (the keyboard is up, the send menu is open) the
-area above the bar scrolls, **anchored at its bottom** (`useStickToBottom`, unless the person has scrolled up to read), where the
-decisions are. The fixed answers are the options whose `kind` the hub gives as `allow`, `always` or `deny`, with `standing` saying that it lasts beyond this request (a standing option that is not a refusal is a lasting grant, "Always allow"; a standing refusal, ACP's `reject_always` (`kind: deny`, `standing: true`), is "Always deny", still a refusal with the refusal's border, and asks twice too: "Press again to always deny", "Pressing again refuses later requests of the same kind for this session"): the hub sets it
+under it the status line, the standing note and the decisions (Allow, Always allow, Deny, Skip). The decisions are never cut,
+whatever the text holds, and nothing depends on a kept scroll position (WebKit on an iPhone lost one, 2026-12-13): when the stack is
+short (a short view, the keyboard up, the tray open, the send menu open) the tray's list shrinks to its strip and the request's text
+shrinks and scrolls, while the heading and the decisions keep their size; should even they not fit, the area above the bar and the
+dock give way at their top (`justify-end`, clipped), never at their bottom. `src/session/screens/layout.mjs` (Chrome) and
+`webkit.swift` (WebKit) check it at 390x600. The fixed answers are the options whose `kind` the hub gives as `allow`, `always` or `deny`, with `standing` saying that it lasts beyond this request (a standing option that is not a refusal is a lasting grant, "Always allow"; a standing refusal, ACP's `reject_always` (`kind: deny`, `standing: true`), is "Always deny", still a refusal with the refusal's border, and asks twice too: "Press again to always deny", "Pressing again refuses later requests of the same kind for this session"): the hub sets it
 for every adapter whatever the agent's own ids and labels are (Claude, Codex and opencode send ids `allow`, `always`, `deny`; an ACP agent sends `o1`..`oN`
 with the meaning in `kind`, `acp.py` mapping `allow_once`, `allow_always`, `reject_once`, `reject_always`). Each is drawn in our own
 word ("Allow", "Always allow", "Deny") with what the agent called it under it (cut to 60 characters on the button, the whole of it, to the label cap, in its tooltip and accessible name), unless that is the same word; when two answers share a kind (Reject once, Reject always) the agent's name is the larger, plain text, since it is what tells them apart, and the small print only when it is alone; at most two
@@ -364,7 +368,7 @@ characters of the prompt are looked at for code spans, which caps its nodes at a
 input is JSON in one `pre` cut the same way, only once opened; the tool name at
 120 characters; an option label at 300 (with an ellipsis); at most 20 options with
 "N more options are not shown. Answer in the terminal."; a queued message at 2000
-characters; at most 20 queued messages. The dock sits in the stack that is held to half of the view, whose scroll is anchored at its bottom, and the request's own text scrolls in 10 rem, so a
+characters; at most 20 queued messages. The dock sits in a stack held to a share of the view, its decisions never shrink, and the request's own text scrolls in 10 rem or less, so a
 long request cannot push the bar or the answers off a phone. A letter that is shown is the
 letter that arrived. Nodes: a request is about 20 whatever its size, plus one
 button per option (at most 20). Each dock, the tray, each queued row and the whole

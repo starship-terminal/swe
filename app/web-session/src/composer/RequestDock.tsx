@@ -169,7 +169,26 @@ function optionsOf(event: RequestEvent): Option[] {
   return event.type === "approval.requested" ? [{ id: "allow", label: "Allow", kind: "allow" }, { id: "deny", label: "Deny", kind: "deny" }] : [];
 }
 
-function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }: { store: SessionStore; scope: string; event: RequestEvent; waiting: number; settleMs: number; confirmMs: number; focusKept: MutableRefObject<boolean> }) {
+function Panel({
+  store,
+  scope,
+  event,
+  waiting,
+  settleMs,
+  confirmMs,
+  focusKept,
+  queuedHidden,
+}: {
+  store: SessionStore;
+  scope: string;
+  event: RequestEvent;
+  waiting: number;
+  settleMs: number;
+  confirmMs: number;
+  focusKept: MutableRefObject<boolean>;
+  /** How many queued messages the tray's hidden strip holds (the room is short): said in the heading. */
+  queuedHidden: number;
+}) {
   const approval = event.type === "approval.requested";
   const [settling, setSettling] = useState(settleMs > 0);
   useEffect(() => {
@@ -299,8 +318,12 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
             {option.standing === true ? (
               // Both texts take the same place, so arming the button changes neither its size nor its row.
               <span className="grid" data-fixed-word>
-                <span className={cx("col-start-1 row-start-1", confirm && "invisible")}>{word}</span>
-                <span aria-hidden={!confirm} className={cx("col-start-1 row-start-1", !confirm && "invisible")}>{confirmText}</span>
+                {/* On a phone the answers share one row and this button gets a share of it: the text not shown then takes no
+                    height (it would wrap to two lines, and make the row taller than its words), only width up to the share. */}
+                <span className={cx("col-start-1 row-start-1", confirm && "invisible max-sm:h-0 max-sm:overflow-hidden")}>{word}</span>
+                <span aria-hidden={!confirm} className={cx("col-start-1 row-start-1", !confirm && "invisible max-sm:h-0 max-sm:overflow-hidden")}>
+                  {confirmText}
+                </span>
               </span>
             ) : (
               <span data-fixed-word>{words}</span>
@@ -319,19 +342,25 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
   return (
     <section
       aria-label={approval ? "Approval needed" : "Question from the agent"}
-      className="sv-enter sv-glass pointer-events-auto flex flex-col rounded-glass px-3.5 py-3 shadow-sm"
+      className="sv-enter sv-glass pointer-events-auto flex shrink-0 flex-col rounded-glass px-3.5 py-3 shadow-sm"
       data-dock={approval ? "approval" : "input"}
+      data-dock-kind={approval ? event.data.kind : "input"}
       data-request-id={event.data.request_id}
       data-request-seq={event.seq}
       ref={section}
       role="group"
     >
-      {/* What it is, then the request's text in an area of its own (it scrolls past 10 rem), then the answers. The dock does not
-          shrink below its content: when the stack is short the area above the bar scrolls, anchored at its bottom, where the answers are. */}
-      <p ref={heading} aria-live="polite" className="flex items-center gap-1.5 text-xs font-medium text-primary focus:outline-none" tabIndex={-1}>
+      {/* What it is, then the request's text in an area of its own (it scrolls past 10 rem, or past what room.ts gives it when
+          the room is short: about a line, or one whole choice, at the least), then the answers, which never shrink. */}
+      <p ref={heading} aria-live="polite" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-primary focus:outline-none" data-dock-heading tabIndex={-1}>
         <StateArrow colour="yellow" />
         {approval ? "Approval needed" : "The agent has a question"}
         {approval || waiting > 0 ? <span className="font-normal text-muted">{`${approval ? ` · ${kind}` : ""}${waiting > 0 ? ` · ${waiting} more waiting` : ""}`}</span> : null}
+        {queuedHidden > 0 ? (
+          <span className="font-normal text-muted" data-queued-hidden>
+            {` · ${queuedHidden} queued`}
+          </span>
+        ) : null}
       </p>
       <div className={cx(own?.area ?? "max-h-40", "overflow-y-auto")} data-dock-text>
         {own !== undefined ? <own.Body text={event.data.prompt} /> : <Clipped className="mt-1.5" text={event.data.prompt} />}
@@ -379,7 +408,9 @@ function Panel({ store, scope, event, waiting, settleMs, confirmMs, focusKept }:
             </button>
           </p>
         ) : null}
-        <div className="mt-1.5 flex flex-wrap gap-2">
+        {/* Up to three answers share one row on a phone (they wrap their words, not the row): two rows of answers cost the
+            room a request needs most when the keyboard is up. More answers (an ACP agent may give six) wrap as before. */}
+        <div className={cx("mt-1.5 flex flex-wrap gap-2", fixed.length + (textQuestion ? 1 : 0) <= 3 && "max-sm:flex-nowrap max-sm:*:min-w-0 max-sm:*:flex-auto")} data-answer-row>
           {fixed.map((entry) => renderAnswer(entry, "fixed"))}
           {textQuestion ? (
             <AnswerButton aria-disabled={blocked ? true : undefined} data-option="skip" onClick={() => !blocked && void press("deny", "Skip this question")} variant="plain">
@@ -414,7 +445,7 @@ function ChoicesInFull({ choices }: { choices: { n: number; text: string }[] }) 
  * ago cannot land on it. The decisions (Allow, Always allow, Deny) are pinned under the request's text, which
  * scrolls above them in its own area with the agent's own choices.
  */
-export function RequestDock({ store, scope, settleMs, confirmMs }: { store: SessionStore; scope: string; settleMs: number; confirmMs: number }) {
+export function RequestDock({ store, scope, settleMs, confirmMs, queuedHidden = 0 }: { store: SessionStore; scope: string; settleMs: number; confirmMs: number; queuedHidden?: number }) {
   const first = useSessionStore(store, (s) => s.session.pending[0]);
   const waiting = useSessionStore(store, (s) => Math.max(0, s.session.pending.length - 1));
   // A request that has ended no longer needs its record. Only once the connection has caught up: before that, and while a replay is still filling `pending` one event at a time, the list is not complete and records for requests that have not arrived yet would go.
@@ -433,7 +464,7 @@ export function RequestDock({ store, scope, settleMs, confirmMs }: { store: Sess
   if (first === undefined) return null;
   return (
     <Guard key={`${epoch}:${first.data.request_id}:${first.seq}`} message="This request could not be shown. Answer it in the terminal or on another device." part="dock">
-      <Panel confirmMs={confirmMs} event={first} focusKept={focusKept} scope={scope} settleMs={settleMs} store={store} waiting={waiting} />
+      <Panel confirmMs={confirmMs} event={first} focusKept={focusKept} queuedHidden={queuedHidden} scope={scope} settleMs={settleMs} store={store} waiting={waiting} />
     </Guard>
   );
 }

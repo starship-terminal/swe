@@ -340,6 +340,254 @@ class TestMirroredChat(unittest.TestCase):
         for unused in ("/queue", "/v1/inbox", "/commands", "stream "):
             self.assertFalse(any(unused in a for a in out), (unused, out))
 
+    def test_a_chat_opened_while_the_hub_is_reading_fills_in_once_it_has(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let reading = true, retry = null;
+            const row = { key: "claude:s1", ownership: "attached", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return reading
+                ? { status: 503, data: { error: { code: "catalog_loading", message: "the hub is still reading its sessions; try again shortly" } } }
+                : { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            // The stream stays connecting: its own retries are not under test.
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms) => { if ([2000, 4000, 8000, 16000].includes(ms)) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            const card = ids['chat-error'];
+            const before = { known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
+              error: card.classList.contains('hidden') ? '' : card.innerHTML, retrying: !!retry,
+              queue: asked.filter((a) => a.includes('/queue')).length };
+            // A dropped connection on the way keeps the retries going.
+            const realApi = globalThis.api;
+            globalThis.api = async (path) => path.startsWith("/v1/sessions?") ? { status: 0, data: null } : realApi(path);
+            const first = retry; retry = null;
+            await first();
+            await tick();
+            let keptOn = !!retry;
+            // So does a 200 whose body couldn't be read, and its note stays.
+            globalThis.api = async (path) => path.startsWith("/v1/sessions?") ? { status: 200, data: null } : realApi(path);
+            const second = retry; retry = null;
+            await second();
+            await tick();
+            keptOn = keptOn && !!retry && !card.classList.contains('hidden') && !T.chat.rowKnown;
+            globalThis.api = realApi;
+            reading = false;
+            await retry();
+            await tick();
+            return { before, keptOn, known: T.chat.rowKnown, placeholder: ids['chat-text'].placeholder,
+              errorHidden: card.classList.contains('hidden'),
+              queue: asked.filter((a) => a.includes('/queue')).length };""")
+        self.assertFalse(out["before"]["known"])
+        self.assertEqual(out["before"]["placeholder"], "Loading…")
+        self.assertIn("still reading its sessions", out["before"]["error"])
+        self.assertTrue(out["before"]["retrying"])
+        self.assertTrue(out["keptOn"])
+        self.assertEqual(out["before"]["queue"], 0)
+        self.assertTrue(out["known"])
+        self.assertEqual(out["placeholder"], "Message the session")
+        self.assertTrue(out["errorHidden"])
+        self.assertEqual(out["queue"], 1)
+
+    def test_a_mirrored_chat_whose_history_met_a_hub_still_reading_reads_it_again(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let history = 0;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return ++history === 1
+                ? { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } }
+                : { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            return { history: asked.filter((a) => a.includes("/messages")).length };""")
+        self.assertEqual(out["history"], 2)
+
+    def test_a_row_retry_that_finds_a_mirror_ends_the_stream_and_reads_the_copy_once(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let reading = true, retry = null, streams = 0;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return reading
+                ? { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } }
+                : { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return reading
+                ? { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } }
+                : { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = (u, opts) => { streams++; return new Promise(() => {}); };
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            const streaming = !!T.chat.stream;
+            reading = false;
+            await retry();
+            await tick();
+            return { streaming, streams, streamAfter: !!T.chat.stream,
+              history: asked.filter((a) => a.includes("/messages")).length };""")
+        self.assertTrue(out["streaming"])
+        self.assertEqual(out["streams"], 1)
+        self.assertFalse(out["streamAfter"])
+        self.assertEqual(out["history"], 2)
+
+    def test_a_mirror_found_after_its_stream_showed_part_of_it_is_redrawn_whole(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let reading = true, retry = null;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            const msg = (seq) => ({ type: "message.appended", seq, data: { kind: "assistant", text: "m" + seq } });
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (reading && (path.includes("/messages") || path.startsWith("/v1/sessions?")))
+                return { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } };
+              if (path.includes("/messages")) return { status: 200, data: { messages: [msg(1), msg(2), msg(3)] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { retry = fn; return 1; } return realTimeout(fn, ms); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            // Enough of an element for a drawn message.
+            const make = document.createElement;
+            document.createElement = (t) => Object.assign(make(t), { insertAdjacentHTML() {}, setAttribute() {},
+              removeAttribute() {}, addEventListener() {}, getAttribute: () => null, closest: () => null,
+              querySelector: () => null, matches: () => false, getBoundingClientRect: () => ({}) });
+            const log = ids['chat-log'], logQsa = log.querySelectorAll;
+            log.querySelectorAll = (sel) => sel.startsWith('details.') ? [] : logQsa(sel);
+            await SessionChat.open("claude:s1");
+            await tick();
+            // The stream showed message 1; 2 and 3 were still queued.
+            T.appendEvent(msg(1));
+            T.chat.seq = 1;
+            reading = false;
+            // The first reread drops its connection: it is read again.
+            let dropped = 0;
+            const realApi = globalThis.api;
+            globalThis.api = async (path) => path.includes("/messages") && !dropped++
+              ? (asked.push(path), { status: 0, data: null }) : realApi(path);
+            await retry();
+            await tick();
+            const again = retry; retry = null;
+            await again();
+            await tick();
+            return { history: asked.filter((a) => a.includes("/messages")).length,
+              seq: T.chat.seq, stream: !!T.chat.stream,
+              shown: ids['chat-log'].children.filter((c) => c.dataset.seq).map((c) => c.dataset.seq) };""")
+        self.assertEqual(out["history"], 3)
+        self.assertEqual(out["seq"], 3)
+        self.assertFalse(out["stream"])
+        # Redrawn whole after the failed try: each message once.
+        self.assertEqual(out["shown"], ["1", "2", "3"])
+
+    def test_a_cached_mirror_retries_its_row_and_its_history_apart(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            let reading = true;
+            const due = [];
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            const loadingAnswer = { status: 503, data: { error: { code: "catalog_loading", message: "still reading" } } };
+            globalThis.api = async (path) => {
+              if (reading && (path.includes("/messages") || path.startsWith("/v1/sessions?"))) return loadingAnswer;
+              if (path.includes("/messages")) return { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            const realTimeout = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+            globalThis.setTimeout = (fn, ms) => { if (ms === 2000) { due.push(fn); return due.length; } return realTimeout(fn, ms); };
+            globalThis.clearTimeout = (id) => { if (typeof id === "number" && id <= due.length) due[id - 1] = null; else realClear(id); };
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            // Opened from a cached Sessions row that already says mirrored.
+            await SessionChat.open("claude:s1", { row });
+            await tick();
+            const pending = due.filter(Boolean).length;
+            reading = false;
+            for (const fn of due.filter(Boolean)) await fn();
+            await tick();
+            return { pending, known: T.chat.rowKnown, errorHidden: ids['chat-error'].classList.contains('hidden') };""")
+        self.assertEqual(out["pending"], 2, "the row retry and the history retry are both due")
+        self.assertTrue(out["known"])
+        self.assertTrue(out["errorHidden"])
+
+    def test_a_mirrored_chat_whose_history_read_was_lost_reads_it_again(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let history = 0;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return ++history === 1
+                ? { status: 0, data: null }
+                : { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            return { history: asked.filter((a) => a.includes("/messages")).length };""")
+        self.assertEqual(out["history"], 2)
+
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
             T.chat.row = { mirrored: true, attachable: true, ownership: "observed" };

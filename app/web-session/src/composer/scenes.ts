@@ -25,7 +25,7 @@ const frame = (key: string, type: string, seq: number, data: unknown, turn = "t1
   ({ v: 2, type, session: key, seq, ts: 1760000100 + seq, turn_id: turn, data }) as unknown as Frame;
 
 /** Typing into the message box the way a person does: the box sees an `input` event. */
-async function type(c: SceneContext, words: string): Promise<void> {
+export async function type(c: SceneContext, words: string): Promise<void> {
   let box: HTMLTextAreaElement | null = null;
   for (let i = 0; i < 50 && box === null; i++) {
     box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
@@ -226,6 +226,20 @@ export async function composerScene(scene: string, c: SceneContext): Promise<boo
             { command_id: "q3", text: "and update the changelog", by: "device-1", mode: "queue" },
             { command_id: "q4", text: "then open the pull request and ask for a review", by: "device-1", mode: "queue" },
             { command_id: "q5", text: "finally tag the release", by: "device-1", mode: "queue" },
+          ],
+        }),
+      );
+      await type(c, "And bump the version");
+      await openTray(c);
+      break;
+    case "composer-approval-queued":
+      // A tool approval waiting with a message queued and the tray open: the answers stay above the bar at 390x600.
+      send(
+        ...queued.slice(0, 3),
+        frame(k, "queue.updated", 15, {
+          items: [
+            { command_id: "q1", text: "then lint it", by: "device-1", mode: "queue" },
+            { command_id: "q2", text: LONG_REPLY, by: "device-2", mode: "queue" },
           ],
         }),
       );

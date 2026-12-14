@@ -260,7 +260,11 @@ struct SessionsResponse: Codable {
     /// loading on the hub. Satellite keys (`…@machine`) never are: the hub
     /// keeps those rows itself.
     func isLoading(_ key: String) -> Bool {
-        let harnesses = loadingHarnesses ?? []
+        Self.isLoading(key, harnesses: loadingHarnesses ?? [])
+    }
+
+    /// `isLoading` against a `loading_harnesses` list kept from a poll.
+    static func isLoading(_ key: String, harnesses: [String]) -> Bool {
         guard !harnesses.isEmpty, !key.contains("@") else { return false }
         if harnesses.contains("*") { return true }
         let harness = key.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""

@@ -158,7 +158,8 @@ struct TaskDetailView: View {
     /// The sessions linked to the task, joined to the catalog's rows:
     /// a tap pushes the chat, a long press offers Unlink. A key the
     /// catalog no longer holds stays listed — the link is real even
-    /// when the row is gone — dimmed, with Unlink still offered.
+    /// when the row is gone — dimmed, with Unlink still offered. One
+    /// the hub hasn't read yet says so instead of reading gone.
     @ViewBuilder private func sessionsSection(_ task: TaskRow) -> some View {
         let keys = task.sessions ?? []
         if !keys.isEmpty || task.linked == true {
@@ -179,12 +180,14 @@ struct TaskDetailView: View {
                             }
                         }
                     } else {
+                        let loading = app.sessionIsLoading(slot.key)
                         HStack(spacing: 12) {
-                            Image(systemName: "questionmark.circle")
+                            Image(systemName: loading ? "hourglass" : "questionmark.circle")
                                 .font(Theme.rowIcon).foregroundStyle(Theme.textMuted).iconColumn(20)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(shortKey(slot.key)).font(Theme.rowTitle).foregroundStyle(Theme.textMuted).lineLimit(1)
-                                Text("No longer in sessions").font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
+                                Text(loading ? "Loading: the hub is still reading its sessions" : "No longer in sessions")
+                                    .font(Theme.caption).foregroundStyle(Theme.textMuted).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
