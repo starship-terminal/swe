@@ -18,8 +18,9 @@ const SessionChat = (() => {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
     // The row is asked for again while the hub hasn't read it yet.
     rowTimer: null, rowTries: 0,
-    // This browser's read cursor follows the chat once history drew.
-    readOpen: false,
+    // This browser's read cursor follows the chat once history drew,
+    // on a shown tab (readPending: drew while hidden).
+    readOpen: false, readPending: false,
     // What the opening history read answered: 503 when the hub was
     // still reading, read again once a row says the chat is mirrored.
     logStatus: 0,
@@ -2439,6 +2440,12 @@ const SessionChat = (() => {
    * chat is open for this browser's read cursor from here. */
   function noteShown() {
     if (chat.readOpen || !chat.key) return;
+    // A hidden tab isn't reading: the cursor opens once it shows.
+    if (document.visibilityState === "hidden") {
+      chat.readPending = true;
+      return;
+    }
+    chat.readPending = false;
     chat.readOpen = true;
     unreadHook("opened", chat.key, chat.row ? chat.row.last_active_at : 0);
   }
@@ -3171,7 +3178,7 @@ const SessionChat = (() => {
     }
     // An attach or detach may have happened behind the cursor as well.
     loadRow(gen);
-    return status;
+    return status === 200 && !data ? 0 : status;
   }
 
   function closeStream() {
@@ -3507,19 +3514,22 @@ const SessionChat = (() => {
    * "mirrored" may have shown part of it and been closed with more still
    * queued: then the log is redrawn whole from the read (resync), so
    * nothing shows twice or goes missing. */
-  function rereadHistory(gen, tries = 0) {
+  function rereadHistory(gen, tries = 0, redraw = false) {
     if (!tries) {
       if (chat.logStatus !== 503) return;
       chat.logStatus = 0;
+      // Decided once: a redraw resets the cursor before it reads, so a
+      // retry judged by the cursor would append what is already shown.
+      redraw = !!chat.seq;
     }
-    (chat.seq ? resync(0) : backfill(gen)).then((status) => {
+    (redraw ? resync(0) : backfill(gen)).then((status) => {
       if (gen !== chat.gen) return;
-      // A dropped connection or a 5xx is read again, on the row's
-      // backoff; close() cancels it.
+      // A dropped connection, an unreadable body (both 0 here) or a 5xx
+      // is read again, on the row's backoff; close() cancels it.
       if (status !== 0 && !(status >= 500)) return;
       clearTimeout(chat.rowTimer);
       chat.rowTimer = setTimeout(() => {
-        if (gen === chat.gen) rereadHistory(gen, tries + 1);
+        if (gen === chat.gen) rereadHistory(gen, tries + 1, redraw);
       }, ROW_RETRY_MS[Math.min(tries, ROW_RETRY_MS.length - 1)]);
     });
   }
@@ -3545,7 +3555,9 @@ const SessionChat = (() => {
     if (status !== 200 || !data) {
       if (loading) loading.outerHTML = isMirrored() ? mirroredEmptyHtml()
         : `<p class="empty" id="chat-loading">${status === 404 ? "No transcript for this session." : "Couldn't load the transcript."}</p>`;
-      return status;
+      // A 200 whose body couldn't be read is a failed read, as a dropped
+      // connection is.
+      return status === 200 ? 0 : status;
     }
     const messages = data.messages || [];
     noteShown();
@@ -3650,6 +3662,7 @@ const SessionChat = (() => {
     closeStream();
     if (chat.key && chat.readOpen) unreadHook("closed", chat.key);
     chat.readOpen = false;
+    chat.readPending = false;
     document.body.classList.remove("chat-open");
     chat.key = null;
     chat.row = null;
@@ -5119,6 +5132,8 @@ const SessionChat = (() => {
     if (chat.key && keyFromHash() !== chat.key) close();
   });
   document.addEventListener("visibilitychange", () => {
+    // History that drew while hidden: read from now.
+    if (document.visibilityState === "visible" && chat.readPending) noteShown();
     if (document.visibilityState === "visible" && chat.key && chat.opened) {
       // Back on the tab: a model switched elsewhere meanwhile shows now,
       // and so do sends another device queued, edited or removed.

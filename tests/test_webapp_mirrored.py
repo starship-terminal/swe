@@ -493,9 +493,17 @@ class TestMirroredChat(unittest.TestCase):
             for (const id in ids) fake(ids[id]);
             document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
             document.body = { classList: { add() {}, remove() {} } };
+            // Enough of an element for a drawn message.
+            const make = document.createElement;
+            document.createElement = (t) => Object.assign(make(t), { insertAdjacentHTML() {}, setAttribute() {},
+              removeAttribute() {}, addEventListener() {}, getAttribute: () => null, closest: () => null,
+              querySelector: () => null, matches: () => false, getBoundingClientRect: () => ({}) });
+            const log = ids['chat-log'], logQsa = log.querySelectorAll;
+            log.querySelectorAll = (sel) => sel.startsWith('details.') ? [] : logQsa(sel);
             await SessionChat.open("claude:s1");
             await tick();
             // The stream showed message 1; 2 and 3 were still queued.
+            T.appendEvent(msg(1));
             T.chat.seq = 1;
             reading = false;
             // The first reread drops its connection: it is read again.
@@ -509,10 +517,13 @@ class TestMirroredChat(unittest.TestCase):
             await again();
             await tick();
             return { history: asked.filter((a) => a.includes("/messages")).length,
-              seq: T.chat.seq, stream: !!T.chat.stream };""")
+              seq: T.chat.seq, stream: !!T.chat.stream,
+              shown: ids['chat-log'].children.filter((c) => c.dataset.seq).map((c) => c.dataset.seq) };""")
         self.assertEqual(out["history"], 3)
         self.assertEqual(out["seq"], 3)
         self.assertFalse(out["stream"])
+        # Redrawn whole after the failed try: each message once.
+        self.assertEqual(out["shown"], ["1", "2", "3"])
 
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
