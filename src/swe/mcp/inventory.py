@@ -149,6 +149,14 @@ def server_inventory(tool_data: dict, include_hub: bool = False) -> list[tuple[d
             entry = seen.setdefault(
                 name, {"raw": raw, "canonical": canonical, "tools": [],
                        "identities": [], "remote": []})
+            if (name == gateway.GATE_NAME and name not in hub
+                    and gateway.is_single_entry(entry["canonical"])
+                    and not gateway.is_single_entry(canonical)):
+                # Prefer a harness's own non-gateway server over swe's entry
+                # so mixed configs stay visible instead of hiding behind
+                # warp-gate's representative URL.
+                entry["raw"] = raw
+                entry["canonical"] = canonical
             entry["tools"].append(tool)
             if canonical.get("url"):
                 entry["remote"].append(tool)

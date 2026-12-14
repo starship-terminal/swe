@@ -117,9 +117,11 @@ class AccessCase(unittest.TestCase):
                   patch.object(gateway, "health_features", create=True,
                                side_effect=lambda port, *a, **k: self.features),
                   patch.object(gateway, "wait_for_reload", create=True,
-                               side_effect=lambda port, token=None: self.waits.append(
-                                   (READ_RULE in self.rules(), dict(self.off())))
-                               or self.reload_answers)):
+                               side_effect=lambda port, token=None: (
+                                   self.waits.append(
+                                       (READ_RULE in self.rules(), dict(self.off())))
+                                   or (bool(self.reload_answers)
+                                       and port == self.hub_data()["gateway"]["port"])))):
             p.start()
             self.addCleanup(p.stop)
         self.write_hub(mode="per_server")
@@ -1634,20 +1636,33 @@ class FailedToggleRulesTest(AccessCase):
             before = snap()
             fmt = type(permissions.format_for(harness))
             apply = fmt.apply
+            orig_save_ledger = permissions.save_ledger
+            orig_save_state = self.cli._save_swe_state
+            fired = False
 
             def broken_apply(fmt_, path, servers, add, remove, ours, apply=apply):
+                nonlocal fired
                 if add or remove:
+                    fired = True
                     raise OSError(28, "No space left on device")
                 return apply(fmt_, path, servers, add, remove, ours)
+
+            def broken_ledger(*args, **kwargs):
+                nonlocal fired
+                fired = True
+                raise OSError(28, "No space left on device")
+
+            def broken_state(*args, **kwargs):
+                nonlocal fired
+                fired = True
+                raise OSError(30, "Read-only file system")
 
             if fails == "rules write":
                 failing = patch.object(fmt, "apply", broken_apply)
             elif fails == "ledger":
-                failing = patch.object(permissions, "save_ledger",
-                                       side_effect=OSError(28, "No space left on device"))
+                failing = patch.object(permissions, "save_ledger", side_effect=broken_ledger)
             else:
-                failing = patch.object(self.cli, "_save_swe_state",
-                                       side_effect=OSError(30, "Read-only file system"))
+                failing = patch.object(self.cli, "_save_swe_state", side_effect=broken_state)
             try:
                 with failing:
                     code, out, err = self.run_cli(verb, "svc", f"--for={harness}", "--json")
@@ -1655,8 +1670,13 @@ class FailedToggleRulesTest(AccessCase):
                 broken.append(f"raised {exc!r}: {label}")
                 continue
             data = json.loads(out)["data"] if out.strip() else {}
-            if harness not in (data.get("failed_in") or []):
-                continue  # nothing it needed failed
+            if not fired:
+                if code != 0 or data.get("failed_in"):
+                    broken.append(f"failed without injected write ({code}, {data}): {label}")
+                continue
+            if code != 1 or data.get("failed_in") != [harness]:
+                broken.append(f"injected failure missing from failed_in ({code}, {data}): {label}")
+                continue
             after = snap()
             for what, b, a in zip(("rules and ledger", "harness file", "off list", "grants"),
                                   before, after):
@@ -1790,6 +1810,186 @@ class EntryHelpersTest(unittest.TestCase):
         self.assertEqual(gateway.single_url(1, "bad name"), "http://127.0.0.1:1/mcp")
         # A per-server URL with the query is still that server's entry.
         self.assertFalse(gateway.is_single_entry({"url": "http://127.0.0.1:1/mcp/api?for=c"}))
+
+
+class RoundSixRegressionTest(AccessCase):
+    """Regressions for PR #2060 round-six findings."""
+
+    def test_mixed_warp_gate_keeps_harness_owned_row_in_both_orders(self):
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=claude"}})
+        self.write("cursor", {"warp-gate": {"command": "node", "args": ["/srv/my-gate.js"]}})
+        row_forward = self.given()["warp-gate"]
+        self.assertEqual(row_forward["transport"], "stdio")
+        self.assertEqual(row_forward["command"], "node")
+        self.assertFalse(gateway.is_single_entry({"url": row_forward.get("url"),
+                                                   "command": row_forward.get("command")}))
+        reversed_map = dict(reversed(list(self.cli.MCP_CONFIG_MAP.items())))
+        with patch.object(self.cli, "MCP_CONFIG_MAP", reversed_map):
+            row_reversed = self.given()["warp-gate"]
+        self.assertEqual(row_reversed["transport"], "stdio")
+        self.assertEqual(row_reversed["command"], "node")
+
+    def test_refused_selector_replacement_keeps_direct_entries(self):
+        self.write_hub(mode="single", services={"svc": {"reads": "ask"}},
+                       off={"cursor": ["svc"], "claude": []})
+        self.write("claude", {
+            "warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"},
+            "svc": {"type": "http", "url": f"http://127.0.0.1:{PORT}/mcp/svc"},
+        })
+        self.sync("--only=api")
+        self.assertIn(READ_RULE, self.rules())
+        self.claude_rules.chmod(stat.S_IRUSR)
+        self.addCleanup(self.claude_rules.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        if os.access(self.claude_rules, os.W_OK):
+            self.skipTest("this runner can write a read-only file")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = self.cli.cmd_sync(["swe", "claude", "--no-interactive", "--no-adopt"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertEqual(self.servers("claude")["warp-gate"], {"url": f"{PLAIN}?for=cursor"})
+        self.assertEqual(self.servers("claude")["svc"],
+                         {"url": f"http://127.0.0.1:{PORT}/mcp/svc"})
+        self.assertIn("warp-gate entry left as it was", out.getvalue())
+
+    def test_failed_sync_keeps_concurrent_and_depended_on_marks(self):
+        # 1. Mark already written by a concurrent sync is never removed on save failure.
+        self.write_hub(mode="single", services={"svc": {"reads": "ask"}})
+        self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+        orig_mark = self.cli._mark_many
+        orig_saver = self.cli.get_tool_saver
+
+        def mark_with_concurrent_svc(names, off):
+            if off and "claude" in names:
+                self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault(
+                    "disabled", {}).setdefault("claude", []).append("svc"))
+            return orig_mark(names, off)
+
+        def fail_claude_save(target):
+            if target != "claude":
+                return orig_saver(target)
+
+            def boom(servers, path):
+                raise OSError(28, "No space left on device")
+            return boom
+
+        with patch.object(self.cli, "_mark_many", side_effect=mark_with_concurrent_svc), \
+                patch.object(self.cli, "get_tool_saver", side_effect=fail_claude_save), \
+                self.assertRaises(OSError):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.cli._sync(["swe", "claude", "--no-interactive", "--no-adopt"], None)
+        self.assertEqual(self.off().get("claude"), ["svc"])
+
+        # 2. If another sync installed a named warp-gate entry before failure cleanup,
+        # _unmark_unused leaves that harness's off marks intact.
+        self.write_hub(mode="single")
+        self.write("claude", {"api": {"url": f"http://127.0.0.1:{PORT}/mcp/api"}})
+
+        def install_entry_then_fail(target):
+            if target != "claude":
+                return orig_saver(target)
+
+            def boom(servers, path):
+                self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=claude"}})
+                raise OSError(28, "No space left on device")
+            return boom
+
+        with patch.object(self.cli, "get_tool_saver", side_effect=install_entry_then_fail), \
+                self.assertRaises(OSError):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.cli._sync(["swe", "claude", "--no-interactive", "--no-adopt"], None)
+        self.assertEqual(self.off().get("claude"), ["docs", "svc"])
+
+    def test_toggle_reads_policy_inside_ledger_lock(self):
+        from swe.mcp import permissions
+
+        self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+        self.go_single(claude=["api", "docs", "svc"])
+        self.assertNotIn(READ_RULE, self.rules())
+        orig_locked = permissions.locked_ledger
+
+        def update_before_lock(*args, **kwargs):
+            self.edit_hub(lambda d: d["gateway"]["services"].update(api={"reads": "ask"}))
+            return orig_locked(*args, **kwargs)
+
+        with patch.object(permissions, "locked_ledger", side_effect=update_before_lock):
+            code, out, err = self.run_cli("disable", "svc", "--for=claude")
+        self.assertEqual(code, 0, err)
+        self.assertIn("svc", self.off().get("claude", []))
+        self.assertNotIn(READ_RULE, self.rules())
+
+    def test_interrupt_during_reload_wait_rolls_back_toggle(self):
+        from swe.mcp import permissions
+
+        self.write_hub(mode="per_server", services={"svc": {"reads": "ask"}})
+        self.go_single(claude=["api", "docs", "svc"])
+        off_before = self.off()
+        cfg_before = self.paths["claude"].read_bytes()
+        rules_before = self.claude_rules.read_bytes() if self.claude_rules.exists() else None
+        ledger_before = permissions.read_ledger()
+
+        with patch.object(gateway, "wait_for_reload", create=True, side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.cli.main(["disable", "svc", "--for=claude"])
+
+        self.assertEqual(self.off(), off_before)
+        self.assertEqual(self.paths["claude"].read_bytes(), cfg_before)
+        rules_after = self.claude_rules.read_bytes() if self.claude_rules.exists() else None
+        self.assertEqual(rules_after, rules_before)
+        self.assertEqual(permissions.read_ledger(), ledger_before)
+
+    def test_enable_cross_harness_withheld_restores_copy_and_already_on_failure_stays_on(self):
+        # 1. Claude's entry names Cursor and Cursor withholds docs: enable docs --for=claude
+        # restores Claude's kept copy instead of dropping the mark without reach.
+        self.write_hub(mode="single", off={"cursor": ["docs"], "claude": ["docs"]})
+        self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault(
+            "disabled_defs", {}).setdefault("claude", {}).update(
+            docs={"command": "node", "args": ["/srv/docs.js"]}))
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        code, out, err = self.run_cli("enable", "docs", "--for=claude", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.servers("claude")["docs"],
+                         {"command": "node", "args": ["/srv/docs.js"]})
+        self.assertEqual(self.off().get("claude", []), [])
+        self.assertEqual(self.off().get("cursor", []), ["docs"])
+
+        # 2. Failed raw restore rolls back the config entry and preserves kept_copy.
+        self.write_hub(mode="single", off={"cursor": ["docs"], "claude": ["docs"]})
+        kept_raw = {"command": "node", "args": ["/srv/docs.js"]}
+        self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault(
+            "disabled_defs", {}).setdefault("claude", {}).update(docs=kept_raw))
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=cursor"}})
+        with patch.object(self.cli, "_save_swe_state",
+                          side_effect=OSError(30, "Read-only file system")):
+            code, out, err = self.run_cli("enable", "docs", "--for=claude", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["data"].get("failed_in"), ["claude"])
+        self.assertNotIn("docs", self.servers("claude"))
+        self.assertEqual(self.off().get("claude"), ["docs"])
+        self.assertEqual(
+            (self.hub_data().get("swe") or {}).get("disabled_defs", {}).get("claude", {}).get("docs"),
+            kept_raw,
+        )
+
+        # 3. Failed enable for an already-on harness preserves its enabled state.
+        from swe.mcp import permissions
+
+        self.write_hub(mode="single", services={"svc": {"reads": "ask"}},
+                       off={"cursor": ["svc"]})
+        self.write("claude", {"warp-gate": {"type": "http", "url": f"{PLAIN}?for=claude"}})
+        self.claude_rules.parent.mkdir(parents=True, exist_ok=True)
+        self.claude_rules.write_text(json.dumps({"permissions": {"allow": [READ_RULE]}}) + "\n")
+        permissions.save_ledger({"claude": [READ_RULE]})
+        self.claude_rules.chmod(stat.S_IRUSR)
+        self.addCleanup(self.claude_rules.chmod, stat.S_IRUSR | stat.S_IWUSR)
+        if os.access(self.claude_rules, os.W_OK):
+            self.skipTest("this runner can write a read-only file")
+
+        code, out, err = self.run_cli("enable", "svc", "--for=claude", "--json")
+        self.assertEqual(code, 1)
+        data = json.loads(out)["data"]
+        self.assertEqual(data.get("failed_in"), ["claude"])
+        self.assertNotIn("svc", self.off().get("claude", []))
 
 
 if __name__ == "__main__":
