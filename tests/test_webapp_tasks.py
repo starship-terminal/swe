@@ -164,6 +164,74 @@ class TestSessionJoin(_Base):
         self.assertTrue(row["linked"])
         self.assertEqual(row["state"], "in_progress")
 
+    def test_a_session_whose_harness_is_unread_reads_loading(self):
+        # A hub that just restarted, or whose claude parser keeps
+        # failing, hasn't listed the key: the row may well exist.
+        tasks_mod.link(self.srv.home, ISSUE_REF,
+                       session_key="claude:elsewhere")
+        tasks_mod.link(self.srv.home, ISSUE_REF, session_key="codex:gone")
+        state = self.srv.state
+        with self._stubs(), patch.object(
+                state, "catalog_loading",
+                side_effect=lambda key: key.startswith("claude:")):
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual(row["session_rows"],
+                         [{"key": "claude:elsewhere", "loading": True},
+                          {"key": "codex:gone", "gone": True}])
+        self.assertTrue(row["linked"])
+
+    def test_the_hubs_own_loading_check_decides(self):
+        # Unstubbed: HubState.catalog_loading into Catalog.unread. A
+        # satellite's key is judged by whether a refresh has landed.
+        for key in ("claude:elsewhere", "codex:gone", "claude:r1@sat1"):
+            tasks_mod.link(self.srv.home, ISSUE_REF, session_key=key)
+        state = self.srv.state
+        state._catalog_running = True
+        self.addCleanup(setattr, state, "_catalog_running", False)
+        state.fresh_catalog = lambda *a, **kw: None
+        self.addCleanup(vars(state).pop, "fresh_catalog", None)
+        self.assertGreater(state.catalog.refreshed_at, 0)
+        state.catalog._never_read = {"claude"}
+        with self._stubs():
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual(row["session_rows"],
+                         [{"key": "claude:elsewhere", "loading": True},
+                          {"key": "codex:gone", "gone": True},
+                          {"key": "claude:r1@sat1", "gone": True}])
+        # Nothing of this machine read yet: every local key loads.
+        state.catalog._never_read = None
+        with self._stubs():
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual([("loading" in r, "gone" in r)
+                          for r in row["session_rows"]],
+                         [(True, False), (True, False), (False, True)])
+
+    def test_loading_is_asked_before_the_rows_are_read(self):
+        # Asked after, a refresh landing in between would leave a row
+        # read before it and a loading answer read after it: gone.
+        tasks_mod.link(self.srv.home, ISSUE_REF,
+                       session_key="claude:elsewhere")
+        state = self.srv.state
+        calls = []
+        real_rows = state.catalog.rows
+
+        def rows():
+            calls.append("rows")
+            return real_rows()
+
+        def loading(key):
+            calls.append("loading")
+            return True
+        with self._stubs(), \
+             patch.object(state.catalog, "rows", side_effect=rows), \
+             patch.object(state, "catalog_loading", side_effect=loading):
+            row = self._task("github:issue:o/r:5")
+        self.assertEqual(row["session_rows"],
+                         [{"key": "claude:elsewhere", "loading": True}])
+        # The join's own read is the last; every loading ask precedes it.
+        self.assertEqual(calls[-1], "rows")
+        self.assertNotIn("rows", calls[calls.index("loading"):-1])
+
     def test_sessions_stay_in_link_order(self):
         tasks_mod.link(self.srv.home, ISSUE_REF,
                        session_key="claude:elsewhere")

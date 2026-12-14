@@ -453,6 +453,18 @@
       // row; one the catalog hasn't listed yet shows on the next read.
     }
     for (const s of t.session_rows || []) {
+      if (s.loading) {
+        // The hub hasn't read this harness since it started: the chat
+        // opens and asks again until the row is there.
+        const busy = page.busy.has("unlink:" + s.key);
+        out.push(`<div class="gh-note">
+          <a class="gh-note-link" href="#/sessions?chat=${encodeURIComponent(s.key)}">${ico("terminal", "gh-muted")}
+            <span class="gh-row-main"><span class="gh-note-title gh-muted">${esc(s.key)}</span>
+            <span class="caption gh-muted">Loading: the hub is still reading its sessions.</span></span></a>
+          <button type="button" class="icon-button gh-note-read${busy ? " spinning" : ""}" data-unlink="${esc(s.key)}"
+            title="Unlink this session" aria-label="Unlink ${esc(s.key)}"${busy ? " disabled" : ""}>${ico(busy ? "running" : "minusCircle")}</button></div>`);
+        continue;
+      }
       if (s.gone) {
         out.push(`<div class="gh-note"><span class="gh-note-link tk-still">
           ${ico("terminal", "gh-muted")}

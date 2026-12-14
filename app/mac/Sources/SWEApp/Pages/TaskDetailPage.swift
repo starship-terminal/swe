@@ -154,7 +154,8 @@ struct TaskDetailPage: View {
     /// The task's linked sessions: a chat on click, an unlink button at
     /// the trailing end. A key the catalog no longer holds stays listed
     /// — the link is real even when the row is gone — dimmed, with
-    /// Unlink still offered.
+    /// Unlink still offered. A key the hub hasn't read yet is dimmed
+    /// too, but still opens its chat.
     @ViewBuilder private func sessionRows(_ task: HubTaskRow) -> some View {
         let rows = task.sessionRows ?? []
         if rows.isEmpty, (task.launchRows ?? []).isEmpty {
@@ -162,7 +163,17 @@ struct TaskDetailPage: View {
                 .font(Theme.caption).foregroundStyle(Theme.textMuted)
         }
         ForEach(rows, id: \.key) { session in
-            if session.gone == true {
+            if session.loading == true {
+                // The hub hasn't read this harness since it started: the
+                // chat opens and asks again until the row is there.
+                SessionRow(icon: { Image(systemName: "terminal")
+                        .foregroundStyle(Theme.textMuted).frame(width: 16, height: 16) },
+                           title: session.key, titleMuted: true,
+                           subtitle: "Loading: the hub is still reading its sessions.",
+                           busy: model.busy.contains("unlink:\(session.key)"),
+                           action: { app.openSessionChat(key: session.key) },
+                           unlink: { unlink(task, key: session.key) })
+            } else if session.gone == true {
                 SessionRow(icon: { Image(systemName: "terminal")
                         .foregroundStyle(Theme.textMuted).frame(width: 16, height: 16) },
                            title: session.key, titleMuted: true,
