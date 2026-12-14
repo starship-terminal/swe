@@ -111,8 +111,9 @@ export function readPosted(scope: string, shown: Shown, now = Date.now()): Poste
   const fromStorage = stored(scope, now)?.get(key);
   const fromMemory = memory.get(scope)?.get(key);
   // The newer of the two: a write that could not reach storage (full, off) leaves an older copy there, and the memory one is the truth,
-  // as with a draft. Another tab's later write is newer than this page's memory.
-  const found = fromStorage === undefined ? fromMemory : fromMemory !== undefined && fromMemory.at > fromStorage.at ? fromMemory : fromStorage;
+  // as with a draft. Another tab's later write is newer than this page's memory. Two writes in the same millisecond (the
+  // record, then its receipt that storage refused) tie: this page's memory holds the later one.
+  const found = fromStorage === undefined ? fromMemory : fromMemory !== undefined && fromMemory.at >= fromStorage.at ? fromMemory : fromStorage;
   if (found === undefined || now - found.at > POSTED_MAX_AGE_MS) return undefined;
   const { at: _at, ...posted } = found;
   return posted;
