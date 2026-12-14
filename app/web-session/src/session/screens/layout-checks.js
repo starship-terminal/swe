@@ -167,6 +167,29 @@ window.__layout = {
     return cell;
   },
 
+  /** Two queued messages open in their editors: the first opened, the keyboard up, then the last one's Edit pressed (the list
+   * scrolled to it, as a person does). The one just opened has the focus and is whole, with its Save and Cancel. */
+  async twoEditors(kb, safe) {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await this.setup("q8-open", "none+edit");
+    document.documentElement.style.setProperty("--keyboard-inset", `${kb}px`);
+    document.documentElement.style.setProperty("--safe-bottom", `${safe}px`);
+    await sleep(140);
+    await this.rest();
+    const list = document.querySelector("[data-tray-list]");
+    if (list !== null) list.scrollTop = list.scrollHeight;
+    await sleep(100);
+    const last = Array.from(document.querySelectorAll("[data-tray] [data-queued]")).at(-1);
+    last?.querySelector("button[aria-label='Edit queued message']")?.click();
+    await sleep(250);
+    await this.rest();
+    const cell = this.cell(Math.max(kb, safe));
+    const open = document.querySelectorAll("[data-tray] [data-queued] textarea").length;
+    if (open !== 2) cell.fails.push(`${open} editors open, not 2`);
+    if (last === undefined || document.activeElement !== last.querySelector("textarea")) cell.fails.push("the focus is not in the editor just opened");
+    return { ...cell, ok: cell.fails.length === 0 };
+  },
+
   /** The grid: the scene each state is built over, and every size, keyboard, home indicator and draft to check it at. */
   GRID: {
     sizes: [[320, 568], [375, 603], [375, 667], [390, 600], [390, 664], [390, 753], [390, 844]],
@@ -304,7 +327,8 @@ window.__layout = {
     const scrolls = above !== null && above.scrollHeight > above.clientHeight + 1;
     const menuOpen = document.querySelector("[data-send-menu], [data-attach-menu]") !== null;
     // A queued message open in its editor, with the focus in it: the person is typing there.
-    const editor = document.querySelector("[data-tray] [data-queued] textarea");
+    // With several open, the one with the focus (the person is typing there), else the first.
+    const editor = document.activeElement?.matches?.("[data-tray] [data-queued] textarea") ? document.activeElement : document.querySelector("[data-tray] [data-queued] textarea");
     const typing = editor !== null && editor.closest("[inert]") === null;
     // B: every answer whole (in D too). With an editor open in a room too short for both (D), the editor comes first and
     // the answers must be reachable by scrolling, which a scroll area holding them is.

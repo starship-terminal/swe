@@ -97,6 +97,16 @@ function Item({
     if (removing) confirmButton.current?.focus();
   }, [removing]);
   const id = item.command_id;
+  // Edit opens the editor in place of the button pressed: the focus goes into it (else it would fall to the page), and the
+  // room keeps this row in view. Not an editor drawn again (the tray reopened): only a press moves the focus.
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const focusEditor = useRef(false);
+  const editOpen = edit !== undefined;
+  useEffect(() => {
+    if (!editOpen || !focusEditor.current) return;
+    focusEditor.current = false;
+    editor.current?.focus({ preventScroll: true });
+  }, [editOpen]);
   // Another device changed this message while it is being edited here: Save would write over it unseen.
   // (A message that already says what the person typed is no change under them: a late echo of their own save.)
   const changedUnder = edit !== undefined && edit.pending !== true && item.text !== edit.original && item.text !== edit.text && item.text !== edit.saved;
@@ -144,7 +154,10 @@ function Item({
               <SentFrom by={item.by} />
             </div>
             {busy !== null ? <Spinner /> : null}
-            <IconButton disabled={!idle || edit?.pending === true} icon="edit" label="Edit queued message" onClick={() => setEdit(id, { text: item.text, original: item.text })} />
+            <IconButton disabled={!idle || edit?.pending === true} icon="edit" label="Edit queued message" onClick={() => {
+                focusEditor.current = true;
+                setEdit(id, { text: item.text, original: item.text });
+              }} />
             <IconButton ref={trash} danger disabled={!idle} icon="trash" label="Remove queued message" onClick={() => setRemoving(true)} />
             {steerEffect !== "next_turn" ? (
               <IconButton ref={more} aria-expanded={menu} aria-haspopup="menu" disabled={!idle} icon="more" label="More for queued message" onClick={() => setMenu((now) => !now)} />
@@ -212,6 +225,7 @@ function Item({
       ) : (
         <>
           <textarea
+            ref={editor}
             aria-label="Edit queued message"
             className="min-h-16 w-full resize-y rounded-field border border-border bg-card px-2 py-1.5 text-sm leading-6 focus:border-interactive focus:outline-none"
             onChange={(event) => setEdit(id, { ...edit, text: event.currentTarget.value })}

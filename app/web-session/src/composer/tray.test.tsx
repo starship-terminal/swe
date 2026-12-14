@@ -112,6 +112,17 @@ describe("the queued tray", () => {
     expect(q(tray(m), "textarea")).toBeNull();
   });
 
+  it("puts the focus in the editor Edit opened, the newest one when two are open", async () => {
+    const m = await withQueue();
+    await feed(m, queue(15, { id: "id1", text: "then lint it" }, { id: "id2", text: "and push" }));
+    const rows = () => all(tray(m), "[data-queued]") as HTMLElement[];
+    await click(q(rows()[0] as HTMLElement, "button[aria-label='Edit queued message']"));
+    expect(document.activeElement).toBe(q(rows()[0] as HTMLElement, "textarea"));
+    await click(q(rows()[1] as HTMLElement, "button[aria-label='Edit queued message']"));
+    expect(document.activeElement).toBe(q(rows()[1] as HTMLElement, "textarea"));
+    expect(all(tray(m), "textarea")).toHaveLength(2); // the first stays open
+  });
+
   it("keeps the editor, with the hub's reason, when a save is refused", async () => {
     const m = await withQueue();
     m.transport.on("/queue", () => ({ status: 409, body: { error: { code: "no_such", message: "that message is no longer queued" } } }), "POST");

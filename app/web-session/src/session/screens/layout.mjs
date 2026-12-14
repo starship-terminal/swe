@@ -69,6 +69,9 @@ export const CHECKS = [
   room("room-choice2-390x844-font20", "none", "choice2", 390, 844, 0, 34, "one", 20),
   room("room-edit-choice6-q8-390x844-kb260", "q8-open", "choice6+edit", 390, 844, 260, 0, "empty"),
   room("room-choice6-font20-320x568-kb260", "none", "choice6", 320, 568, 260, 0, "one", 20),
+  // Two queued messages open in their editors: the one just opened is the one kept whole and focused.
+  { name: "room-two-editors-q8-390x844-kb260", scene: "composer-empty", width: 390, height: 844, run: "twoEditors(260, 0)" },
+  { name: "room-two-editors-q8-375x667-kb336", scene: "composer-empty", width: 375, height: 667, run: "twoEditors(336, 0)" },
 ];
 
 const BASE = process.env.SCREENS_URL ?? "http://localhost:5199/";

@@ -65,6 +65,8 @@ let checks: [Check] = [
     room("room-choice2-390x844-font20", "none", "choice2", 390, 844, 0, 34, "one", font: 20),
     room("room-edit-choice6-q8-390x844-kb260", "q8-open", "choice6+edit", 390, 844, 260, 0, "empty"),
     room("room-choice6-font20-320x568-kb260", "none", "choice6", 320, 568, 260, 0, "one", font: 20),
+    Check(name: "room-two-editors-q8-390x844-kb260", scene: "composer-empty", width: 390, height: 844, run: "twoEditors(260, 0)"),
+    Check(name: "room-two-editors-q8-375x667-kb336", scene: "composer-empty", width: 375, height: 667, run: "twoEditors(336, 0)"),
 ]
 
 /** The scene a room state is built over: the plan ones start from the plan approval (as layout-checks.js's sceneFor). */
@@ -224,7 +226,7 @@ final class Runner: NSObject {
     }
 
     func run(_ check: Check) async {
-        guard await load(check.scene, check.width, check.height, still: check.run.hasPrefix("room(")) else {
+        guard await load(check.scene, check.width, check.height, still: check.run.hasPrefix("room(") || check.run.hasPrefix("twoEditors(")) else {
             print("FAIL \(check.name): the scene was not ready after 10 seconds")
             failed = true
             return

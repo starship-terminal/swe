@@ -125,6 +125,8 @@ function useRoom(
   const revealed = useRef<{ choice: HTMLElement; room: string } | null>(null);
   // The queued row whose editor the person was last in (its id).
   const activeEdit = useRef<string | null>(null);
+  // The rows open in their editors at the last measure (their ids).
+  const openEdits = useRef<Set<string>>(new Set());
   measure.current = () => {
     const host = refs.host.current;
     const stack = refs.stack.current;
@@ -157,15 +159,18 @@ function useRoom(
       stripSeen.current = stripShown;
     }
     // The row being edited, whole, with the list's own padding: what the list keeps whatever else gives way.
-    // With several rows open in their editors, the one the person is in (the focus is in it), else the one they were last in,
-    // else the last opened (the lowest): only that one is kept whole and brought into view; the others stay where they are.
+    // With several rows open in their editors, the one the person is in (the focus is in it), else one just opened, else the
+    // one they were last in, else the lowest: only that one is kept whole and brought into view; the others stay put.
     let editRow: HTMLElement | null = null;
     if (editing && list !== null && list !== undefined) {
       const open = (Array.from(list.querySelectorAll("[data-queued] textarea")) as HTMLElement[]).map((t) => t.closest<HTMLElement>("[data-queued]")).filter((r): r is HTMLElement => r !== null);
       const focused = open.find((r) => r.contains(document.activeElement));
-      editRow = focused ?? open.find((r) => r.getAttribute("data-queued") === activeEdit.current) ?? open.at(-1) ?? null;
+      // One opened since the last measure (its Edit was just pressed) comes before the one remembered.
+      const opened = open.find((r) => !openEdits.current.has(r.getAttribute("data-queued") ?? ""));
+      editRow = focused ?? opened ?? open.find((r) => r.getAttribute("data-queued") === activeEdit.current) ?? open.at(-1) ?? null;
       activeEdit.current = editRow?.getAttribute("data-queued") ?? null;
-    }
+      openEdits.current = new Set(open.map((r) => r.getAttribute("data-queued") ?? ""));
+    } else openEdits.current = new Set();
     const listMin = editRow !== null && list !== null && list !== undefined ? editRow.offsetHeight + parseFloat(getComputedStyle(list).paddingBottom) + parseFloat(getComputedStyle(list).paddingTop) : 0;
     const choice = text?.querySelector<HTMLElement>("[data-choices] [data-option]");
     const choiceEnd = text !== null && text !== undefined && choice !== null && choice !== undefined ? choice.getBoundingClientRect().bottom - text.getBoundingClientRect().top + text.scrollTop + 0.25 * rem : 0;
