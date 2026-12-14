@@ -561,6 +561,33 @@ class TestMirroredChat(unittest.TestCase):
         self.assertTrue(out["known"])
         self.assertTrue(out["errorHidden"])
 
+    def test_a_mirrored_chat_whose_history_read_was_lost_reads_it_again(self):
+        out = self.run_js("""
+            T.chat.key = null; T.chat.rowKnown = false;
+            const asked = [];
+            let history = 0;
+            const row = { key: "claude:s1", mirrored: true, ownership: "observed", last_active_at: 1 };
+            globalThis.api = async (path) => {
+              asked.push(path);
+              if (path.includes("/messages")) return ++history === 1
+                ? { status: 0, data: null }
+                : { status: 200, data: { messages: [] } };
+              if (path.startsWith("/v1/sessions?")) return { status: 200, data: { sessions: [row] } };
+              return { status: 200, data: { sends: [], items: [], commands: [] } };
+            };
+            globalThis.fetch = () => new Promise(() => {});
+            globalThis.authHeaders = () => ({});
+            for (const id of ["panel", "chat-bar", "chat-rail", "chat-announce", "chat-files", "chat-menu", "chat-clip", "chat-file", "chat-composer", "cr-list", "chat-error", "chat-conn", "chat-conn-label"]) ids[id] = el("div");
+            const fake = (e) => Object.assign(e, { addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+              getAttribute: () => null, closest: () => null, getBoundingClientRect: () => ({}) });
+            for (const id in ids) fake(ids[id]);
+            document.getElementById = (id) => ids[id] || (ids[id] = fake(el("div")));
+            document.body = { classList: { add() {}, remove() {} } };
+            await SessionChat.open("claude:s1");
+            await tick();
+            return { history: asked.filter((a) => a.includes("/messages")).length };""")
+        self.assertEqual(out["history"], 2)
+
     def test_attach_does_nothing_for_a_mirrored_session(self):
         out = self.run_js("""
             T.chat.row = { mirrored: true, attachable: true, ownership: "observed" };

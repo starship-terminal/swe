@@ -23,9 +23,9 @@ const SessionChat = (() => {
     // This browser's read cursor follows the chat once history drew,
     // on a shown tab (readPending: drew while hidden).
     readOpen: false, readPending: false,
-    // What the opening history read answered: 503 when the hub was
-    // still reading, read again once a row says the chat is mirrored.
-    logStatus: 0,
+    // The opening history read failed (a hub still reading, a 5xx, a
+    // read lost or unreadable): read again once a row says mirrored.
+    logFailed: false,
     stream: null, retryTimer: null, retries: 0,
     // Events held while a resync reads the transcript again, or null.
     held: null,
@@ -3511,15 +3511,16 @@ const SessionChat = (() => {
   }
 
   /* A mirrored copy has no stream to bring its history in later: when the
-   * opening read met a hub still reading (503), the row having landed
+   * opening read failed (a hub still reading, a 5xx, a read lost in
+   * transit or unreadable), the row having landed
    * means the copy can be read now. A stream started before the row said
    * "mirrored" may have shown part of it and been closed with more still
    * queued: then the log is redrawn whole from the read (resync), so
    * nothing shows twice or goes missing. */
   function rereadHistory(gen, tries = 0, redraw = false) {
     if (!tries) {
-      if (chat.logStatus !== 503) return;
-      chat.logStatus = 0;
+      if (!chat.logFailed) return;
+      chat.logFailed = false;
       // Decided once: a redraw resets the cursor before it reads, so a
       // retry judged by the cursor would append what is already shown.
       redraw = !!chat.seq;
@@ -3618,7 +3619,9 @@ const SessionChat = (() => {
     // already in the row, and one after it comes with the stream.
     const logStatus = await backfill(gen);
     if (gen !== chat.gen) return;
-    chat.logStatus = logStatus;
+    // A hub still reading (503), another 5xx, or a read lost in transit
+    // or unreadable (0): a mirror found later reads its history again.
+    chat.logFailed = logStatus === 0 || logStatus >= 500;
     // A mirrored copy has no approval, send queue or live stream to read.
     let rowStatus = 401, waiting = "";
     if (logStatus !== 401 && rowGiven && !isMirrored()) {
