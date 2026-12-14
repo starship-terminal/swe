@@ -67,19 +67,34 @@ If you juggle more than one AI coding agent you end up with a mess:
 
 ## Features
 
-| Area | What you get |
+<!-- Outline only. Each row gets a demo clip in a second column once the Mac clips are
+     re-recorded as swe. Planned clips, in row order: sessions, search, usage, limits, chat, github, compute, menubar, status, skills, mcp, agentsmd, plugins, swe, reports, remote. -->
+
+| Feature | What you get |
 | --- | --- |
+| **Sessions, every agent** | One list of recent sessions across 16 agents, with tokens and cost on each row. Start or resume one from the list, or straight from your calendar. |
+| **Transcript search** | Transcripts from Claude Code, Codex, Gemini CLI, Copilot, Cursor, Devin, Droid and more are indexed on your machine, so what you asked an agent last month comes back as you type. |
+| **Usage and cost** | Heatmaps, a calendar, charts over time and a live snapshot of tokens and dollars per agent, model and project. API prices are tracked per model, or set your own. |
+| **Limits and accounts** | Quota bars, reset times and plan for every account. Open Claude or Codex as any of them, each in its own window. |
+| **Chat and steer live** | Open a running session, follow its live transcript, and queue or steer the next turn without switching windows. |
+| **GitHub, built in** | Notifications, pull requests, issues, releases and workflow runs for your repos. Merge a PR, re-run a job, or hand the PR to an agent. |
+| **Compute** | CPU, memory, threads and fan speed for what your agents run. Find the MCP servers and dev servers they left behind, and stop them. |
+| **Menu bar and widgets** | Your tightest limit sits in the menu bar. Desktop widgets show usage, the activity heatmap, top models and limits. |
+| **Service status** | Anthropic, OpenAI, GitHub, Cursor and more at a glance. When a provider goes down, the incident shows up in the menu bar. |
+| **Skills everywhere** | Every SKILL.md across your harnesses in one list, linked so each agent sees the same set. See [Skills](#skills). |
+| **MCP sync** | Compare MCP servers across tools, add one once, and sync it to the harnesses with a known MCP config location instead of pasting the same block five times. [Which harnesses](docs/harness-support.md). |
+| **One AGENTS.md** | Write your instructions once, globally or per project. Each harness that reads an instructions file links to it; Copilot and a few others have none yet. [Which harnesses](docs/harness-support.md), and [how it works](docs/instructions.md). |
+| **Plugin explorer** | Every marketplace's plugins in one place. Install, enable and disable them per harness. |
+| **One command: swe** | `swe use cc`, `swe session -i`, `swe list`. Setup finds your agents and API providers on its own, and arguments pass straight through. See [Quick start](#quick-start). |
+| **Session reports** | Daily and weekly write-ups of what your agents did, with a cost preview before anything runs and follow-ups you can launch later. |
+| **Remote control** | A small hub on your machine talks to the iOS and web app over your tailnet. See which sessions are working, waiting or done, steer them, and check limits away from your desk. See [remote control](docs/remote-control.md). |
 | **Registry** | List every AI coding CLI with tags, aliases, versions, and install status |
 | **Launch** | Start any tool by name or alias; extra args pass straight through (`execvp`) |
-| **Sessions** | Unified, time-sorted view of recent sessions across 16 agents + one-command resume |
 | **Models** | Aggregate model usage parsed read-only from each tool's session logs |
-| **Skills** | Discover, list, catalog, symlink, and move skills across harness roots |
-| **MCP sync** | Inspect, compare, validate, and copy MCP servers between tools |
 | **Rate limits** | Remaining quota + reset countdown for starred Codex, Copilot, Claude, Droid, Freebuff, Cursor, and Devin harnesses |
 | **Favourites** | Pin harnesses to the top of `swe list` and opt them into usage polling |
 | **Autocomplete** | Shell tab-completion for zsh, bash, and fish (tool names, aliases, tags, flags) |
 | **Providers** | Manage API keys and metadata for 27 built-in LLM providers, plus your own |
-| **Remote control** | Watch and steer sessions from a phone: hub + web app + iOS app over Tailscale |
 
 Every user-facing feature, where it stands on the CLI, macOS, iOS and web app, and the tests behind it are listed in [FEATURES.md](FEATURES.md).
 

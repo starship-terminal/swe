@@ -61,7 +61,10 @@ struct McpServersPage: View {
                 switch view {
                 case .warpGate:
                     McpWarpGateView(model: app.warpGate,
-                                    showPerHarness: { view = .harnesses })
+                                    showPerHarness: { view = .harnesses },
+                                    openServer: { name in
+                                        if let server = model.server(named: name) { selected = server } else { view = .harnesses }
+                                    })
                         .transition(.opacity)
                 case .harnesses:
                     harnesses.transition(.opacity)

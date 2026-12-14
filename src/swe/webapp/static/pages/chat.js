@@ -16,6 +16,16 @@
 const SessionChat = (() => {
   const chat = {
     key: null, gen: 0, row: null, rowKnown: false, details: null,
+    // The row is asked for again while the hub hasn't read it yet.
+    rowTimer: null, rowTries: 0,
+    // A mirrored copy's history is read again on its own timer.
+    historyTimer: null,
+    // This browser's read cursor follows the chat once history drew,
+    // on a shown tab (readPending: drew while hidden).
+    readOpen: false, readPending: false,
+    // The opening history read failed (a hub still reading, a 5xx, a
+    // read lost or unreadable): read again once a row says mirrored.
+    logFailed: false,
     stream: null, retryTimer: null, retries: 0,
     // Events held while a resync reads the transcript again, or null.
     held: null,
@@ -2079,6 +2089,7 @@ const SessionChat = (() => {
     if (!card) return;
     card.innerHTML = `<p class="error">${esc(message)}</p>`;
     card.classList.remove("hidden");
+    delete card.dataset.rowLoading;
   }
 
   /* ------------------------------------------------------------ ownership */
@@ -2427,10 +2438,25 @@ const SessionChat = (() => {
     } catch { /* best effort */ }
   }
 
+  /* Something of the transcript drew (a message, or an empty one): the
+   * chat is open for this browser's read cursor from here. */
+  function noteShown() {
+    if (chat.readOpen || !chat.key) return;
+    // A hidden tab isn't reading: the cursor opens once it shows.
+    if (document.visibilityState === "hidden") {
+      chat.readPending = true;
+      return;
+    }
+    chat.readPending = false;
+    chat.readOpen = true;
+    unreadHook("opened", chat.key, chat.row ? chat.row.last_active_at : 0);
+  }
+
   function appendEvent(ev, live = true) {
     const stick = live && nearBottom();
     const d = ev.data || {};
     if (ev.type === "message.appended") {
+      noteShown();
       // A final taking its bubble's place swaps in as it is: no arrival.
       // The bubble goes even if the final can't be drawn.
       chat.replacing = !!ev.replaces;
@@ -3102,7 +3128,7 @@ const SessionChat = (() => {
     chat.held = null;
     if (status === 401) {
       gate();
-      return;
+      return status;
     }
     const log = $("chat-log");
     // A failed read leaves the history on screen rather than an error.
@@ -3154,6 +3180,7 @@ const SessionChat = (() => {
     }
     // An attach or detach may have happened behind the cursor as well.
     loadRow(gen);
+    return status === 200 && !data ? 0 : status;
   }
 
   function closeStream() {
@@ -3416,6 +3443,13 @@ const SessionChat = (() => {
     const { status, data, row, machine } = await fetchRow(chat.key);
     if (gen !== chat.gen) return;
     if (status === 401) return status;
+    // A hub that hasn't read this session's harness yet (a restart):
+    // the row comes once it has, so the caller asks again.
+    if (status === 503 && data && data.error && data.error.code === "catalog_loading") {
+      showError("The hub is still reading its sessions. This chat fills in once it has.");
+      $("chat-error").dataset.rowLoading = "1";
+      return "loading";
+    }
     if (status === 404 || (status === 200 && data && !row)) {
       showError("This session isn't in the hub's catalog. It may have ended, or its machine may be offline.");
       return 404;
@@ -3426,11 +3460,82 @@ const SessionChat = (() => {
     }
     chat.row = Object.assign({}, chat.row || {}, row, machine && machine.name ? { machine: machine.name } : {});
     chat.rowKnown = true;
+    const card = $("chat-error");
+    if (card && card.dataset.rowLoading) {
+      card.classList.add("hidden");
+      delete card.dataset.rowLoading;
+    }
     unreadHook("seen", chat.key, row.last_active_at);
     updateOwnership();
     // The folder is known now: absolute page paths become previewable.
     repaintPreviewButtons();
     return 200;
+  }
+
+  /* The row a hub still reading answered `loading` for, asked for again
+   * after 2 s, then 4, 8, 16 and every 30 s while this chat stays open
+   * (the hub gives up on a harness after 10 minutes), through dropped
+   * connections, 5xx answers and unreadable bodies on the way. Once it lands, the
+   * reads the open skipped without it run. A stream reconnect may read
+   * the row first; this still finishes the open. */
+  const ROW_RETRY_MS = [2000, 4000, 8000, 16000, 30000];
+  function retryRowWhileLoading(gen, rowGiven) {
+    clearTimeout(chat.rowTimer);
+    const delay = ROW_RETRY_MS[Math.min(chat.rowTries, ROW_RETRY_MS.length - 1)];
+    chat.rowTries++;
+    chat.rowTimer = setTimeout(async () => {
+      if (gen !== chat.gen) return;
+      const status = await loadRow(gen);
+      if (gen !== chat.gen) return;
+      // A dropped connection, a 5xx, or a 200 whose body couldn't be read
+      // is asked again too; a 4xx is final.
+      const loaded = status === 200 && chat.rowKnown;
+      if (status === "loading" || status === 0 || status >= 500 || (status === 200 && !loaded)) {
+        retryRowWhileLoading(gen, rowGiven);
+        return;
+      }
+      if (!loaded) return;
+      // The row landed: the note a failed retry left in place of the
+      // loading one goes too.
+      $("chat-error").classList.add("hidden");
+      // A copy has no live stream: the one started while the row was
+      // unknown goes, reconnects and all.
+      if (isMirrored()) {
+        closeStream();
+        rereadHistory(gen);
+        return;
+      }
+      if (!rowGiven) warmCommands();
+      loadQueue(gen);
+    }, delay);
+  }
+
+  /* A mirrored copy has no stream to bring its history in later: when the
+   * opening read failed (a hub still reading, a 5xx, a read lost in
+   * transit or unreadable), the row having landed
+   * means the copy can be read now. A stream started before the row said
+   * "mirrored" may have shown part of it and been closed with more still
+   * queued: then the log is redrawn whole from the read (resync), so
+   * nothing shows twice or goes missing. */
+  function rereadHistory(gen, tries = 0, redraw = false) {
+    if (!tries) {
+      if (!chat.logFailed) return;
+      chat.logFailed = false;
+      // Decided once: a redraw resets the cursor before it reads, so a
+      // retry judged by the cursor would append what is already shown.
+      redraw = !!chat.seq;
+    }
+    (redraw ? resync(0) : backfill(gen)).then((status) => {
+      if (gen !== chat.gen) return;
+      // A dropped connection, an unreadable body (both 0 here) or a 5xx
+      // is read again, on the row's backoff; close() cancels it.
+      if (status !== 0 && !(status >= 500)) return;
+      // Its own timer: a row retry may still be due, and must stay.
+      clearTimeout(chat.historyTimer);
+      chat.historyTimer = setTimeout(() => {
+        if (gen === chat.gen) rereadHistory(gen, tries + 1, redraw);
+      }, ROW_RETRY_MS[Math.min(tries, ROW_RETRY_MS.length - 1)]);
+    });
   }
 
   function mirroredEmptyHtml() {
@@ -3454,9 +3559,12 @@ const SessionChat = (() => {
     if (status !== 200 || !data) {
       if (loading) loading.outerHTML = isMirrored() ? mirroredEmptyHtml()
         : `<p class="empty" id="chat-loading">${status === 404 ? "No transcript for this session." : "Couldn't load the transcript."}</p>`;
-      return status;
+      // A 200 whose body couldn't be read is a failed read, as a dropped
+      // connection is.
+      return status === 200 ? 0 : status;
     }
     const messages = data.messages || [];
+    noteShown();
     for (const ev of messages) appendSafely(ev, false);
     if (messages.length) remember(messages[messages.length - 1].seq);
     else if (loading) loading.outerHTML = isMirrored() ? mirroredEmptyHtml() : '<p class="empty" id="chat-loading">No messages yet.</p>';
@@ -3471,8 +3579,10 @@ const SessionChat = (() => {
     chat.retries = 0;
     chat.details = opts.details || null;
     chat.row = opts.row ? Object.assign({}, opts.row) : null;
-    // This browser's read cursor (#1439): now, and as replies arrive.
-    unreadHook("opened", key, chat.row ? chat.row.last_active_at : 0);
+    // This browser's read cursor (#1439) starts once history draws
+    // (noteShown), not now: a chat closed while the hub was still
+    // reading it showed nothing, and leaves the hub's cursor alone.
+    chat.readOpen = false;
     chat.rowKnown = false;
     chat.awaitingReply = false;
     chat.seq = 0;
@@ -3509,6 +3619,9 @@ const SessionChat = (() => {
     // already in the row, and one after it comes with the stream.
     const logStatus = await backfill(gen);
     if (gen !== chat.gen) return;
+    // A hub still reading (503), another 5xx, or a read lost in transit
+    // or unreadable (0): a mirror found later reads its history again.
+    chat.logFailed = logStatus === 0 || logStatus >= 500;
     // A mirrored copy has no approval, send queue or live stream to read.
     let rowStatus = 401, waiting = "";
     if (logStatus !== 401 && rowGiven && !isMirrored()) {
@@ -3527,7 +3640,11 @@ const SessionChat = (() => {
       return;
     }
     if (rowStatus === 404) { setConn("err"); return; }
-    if (isMirrored()) return;
+    if (rowStatus === "loading") {
+      chat.rowTries = 0;
+      retryRowWhileLoading(gen, rowGiven);
+    }
+    if (isMirrored()) { rereadHistory(gen); return; }
     // The stream starts after the last message backfill showed, so an
     // approval asked or a result reported since is replayed into view. A
     // waiting approval may be older than that message: then the stream
@@ -3545,9 +3662,15 @@ const SessionChat = (() => {
 
   function close() {
     chat.gen++;
+    clearTimeout(chat.rowTimer);
+    chat.rowTimer = null;
+    clearTimeout(chat.historyTimer);
+    chat.historyTimer = null;
     chat.held = null;
     closeStream();
-    if (chat.key) unreadHook("closed", chat.key);
+    if (chat.key && chat.readOpen) unreadHook("closed", chat.key);
+    chat.readOpen = false;
+    chat.readPending = false;
     document.body.classList.remove("chat-open");
     chat.key = null;
     chat.row = null;
@@ -5037,6 +5160,9 @@ const SessionChat = (() => {
         openStream(chat.gen, resumeSeq());
       }
     }
+    // History that drew while hidden is read from now, after what was
+    // waiting has been put on screen above.
+    if (document.visibilityState === "visible" && chat.readPending) noteShown();
   });
 
   return {

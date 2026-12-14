@@ -152,11 +152,15 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
     /// The host of the URL the hub entry is reached at, which swe adds;
     /// nil for a command.
     public let host: String?
+    /// `once` or `per_session`: how many copies warp-gate runs (its G23).
+    /// swe passes the field through; nil from a warp-gate before G23, which
+    /// the page reads as no tag.
+    public let runs: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, description, category, source, on, gateable, whyNot, state, error, tools
         case toolsUnlisted, indexedAt, expose, keys, calls, callErrors, lastCall, dir, icon
-        case reads, writes, signedIn, signedInAt, kind, auth, developer, homepage, host
+        case reads, writes, signedIn, signedInAt, kind, auth, developer, homepage, host, runs
     }
 
     public init(id: String, title: String? = nil, description: String = "", category: String = "other",
@@ -166,7 +170,7 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                 calls: Int = 0, callErrors: Int = 0, lastCall: String? = nil, dir: String? = nil,
                 icon: String? = nil, reads: String? = nil, writes: String? = nil, signedIn: Bool? = nil,
                 signedInAt: Int? = nil, kind: String? = nil, auth: String? = nil, developer: String? = nil,
-                homepage: String? = nil, host: String? = nil) {
+                homepage: String? = nil, host: String? = nil, runs: String? = nil) {
         self.id = id
         self.title = title ?? id
         self.description = description
@@ -196,6 +200,7 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
         self.developer = developer
         self.homepage = homepage
         self.host = host
+        self.runs = runs
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,8 +235,11 @@ public struct WarpGateService: Decodable, Sendable, Equatable, Identifiable {
                   signedIn: optional(Bool.self, .signedIn), signedInAt: optional(Int.self, .signedInAt),
                   kind: optional(String.self, .kind), auth: optional(String.self, .auth),
                   developer: optional(String.self, .developer), homepage: optional(String.self, .homepage),
-                  host: optional(String.self, .host))
+                  host: optional(String.self, .host), runs: optional(String.self, .runs))
     }
+
+    /// warp-gate starts one copy of it for each session that calls it.
+    public var runsPerSession: Bool { runs == "per_session" }
 
     public var isBuiltIn: Bool { source == "builtin" }
     /// The key names with no value stored.
@@ -541,7 +549,10 @@ public struct WarpGateCustomService: Equatable, Sendable {
     public var commandLine = ""
     /// Key names, separated by commas or spaces.
     public var keys = ""
-    /// "Keeps state per session, so don't share it".
+    /// "Keeps state per session, so don't share it". Unticked by default,
+    /// so the untouched form shares the service. Ticked by default, meaning
+    /// behind the gate with one instance per session, waits for
+    /// `swe mcp gateway share` to pass warp-gate's `runs` value.
     public var stateful = false
 
     public init(name: String = "", commandLine: String = "", keys: String = "", stateful: Bool = false) {
@@ -895,6 +906,215 @@ public struct WarpGateBoard: Equatable, Sendable {
     }
 }
 
+// MARK: - The gateway pane's sections
+
+/// Where a service runs: started with a command on this machine, or
+/// reached at a URL.
+public enum WarpGateSide: String, CaseIterable, Sendable, Identifiable {
+    case local, remote
+
+    public var id: String { rawValue }
+    public var title: String { self == .local ? "Local" : "Remote" }
+
+    /// The icon button on a catalogue entry that is not in the hub yet:
+    /// Install pulls and builds the code, Connect reaches the vendor's URL.
+    public var addWord: String { self == .local ? "Install" : "Connect" }
+
+    /// A service in the hub is on the side its hub entry says (a URL is
+    /// remote, a command local); `hubRemote` is nil when the server list
+    /// does not hold it, and then its own row decides: a host, or the
+    /// catalogue's "hosted".
+    public static func of(_ service: WarpGateService, hubRemote: Bool?) -> WarpGateSide {
+        if let hubRemote { return hubRemote ? .remote : .local }
+        return service.host != nil || service.kind == "hosted" ? .remote : .local
+    }
+
+    /// A catalogue entry is on the side of its `kind`: hosted ones are
+    /// reached at the vendor's URL, built and manual ones start a command.
+    public static func of(_ entry: WarpGateCatalogueEntry) -> WarpGateSide {
+        entry.kind == "hosted" ? .remote : .local
+    }
+}
+
+/// One ruled row of a section: a service in the hub, or a catalogue entry
+/// that is not in the hub yet.
+public struct WarpGateRow: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable {
+        case service(WarpGateService)
+        case entry(WarpGateCatalogueEntry)
+    }
+
+    public let kind: Kind
+
+    public init(kind: Kind) { self.kind = kind }
+
+    public var id: String {
+        switch kind {
+        case .service(let service): "service:\(service.id)"
+        case .entry(let entry): "entry:\(entry.id)"
+        }
+    }
+}
+
+/// The gateway pane's Local, Remote and Own copies sections for one
+/// filter. In each of the first two the services that are on come first,
+/// then hub services that are off, then catalogue entries not added yet.
+public struct WarpGateSections: Equatable, Sendable {
+    public let local: [WarpGateRow]
+    public let remote: [WarpGateRow]
+    /// Servers that cannot go behind the gate, each with its reason.
+    public let ownCopies: [WarpGateService]
+
+    /// A section shows this many rows before it folds.
+    public static let foldAfter = 10
+
+    public func rows(_ side: WarpGateSide) -> [WarpGateRow] {
+        side == .local ? local : remote
+    }
+
+    /// The rows a section shows and how many its fold hides. Nothing folds
+    /// under a filter, so a search never hides its own matches.
+    public static func fold(_ rows: [WarpGateRow], expanded: Bool, filtering: Bool)
+        -> (shown: [WarpGateRow], hidden: Int) {
+        guard !expanded, !filtering, rows.count > foldAfter else { return (rows, 0) }
+        return (Array(rows.prefix(foldAfter)), rows.count - foldAfter)
+    }
+
+    /// The count a section's title carries: every row it lists.
+    public func count(_ side: WarpGateSide) -> Int { rows(side).count }
+}
+
+extension WarpGateBoard {
+    /// The board's regions as the pane's sections. `hubRemote` says, by
+    /// server name, whether the hub entry is a URL, from the server list the
+    /// page already loads.
+    public func sections(hubRemote: [String: Bool] = [:]) -> WarpGateSections {
+        var local: [WarpGateRow] = []
+        var remote: [WarpGateRow] = []
+        func place(_ row: WarpGateRow, _ side: WarpGateSide) {
+            if side == .local { local.append(row) } else { remote.append(row) }
+        }
+        // Services on first, then the hub's off ones, then the catalogue.
+        for service in on + available {
+            place(WarpGateRow(kind: .service(service)), .of(service, hubRemote: hubRemote[service.id]))
+        }
+        for entry in catalogue { place(WarpGateRow(kind: .entry(entry)), .of(entry)) }
+        return WarpGateSections(local: local, remote: remote, ownCopies: perHarness)
+    }
+}
+
+/// One harness's button in the gateway strip: whether it goes through the
+/// gate, in words for the hover tip and for VoiceOver.
+public struct WarpGateHarnessButton: Equatable, Sendable, Identifiable {
+    public enum State: Equatable, Sendable {
+        /// Its file holds the `warp-gate` entry.
+        case through
+        /// One entry per harness is in use and this harness does not hold it.
+        case canConnect
+        /// No one-entry mode yet: it would get the entry.
+        case wouldConnect
+        /// Switched off for the gate.
+        case switchedOff
+        /// It cannot hold the entry: the reason, in the page's words.
+        case cannot(String)
+    }
+
+    public let harness: String
+    public let state: State
+
+    public var id: String { harness }
+    public var name: String { HarnessMark(harness).name }
+    public var goesThrough: Bool { state == .through }
+
+    /// A harness that cannot is dimmed.
+    public var dimmed: Bool {
+        if case .cannot = state { return true }
+        return false
+    }
+
+    /// What a click does: connect (true), disconnect (false), or nothing.
+    public var click: Bool? {
+        switch state {
+        case .through: false
+        case .canConnect: true
+        default: nil
+        }
+    }
+
+    /// The state in a few words, after the harness's name.
+    public var stateWords: String {
+        switch state {
+        case .through: "through Warp-Gate"
+        case .canConnect: "not through Warp-Gate"
+        case .wouldConnect: "would connect with one entry per harness"
+        case .switchedOff: "switched off for Warp-Gate"
+        case .cannot(let reason): "cannot connect: \(reason.prefix(1).lowercased() + reason.dropFirst())"
+        }
+    }
+
+    /// What the strip is doing while the button is drawn.
+    public enum Write: Equatable, Sendable {
+        case idle
+        /// Another change runs: a click waits for it.
+        case waiting
+        /// This harness's connect or disconnect runs.
+        case inFlight
+        /// The last read of the services failed, so what the button shows
+        /// may be out of date and a click does nothing until it is read again.
+        case unavailable
+    }
+
+    private func inFlightWord() -> String { click == false ? "disconnecting" : "connecting" }
+
+    /// The hover tip: the name and the state, and what a click does.
+    public func tip(while write: Write) -> String {
+        switch (write, state) {
+        case (.inFlight, _): return "\(name): \(inFlightWord()) \u{2026}"
+        case (.waiting, .through), (.waiting, .canConnect):
+            return "\(name): \(stateWords). Another change is running. Try again when it is done."
+        case (.unavailable, .through), (.unavailable, .canConnect):
+            return "\(name): \(stateWords), as last read. Retry reading Warp-Gate to change it."
+        case (_, .through): return "\(name): \(stateWords). Click to disconnect."
+        case (_, .canConnect): return "\(name): \(stateWords). Click to connect."
+        default: return "\(name): \(stateWords)."
+        }
+    }
+
+    public var tip: String { tip(while: .idle) }
+
+    public func accessibilityLabel(while write: Write) -> String {
+        write == .inFlight ? "\(name), \(inFlightWord())" : "\(name), \(stateWords)"
+    }
+
+    public var accessibilityLabel: String { accessibilityLabel(while: .idle) }
+
+    public func accessibilityHint(while write: Write) -> String? {
+        switch (write, click) {
+        case (.inFlight, _): return nil
+        case (.waiting, _?): return "Waits for the change that is running"
+        case (.unavailable, _): return nil
+        case (_, false?): return "Disconnects it from Warp-Gate"
+        case (_, true?): return "Connects it to Warp-Gate"
+        default: return nil
+        }
+    }
+
+    public var accessibilityHint: String? { accessibilityHint(while: .idle) }
+
+    /// `single` is whether the gateway is on with one entry per harness:
+    /// only then does a harness file hold the entry and can a click change it.
+    public static func of(_ row: WarpGateConnection, single: Bool) -> WarpGateHarnessButton {
+        let state: State = switch WarpGateConnectRow.of(row, single: single) {
+        case .connected: .through
+        case .canConnect: .canConnect
+        case .wouldConnect: .wouldConnect
+        case .wouldNotConnect: .switchedOff
+        case .unsupported(let reason): .cannot(reason)
+        }
+        return WarpGateHarnessButton(harness: row.harness, state: state)
+    }
+}
+
 /// One row of the Connect harnesses sheet.
 public enum WarpGateConnectRow: Equatable, Sendable {
     /// The harness holds the entry. Offers Disconnect.
@@ -1133,6 +1353,13 @@ public enum WarpGateShareStep: Equatable, Sendable {
         "Off. Not added to your harnesses until you save \(missingKeys.joined(separator: ", "))."
     }
 
+    /// The note above is still true: the service is off and a key it needs
+    /// has no value. Saving the key, or turning the service on from its
+    /// sheet, ends it without the row having to be told.
+    public static func offNoteApplies(on: Bool, missingKeys: [String]) -> Bool {
+        !on && !missingKeys.isEmpty
+    }
+
     public var note: String {
         switch self {
         case .direct(let note): note
@@ -1267,12 +1494,16 @@ extension SweClient {
     /// The sync of one hub server into `harnesses` (every harness when
     /// empty), replacing the entry each holds. See `gatewaySync(dryRun:)`
     /// for `assuming`.
+    ///
+    /// Each sync here is read with `allowFailure`: a run that finished and
+    /// left an allow rule it should have taken out exits 1 with its report,
+    /// which names the rule file (`permissions.unwritable`).
     public func gatewaySync(server: String, harnesses: [String], dryRun: Bool,
                             assuming: [String] = []) async throws -> McpSyncReport {
         var args = ["mcp", "sync", McpServer.hubSource] + (harnesses.isEmpty ? ["--all"] : harnesses)
         args += ["--only=" + McpServer.onlyPattern(for: server), "--force", "--no-adopt"]
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 
     /// The hub sync that follows a gateway change, across every harness.
@@ -1283,7 +1514,7 @@ extension SweClient {
     public func gatewaySync(dryRun: Bool, assuming: [String] = []) async throws -> McpSyncReport {
         var args = ["mcp", "sync", McpServer.hubSource, "--all", "--force", "--no-adopt"]
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 
     /// The sync a gateway change owes: the gateway's own entries in every
@@ -1296,7 +1527,7 @@ extension SweClient {
         var args = ["mcp", "sync", McpServer.hubSource, "--all", "--gateway-only"]
         if let server { args += ["--only=" + McpServer.onlyPattern(for: server)] }
         if dryRun { args += ["--dry-run"] + assuming }
-        return try await call(args + ["--no-interactive", "--json"], timeout: .seconds(120))
+        return try await call(args + ["--no-interactive", "--json"], allowFailure: true, timeout: .seconds(120))
     }
 }
 
@@ -1525,9 +1756,8 @@ public final class WarpGateModel {
                 let stuck = report?.targets.filter { $0.permissions?.unwritable != nil } ?? []
                 if !stuck.isEmpty {
                     await load(swe: swe)
-                    throw WarpGateFailure(message: stuck.map {
-                        "\(HarnessMark($0.name).name) could not write its allow rules in \($0.permissions?.unwritable ?? "")."
-                    }.joined(separator: " ") + " Make the file writable, then finish the sync.")
+                    throw WarpGateFailure(message: stuck.map(Self.stuckRules).joined(separator: " ")
+                                          + " Make the file writable, then finish the sync.")
                 }
                 owed = nil
             }
@@ -1540,6 +1770,17 @@ public final class WarpGateModel {
             await load(swe: swe)
             throw error
         }
+    }
+
+    /// What to say of a harness whose rule file a sync could not write:
+    /// the file, and any rule the sync should have taken out, which still
+    /// lets its tools run without a prompt.
+    static func stuckRules(_ target: McpSyncReport.Target) -> String {
+        let name = HarnessMark(target.name).name
+        let said = "\(name) could not write its allow rules in \(target.permissions?.unwritable ?? "")."
+        guard let left = target.permissions?.removed, !left.isEmpty else { return said }
+        // "May": a file that could not be read may no longer hold them.
+        return said + " May still be allowed without a prompt: \(left.joined(separator: ", "))."
     }
 
     /// Shares or unshares a service where no harness file has to change.

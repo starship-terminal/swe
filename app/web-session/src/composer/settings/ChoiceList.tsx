@@ -3,7 +3,7 @@ import { useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } 
 import type { OptionView, SessionStore } from "../../core";
 import { cx, Icon, Spinner } from "../../ui";
 import type { Presses } from "../press";
-import { CHOICES_READ, filterChoices, ROWS_SHOWN, shown, type Choice, type ChoiceList as Read, NAME_CHARS } from "./choices";
+import { CHOICES_READ, filterChoices, offList, ROWS_SHOWN, shown, type Choice, type ChoiceList as Read, NAME_CHARS } from "./choices";
 import { Notes } from "./Notes";
 import { pickOption, type ChangeName } from "./pick";
 
@@ -68,7 +68,7 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
     const found = list.list.find((entry) => entry.id === view.value);
     if (found !== undefined) rows = [found, ...rows.slice(0, ROWS_SHOWN - 1)];
   }
-  const offList = !searching && view.value !== "" && !list.list.some((entry) => entry.id === view.value);
+  const notListed = !searching && offList(view.value, list);
   const hidden = Math.max(0, matches.length - ROWS_SHOWN);
   const inForce = rows.findIndex((row) => row.id === view.value);
   const tabbable = Math.min(active ?? Math.max(0, inForce), Math.max(0, rows.length - 1));
@@ -89,7 +89,7 @@ export function ChoiceList({ store, name, noun, view, list, query, presses, read
   return (
     <div data-choices={name}>
       <ul aria-disabled={!view.canChange} aria-label={label} className="flex flex-col overflow-hidden rounded-glass border border-border bg-subtle" onKeyDown={onKeyDown} role="listbox">
-        {offList ? (
+        {notListed ? (
           <li className="border-b border-divider last:border-b-0" role="presentation">
             <div aria-selected="true" className="flex items-start gap-2 px-3 py-2.5 text-sm" data-choice-off-list role="option">
               <span className="flex min-w-0 flex-1 flex-col">

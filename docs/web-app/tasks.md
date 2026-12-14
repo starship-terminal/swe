@@ -48,7 +48,11 @@ The joins, always present:
   `machine` is its name joined from `machines.json`, the same join
   `/v1/app/sessions` makes. A key the catalog no longer lists answers
   `{"key", "gone": true}` — it still counts as linked and the row shows
-  the key as its title.
+  the key as its title. A key missing while the hub hasn't read its
+  harness yet (it just restarted, or that harness's parser has failed
+  on every read, for up to 10 minutes) answers `{"key", "loading":
+  true}` instead: the session may well exist, so the row still opens
+  its chat, which asks again until the row is there.
 - `launch_rows`: each id in `launches` joined against the hub's live
   launch table: `{id, state (pending|started|failed|untracked),
   harness, note, key, cwd, machine}`. A launch the hub forgot (TTL, or a
@@ -122,7 +126,8 @@ and Closed, muted, and a state the ladder doesn't know sits on Open, as
 PR card when the task has one. A session row deep-links into the chat
 (`#/sessions?chat=<key>`) and carries an unlink button
 (`DELETE /v1/sessions/{key}/task` with the task's ref); a `gone` row is
-the key alone. A pending launch shows as its own row — "Starting <h>…"
+the key alone, and a `loading` row is the key, dimmed, still linking to
+its chat. A pending launch shows as its own row — "Starting <h>…"
 with the launch's note — so a session that is on its way is visible
 before adoption lands, and a failed or untracked launch says so. The PR
 card deep-links into the Repositories page's PR sheet

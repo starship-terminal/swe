@@ -243,17 +243,20 @@ describe("what the bar says after a press", () => {
     await afterSettle();
     await click(continueButton(m));
     expect(text(q(m.el, '[role="alert"]'))).toBe("gemini has no structured session protocol SWE can drive.");
-    expect(barText(m)).toContain("keeper_only");
+    // The code is for tests and tools, not for the person: it is on the alert as data, not in the words.
+    expect(barText(m)).not.toContain("keeper_only");
+    expect(q(m.el, "[data-refusal-code]")?.getAttribute("data-refusal-code")).toBe("keeper_only");
   });
 
-  it("shows the hub's refusal as sent, its code, and a Try again", async () => {
+  it("shows the hub's refusal as sent, its code as data only, and a Try again", async () => {
     const m = mounted();
     m.transport.on("/control", () => ({ status: 409, body: { error: { code: "session_in_use", message: "claude still has this session open in a terminal (pid 4242); quit it there, then continue here" } } }), "POST");
     await showRow(m, ROWS.terminal());
     await afterSettle();
     await click(continueButton(m));
     expect(text(q(m.el, '[role="alert"]'))).toBe("claude still has this session open in a terminal (pid 4242); quit it there, then continue here.");
-    expect(barText(m)).toContain("session_in_use");
+    expect(barText(m)).not.toContain("session_in_use");
+    expect(q(m.el, "[data-refusal-code]")?.getAttribute("data-refusal-code")).toBe("session_in_use");
     expect(continueButton(m)?.textContent).toBe("Try again");
     await afterSettle();
     expect(isOff(continueButton(m))).toBe(false);

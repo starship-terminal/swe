@@ -111,14 +111,32 @@ describe("the chip", () => {
     expect(chip(m)?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("has a short name for a phone while no reply runs, and none while one does; its accessible name is the whole name", async () => {
+  it("has a short name for a phone, also while a reply runs (it has the row under the box); its accessible name is the whole name", async () => {
     const m = await session();
     expect(text(q(m.el, "[data-chip-short]"))).toBe("Claude Sonnet");
     expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: Claude Sonnet 5.5");
     await feed(m, frame("turn.started", 530, {}, { turn_id: "tz" }));
-    expect(q(m.el, "[data-chip-short]")).toBeNull();
+    expect(text(q(m.el, "[data-chip-short]"))).toBe("Claude Sonnet");
     expect(text(q(m.el, "[data-chip-name]"))).toBe("Claude Sonnet 5.5");
     expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: Claude Sonnet 5.5");
+  });
+
+  it("says plan mode is on, before the model, in its words and its accessible name", async () => {
+    const m = await session({ model: { value: "haiku", choices: CHOICES }, plan: { value: true } });
+    expect(q(m.el, "[data-chip-plan]")).not.toBeNull();
+    expect(text(q(m.el, "[data-chip-plan]"))).toBe("Plan");
+    expect(text(chip(m))).toMatch(/^Plan.*Claude Haiku/);
+    expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: plan mode on, Claude Haiku 5.5");
+    // Off: nothing of it on the chip.
+    await feed(m, frame("session.options", 502, optionsData({ model: { value: "haiku", choices: CHOICES }, plan: { value: false } })));
+    expect(q(m.el, "[data-chip-plan]")).toBeNull();
+    expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: Claude Haiku 5.5");
+  });
+
+  it("says plan mode is on with no model named", async () => {
+    const m = await session({ plan: { value: true } });
+    expect(text(q(m.el, "[data-chip-plan]"))).toBe("Plan");
+    expect(chip(m)?.getAttribute("aria-label")).toBe("Session settings: plan mode on");
   });
 
   it("cuts the short name to two words and an ellipsis", () => {
@@ -331,6 +349,18 @@ describe("the sheet", () => {
     await open(m);
     expect(text(q(m.el, "[data-choice-off-list]"))).toContain("mystery");
     expect(all(m.el, '[role="option"][aria-selected="true"]')).toHaveLength(1);
+  });
+
+  it("counts the rows it shows: the agent's list, and a value in force that is not in it", async () => {
+    const listed = await session({ model: { value: "sonnet", choices: CHOICES } });
+    await open(listed);
+    expect(text(q(listed.el, "[data-model-count]"))).toBe("4 models");
+    expect(all(listed.el, '[data-choices="model"] [role="option"]')).toHaveLength(4);
+    // The value in force is not in the list (an older name): it is a row of its own, so the count says five.
+    const m = await session({ model: { value: "mystery", choices: CHOICES } });
+    await open(m);
+    expect(all(m.el, '[data-choices="model"] [role="option"]')).toHaveLength(5);
+    expect(text(q(m.el, "[data-model-count]"))).toBe("5 models");
   });
 
   it("shows the effort alone when it is not listed, and as rows when it is", async () => {
@@ -908,13 +938,13 @@ describe("the final review's findings", () => {
     expect((document.activeElement as HTMLElement).dataset["id"]).toBe("sonnet");
   });
 
-  it("the chip's short name goes while the session says it is running, with no turn open yet, as the bar's Stop and Queue come", async () => {
+  it("the chip keeps its short name while the session says it is running, with no turn open yet: Stop and Queue sit on the row with it, and fit", async () => {
     const m = await session();
     expect(q(m.el, "[data-chip-short]")).not.toBeNull();
     await feed(m, frame("session.state", 540, { state: "running" }));
     expect(m.store.getState().session.openTurn).toBeNull();
     expect(q(m.el, 'button[aria-label="Stop the reply"]')).not.toBeNull();
-    expect(q(m.el, "[data-chip-short]")).toBeNull();
+    expect(q(m.el, "[data-chip-short]")).not.toBeNull();
   });
 
   it("the sheet does not come back open when the chip goes away and returns", async () => {

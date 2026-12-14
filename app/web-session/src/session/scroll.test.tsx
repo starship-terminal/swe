@@ -159,6 +159,30 @@ describe("following the end", () => {
   });
 });
 
+describe("the page around the timeline", () => {
+  // jsdom has no layout: these read the contract. src/session/screens/layout.mjs checks the page in a real browser with a long
+  // timeline of task and tool rows, before and after focusing the box.
+  it("is the containing block of what it scrolls, so screen-reader-only text in a row never stretches the page", async () => {
+    const t = setup();
+    await settle(() => void t.transport.last.send(...defaultFrames()));
+    const scroller = q(t.el, 'main[aria-label="Timeline"]') as HTMLElement;
+    expect(scroller.classList.contains("relative")).toBe(true);
+    // The row text that is for a screen reader only sits inside it.
+    const hidden = all(t.el, ".sr-only");
+    expect(hidden.length).toBeGreaterThan(0);
+    expect(hidden.every((el) => scroller.contains(el) || q(t.el, "[data-composer-host]")?.contains(el))).toBe(true);
+  });
+
+  it("is a page that never scrolls itself: only the timeline and the areas in it do", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = readFileSync(join(import.meta.dirname, "../page.css"), "utf8");
+    const rule = /html,\s*body,\s*#root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/overflow:\s*hidden/);
+    expect(rule).toMatch(/overscroll-behavior:\s*none/);
+  });
+});
+
 describe("opening something while following the end", () => {
   const observers: (() => void)[] = [];
   const boxes: string[] = [];
@@ -205,6 +229,44 @@ describe("opening something while following the end", () => {
     observers.forEach((notify) => notify());
     expect(scroller.scrollTop).toBe(before);
     expect(all(t.el, "button").find((b) => text(b).startsWith("Worked"))?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("stays at the end when the view changes width (a rotation, a window dragged narrower), whatever scroll the browser sends meanwhile", async () => {
+    const t = setup();
+    await settle(() => void t.transport.last.send(...defaultFrames()));
+    const scroller = q(t.el, 'main[aria-label="Timeline"]') as HTMLElement;
+    const layout = installLayout(scroller);
+    let width = 1280;
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => width });
+    await scrollTo(scroller, scroller.scrollHeight - VIEW);
+    // The view goes from 1280 to 390 wide: the rows wrap, 560 px taller. The browser keeps the top row in place (scroll
+    // anchoring) and says so with a scroll event before the size is reported: the window is then 560 px short of the end.
+    const before = scroller.scrollTop;
+    width = 390;
+    layout.extra = 560;
+    await settle(() => void scroller.dispatchEvent(new Event("scroll")));
+    observers.forEach((notify) => notify());
+    await settle();
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(scroller.scrollHeight - VIEW);
+    expect(scroller.scrollTop).toBeGreaterThan(before);
+    expect(button(t.el, "Jump to latest")).toBeUndefined();
+  });
+
+  it("does not pull a reader back to the end when the view changes width while they are reading above it", async () => {
+    const t = setup();
+    await settle(() => void t.transport.last.send(...defaultFrames()));
+    const scroller = q(t.el, 'main[aria-label="Timeline"]') as HTMLElement;
+    const layout = installLayout(scroller);
+    let width = 1280;
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => width });
+    await scrollTo(scroller, 0);
+    width = 390;
+    layout.extra = 560;
+    await settle(() => void scroller.dispatchEvent(new Event("scroll")));
+    observers.forEach((notify) => notify());
+    await settle();
+    expect(scroller.scrollTop).toBe(0);
+    expect(button(t.el, "Jump to latest")).toBeDefined();
   });
 
   it("follows the end again once the change has settled and the window says it is at the end", async () => {

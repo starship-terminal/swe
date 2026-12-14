@@ -2,7 +2,7 @@
 // state worth photographing, over the recorded default session plus a few hand-built frames. Dev only; the build
 // never imports it (it is reached from the screens page alone).
 import type { Frame } from "../../core";
-import type { SceneContext } from "../scenes";
+import { type, type SceneContext } from "../scenes";
 
 const CLAUDE = [
   { id: "default", label: "Default (recommended)", description: "Use the default model for this account" },
@@ -123,6 +123,27 @@ export async function settingsScene(scene: string, c: SceneContext): Promise<boo
     case "settings-chip-busy":
       // A reply is running: the bar holds Stop and Queue as well as the chip.
       send(c, ...streaming.slice(0, 5), ...offer(k, { model: claude }));
+      break;
+    // The bar with the chip as a phone draws it: the box on a row of its own, attach, the chip and send under it.
+    case "settings-chip-typing":
+      send(c, ...base, ...offer(k, { model: claude }));
+      await type(c, "Can you also add a test for the empty-file case?");
+      break;
+    case "settings-chip-multiline":
+      send(c, ...base, ...offer(k, { model: claude }));
+      await type(c, "Two things:\n1. Rename `load_config` to `read_config` everywhere.\n2. Keep the old name as a thin wrapper that logs a deprecation warning.\n\nDo not touch the tests in tests/legacy/ yet.\nRun the linter at the end and tell me what it says.");
+      break;
+    case "settings-chip-busy-typing":
+      send(c, ...streaming.slice(0, 5), ...offer(k, { model: claude }));
+      await type(c, "Actually, use the retry helper in utils instead, and keep the old one for one release.");
+      break;
+    case "settings-chip-busy-multiline":
+      send(c, ...streaming.slice(0, 5), ...offer(k, { model: claude }));
+      await type(c, "When this is done:\n1. Run the linter.\n2. Run the upload tests three times.\n3. Write the changelog line.\n4. Open the pull request.\n5. Ask for a review.");
+      break;
+    case "settings-chip-plan":
+      // Plan mode on: the chip says "Plan" before the model.
+      send(c, ...base, ...offer(k, { model: { value: "haiku", choices: CLAUDE }, plan: { value: true } }, 70, ["model"]));
       break;
     case "settings-chip-pending":
       send(c, ...base, ...offer(k, { model: claude }));

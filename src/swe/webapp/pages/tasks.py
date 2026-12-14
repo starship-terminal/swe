@@ -5,7 +5,8 @@
 sources' open items, plus two joins the page's detail view would
 otherwise read for itself — ``session_rows``, each linked session
 key's catalog row trimmed to what a row draws (``gone`` when the
-catalog no longer has it), and ``launch_rows``, the live launch view
+catalog no longer has it, ``loading`` when the hub hasn't read its
+harness yet since it started, so a missing row proves nothing), and ``launch_rows``, the live launch view
 for each linked launch the hub still tracks. ``?harnesses=1`` answers
 what ``POST /v1/sessions`` can start on the hub, for the New agent
 session panel — the same answer the Repositories page's PR sheet
@@ -55,13 +56,19 @@ def _join(state, body: dict) -> None:
     place, in the order the store links them."""
     from swe.remote import catalog as catalog_mod
 
+    # Which keys the catalog hasn't read yet, asked before the rows: a
+    # refresh landing in between then only adds rows, never turns a
+    # session that is still loading into one that reads gone.
+    tasks = body.get("tasks") or []
+    loading = {key for task in tasks for key in task.get("sessions") or []
+               if state.catalog_loading(key)}
     catalog = {str(r.get("key")): r for r in state.catalog.rows()}
     # Satellite rows carry ``machine_id``, not the machine's name; the
     # same join ``/v1/app/sessions`` makes.
     machines = catalog_mod.load_machines(state.home)
-    for task in body.get("tasks") or []:
+    for task in tasks:
         task["session_rows"] = [
-            _session_row(catalog.get(key), key, machines)
+            _session_row(catalog.get(key), key, machines, key in loading)
             for key in task.get("sessions") or []]
         launches = []
         for lid in task.get("launches") or []:
@@ -81,9 +88,12 @@ def _join(state, body: dict) -> None:
         task["launch_rows"] = launches
 
 
-def _session_row(row: dict | None, key: str, machines: dict) -> dict:
+def _session_row(row: dict | None, key: str, machines: dict,
+                 loading: bool = False) -> dict:
     if row is None:
-        return {"key": key, "gone": True}
+        # Missing while its harness is unread says nothing yet.
+        return {"key": key, "loading": True} if loading \
+            else {"key": key, "gone": True}
     brief = {k: row[k] for k in _SESSION_FIELDS if k in row}
     brief["key"] = key
     if row.get("remote"):

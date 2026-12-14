@@ -407,6 +407,7 @@ function applyTimeline(s: SessionState, frame: Frame, live: boolean): void {
       }
       const resolution = defined<Resolution>({
         seq,
+        ts: frame.ts,
         source: frame.data.source,
         decision: frame.data.decision,
         optionId: frame.data.option_id,
@@ -838,7 +839,7 @@ function applyStateFrame(s: SessionState, frame: FrameOf<"session.state">, effec
     const dropped = s.pending.filter((p) => !open.has(p.data.request_id));
     if (dropped.length > 0) {
       s.pending = s.pending.filter((p) => open.has(p.data.request_id));
-      for (const gone of dropped) resolve(s, gone.data.request_id, { seq: 0, source: "dropped" });
+      for (const gone of dropped) resolve(s, gone.data.request_id, { seq: 0, ts: frame.ts, source: "dropped" });
     }
   }
   if (data.head !== undefined && data.head > s.cursor) s.cursor = data.head;

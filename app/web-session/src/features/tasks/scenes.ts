@@ -3,10 +3,10 @@
 import { nowS, openSession, sceneFrame, type FeatureSceneContext } from "../plan/scenes";
 
 export async function tasksScene(scene: string, c: FeatureSceneContext): Promise<boolean> {
-  if (scene !== "tasks-running" && scene !== "tasks-finished" && scene !== "task-stop-confirm") return false;
+  if (scene !== "tasks-running" && scene !== "tasks-finished" && scene !== "task-stop-confirm" && scene !== "tasks-long") return false;
   const now = nowS();
   const f = (type: string, seq: number, data: unknown, turn: string | null = "t1", ago = 60 - seq + 100) => sceneFrame(c.key, type, seq, data, turn, now - ago);
-  const finished = scene === "tasks-finished";
+  const finished = scene === "tasks-finished" || scene === "tasks-long";
   c.transport.frames(
     ...openSession(c),
     f("turn.started", 101, { by: "web" }),
@@ -30,6 +30,24 @@ export async function tasksScene(scene: string, c: FeatureSceneContext): Promise
       f("turn.ended", 116, { status: "completed", duration_s: 44 }),
       f("session.state", 117, { state: "idle" }, null),
     );
+  }
+  if (scene === "tasks-long") {
+    // A long timeline of task rows and tool rows (their status words are screen-reader text): the page itself must never scroll.
+    for (let i = 0; i < 12; i++) {
+      const seq = 120 + i * 8;
+      const turn = `tl${i}`;
+      const ago = 20 - i;
+      c.transport.frames(
+        f("turn.started", seq, {}, turn, ago),
+        f("message.completed", seq + 1, { id: `lu${i}`, kind: "user", text: `Step ${i + 1}: run the upload tests again and read the failure.` }, turn, ago),
+        f("tool.started", seq + 2, { call_id: `lc${i}`, name: "Bash", summary: "pnpm test upload", input: { command: "pnpm test upload" } }, turn, ago),
+        f("tool.completed", seq + 3, { call_id: `lc${i}`, status: i % 3 === 0 ? "error" : "ok", output: "1 failed, 41 passed" }, turn, ago),
+        f("tool.started", seq + 4, { call_id: `lr${i}`, name: "Read", summary: "Read tests/upload.test.ts", input: { path: "tests/upload.test.ts" } }, turn, ago),
+        f("tool.completed", seq + 5, { call_id: `lr${i}`, status: "ok", output: "..." }, turn, ago),
+        f("message.completed", seq + 6, { id: `la${i}`, kind: "assistant", text: `Step ${i + 1}: the retry still waits a fixed 40 ms. One failure in 42 runs.` }, turn, ago),
+        f("turn.ended", seq + 7, { status: "completed", duration_s: 6 }, turn, ago),
+      );
+    }
   }
   return true;
 }

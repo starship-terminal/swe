@@ -165,7 +165,7 @@ export function Menu({ label, items, onClose, placement = "above-start" }: Props
           key={item.id}
           aria-disabled={item.disabled === true}
           className={cx(
-            "flex min-h-10 w-full items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-interactive",
+            "flex min-h-10 w-full shrink-0 items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-interactive",
             item.disabled === true ? "cursor-not-allowed opacity-60" : "hover:bg-hover",
           )}
           data-menu-item={item.id}

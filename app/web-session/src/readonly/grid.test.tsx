@@ -64,7 +64,8 @@ describe.each(CAUSES)("read-only: %s", (cause) => {
       m.transport.on("/control", () => ({ status: 409, body: { error: { code: "not_idle", message: "session is mid-turn; try again when it is idle" } } }), "POST");
       await click(continueButton(m));
       expect(text(q(m.el, '[data-composer="read-only"] [role="alert"]'))).toBe("session is mid-turn; try again when it is idle.");
-      expect(text(bar(m))).toContain("not_idle");
+      expect(text(bar(m))).not.toContain("not_idle");
+      expect(q(m.el, "[data-refusal-code]")?.getAttribute("data-refusal-code")).toBe("not_idle");
       expect(continueButton(m)?.textContent).toBe("Try again");
       expect(hasBox(m)).toBe(false);
       // The button became Try again: it settles again before it can be pressed.

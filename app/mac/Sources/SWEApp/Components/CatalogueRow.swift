@@ -129,3 +129,75 @@ struct CatalogueRow: View {
         return .handled
     }
 }
+
+/// A small icon-only action at the end of a ruled catalogue row, such as
+/// Install (a download arrow) or Connect (a plug) in the gateway pane. It
+/// never stands without a name: `help` is the hover tip and `label` is what
+/// VoiceOver says. The action is awaited: while it runs the icon gives way
+/// to a spinner and `working` ("Adding"), and a second press is ignored.
+struct RowIconButton: View {
+    var systemImage: String
+    /// What VoiceOver says: "Install Notion".
+    var label: String
+    /// The hover tip: what the button does, in a sentence.
+    var help: String
+    /// Shown beside the spinner while the action runs.
+    var working = "Adding"
+    /// Waits, with this as its hover tip, while something else runs.
+    var waits: String? = nil
+    /// The caller is running the action already, started elsewhere: the
+    /// spinner shows as it does for a press.
+    var busy = false
+    var action: () async -> Void
+
+    @State private var pressed = false
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let size: CGFloat = 28
+
+    private var running: Bool { pressed || busy }
+
+    var body: some View {
+        Group {
+            if running {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(working).font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(working), \(label)")
+                .transition(.opacity)
+            } else {
+                Button {
+                    guard !running, waits == nil else { return }
+                    pressed = true
+                    Task {
+                        await action()
+                        pressed = false
+                    }
+                } label: {
+                    Image(systemName: systemImage)
+                        .font(Theme.font(size: 13, weight: .medium))
+                        .foregroundStyle(hovering && waits == nil ? Theme.textStrong : Theme.textPrimary)
+                        .frame(width: Self.size, height: Self.size)
+                        .background(hovering && waits == nil ? Theme.hover : Theme.secondaryBackground,
+                                    in: .rect(cornerRadius: Theme.controlRadius))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius)
+                            .strokeBorder(Theme.borderStrong, lineWidth: 1))
+                        .opacity(waits == nil ? 1 : 0.45)
+                        .contentShape(.rect(cornerRadius: Theme.controlRadius))
+                }
+                .buttonStyle(.plain)
+                .focusRing(cornerRadius: Theme.controlRadius)
+                .onHover { hovering = $0 }
+                .help(waits ?? help)
+                .accessibilityLabel(label)
+                .accessibilityHint(waits ?? help)
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: running)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.fadeDuration), value: hovering)
+    }
+}

@@ -97,6 +97,16 @@ function Item({
     if (removing) confirmButton.current?.focus();
   }, [removing]);
   const id = item.command_id;
+  // Edit opens the editor in place of the button pressed: the focus goes into it (else it would fall to the page), and the
+  // room keeps this row in view. Not an editor drawn again (the tray reopened): only a press moves the focus.
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const focusEditor = useRef(false);
+  const editOpen = edit !== undefined;
+  useEffect(() => {
+    if (!editOpen || !focusEditor.current) return;
+    focusEditor.current = false;
+    editor.current?.focus({ preventScroll: true });
+  }, [editOpen]);
   // Another device changed this message while it is being edited here: Save would write over it unseen.
   // (A message that already says what the person typed is no change under them: a late echo of their own save.)
   const changedUnder = edit !== undefined && edit.pending !== true && item.text !== edit.original && item.text !== edit.text && item.text !== edit.saved;
@@ -144,7 +154,10 @@ function Item({
               <SentFrom by={item.by} />
             </div>
             {busy !== null ? <Spinner /> : null}
-            <IconButton disabled={!idle || edit?.pending === true} icon="edit" label="Edit queued message" onClick={() => setEdit(id, { text: item.text, original: item.text })} />
+            <IconButton disabled={!idle || edit?.pending === true} icon="edit" label="Edit queued message" onClick={() => {
+                focusEditor.current = true;
+                setEdit(id, { text: item.text, original: item.text });
+              }} />
             <IconButton ref={trash} danger disabled={!idle} icon="trash" label="Remove queued message" onClick={() => setRemoving(true)} />
             {steerEffect !== "next_turn" ? (
               <IconButton ref={more} aria-expanded={menu} aria-haspopup="menu" disabled={!idle} icon="more" label="More for queued message" onClick={() => setMenu((now) => !now)} />
@@ -212,6 +225,7 @@ function Item({
       ) : (
         <>
           <textarea
+            ref={editor}
             aria-label="Edit queued message"
             className="min-h-16 w-full resize-y rounded-field border border-border bg-card px-2 py-1.5 text-sm leading-6 focus:border-interactive focus:outline-none"
             onChange={(event) => setEdit(id, { ...edit, text: event.currentTarget.value })}
@@ -297,7 +311,8 @@ function Orphan({ store, id, edit, setEdit, onKeep }: { store: SessionStore; id:
             ? "This message was sent before your edit was saved, so your edit did not change it. Your words are here."
             : "This message left the queue before your edit was saved: it is being sent, or it was taken out on another device. Your words are here."}
       </p>
-      <p className="mt-1 text-sm leading-6 break-words whitespace-pre-wrap" data-untrusted="edit">
+      {/* The words scroll in 6 rem of their own; the two buttons under them are always in view. */}
+      <p className="mt-1 max-h-24 overflow-y-auto text-sm leading-6 break-words whitespace-pre-wrap" data-untrusted="edit">
         {clip(edit.text, TEXT_SHOWN, 60).text}
       </p>
       <div className="mt-1.5 flex gap-1.5">
@@ -325,7 +340,23 @@ function Orphan({ store, id, edit, setEdit, onKeep }: { store: SessionStore; id:
  * (it was sent, or taken out on another device) leaves the person's words in a card of their own, to move into
  * the message box or let go; they are never dropped quietly. The list has its own height and its own scroll.
  */
-export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: SessionStore; onKeep(text: string): void; settleMs: number; confirmMs: number }) {
+export function QueueTray({
+  store,
+  onKeep,
+  settleMs,
+  confirmMs,
+  squeezed = false,
+  concealed = false,
+}: {
+  store: SessionStore;
+  onKeep(text: string): void;
+  settleMs: number;
+  confirmMs: number;
+  /** The room is short (room.ts): the open list has none, so the tray shows as closed, its rows out of the tab order. */
+  squeezed?: boolean;
+  /** The room is shorter still, and a request waits: the strip is hidden too (the request's heading says how many are queued). */
+  concealed?: boolean;
+}) {
   const queue = useSessionStore(store, (s) => s.session.queue);
   const steerOk = useSessionStore(store, (s) => s.session.caps?.steer === true);
   const steerEffect = useSessionStore(store, (s) => steerEffectOf(s.session.caps));
@@ -372,11 +403,15 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
   // A message being edited keeps the list open under the person's hands.
   const editing = queue.some((item) => edits[item.command_id] !== undefined);
   if (queue.length === 0 && orphans.length === 0) return null;
+  // Unsaved words are never hidden: a tray holding some (an edit open, or one whose message left) stays, whatever the room.
+  if (concealed && orphans.length === 0 && !editing) return null;
   const shown = queue.slice(0, TRAY_SHOWN);
-  const expanded = open || editing;
+  // What the person asked for, and what the room allows: a list with no room shows as closed (a message being edited keeps it).
+  const wanted = open || editing;
+  const expanded = wanted && (editing || !squeezed);
 
   return (
-    <div className="sv-enter sv-glass pointer-events-auto flex shrink-0 flex-col rounded-glass px-1.5 py-1 shadow-sm" data-tray="queued">
+    <div className="sv-enter sv-glass pointer-events-auto flex shrink-0 flex-col rounded-glass px-1.5 py-1 shadow-sm" data-tray="queued" data-tray-open={wanted}>
       {orphans.map(([id, edit]) => (
         <Orphan key={id} edit={edit} id={id} onKeep={onKeep} setEdit={setEdit} store={store} />
       ))}
@@ -391,7 +426,7 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
                       {refusal}
                     </p>
                   ) : null}
-                  <ul className={cx("flex flex-col gap-1 overflow-y-auto pb-1", editing ? "max-h-72" : "max-h-44")}>
+                  <ul className={cx("flex flex-col gap-1 overflow-y-auto pb-1", editing ? "max-h-72" : "max-h-44")} data-editing={editing} data-tray-list>
                     {shown.map((item) => (
                       <Guard key={item.command_id} message="This queued message could not be shown." part="queued" resetKey={`${item.text}\u0000${item.mode ?? ""}`}>
                         <Item edit={edits[item.command_id]} item={item} onAccepted={accepted} refusal={refusal} setEdit={setEdit} confirmMs={confirmMs} settleMs={settleMs} steerEffect={steerEffect} steerOk={steerOk} store={store} />
@@ -407,7 +442,9 @@ export function QueueTray({ store, onKeep, settleMs, confirmMs }: { store: Sessi
             aria-controls="sv-queue-list"
             aria-expanded={expanded}
             className="flex h-8 w-full items-center gap-2 rounded-control px-1.5 text-left text-xs font-medium text-secondary motion-safe:transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-interactive"
-            onClick={() => setOpen(!expanded)}
+            data-tray-strip
+            onClick={() => setOpen(!wanted)}
+            title={wanted && !expanded ? "There is no room to show the list now" : undefined}
             type="button"
           >
             <span className="flex-1">{`Queued: ${plural(queue.length, "message")}`}</span>

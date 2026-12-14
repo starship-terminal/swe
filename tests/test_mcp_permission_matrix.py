@@ -342,7 +342,10 @@ class PermissionMatrixTest(unittest.TestCase):
 
     # -- the rules ------------------------------------------------------------------
 
-    def check(self, case, mode, settings, listed, start, broken):
+    def check(self, case, mode, settings, listed, start, broken, complete=True):
+        """Rules 1 to 4 against the files as they are. ``complete`` False
+        leaves out rule 2: it holds only once the harness entries are the
+        ones this hub gives."""
         for harness in ("claude", "devin", "codex", "cursor"):
             want, want_discovery = self.expected(
                 mode, settings, listed, twin=(harness == "cursor" and start == "twin"))
@@ -410,6 +413,8 @@ class PermissionMatrixTest(unittest.TestCase):
             if discovery_ours and not want_discovery:
                 broken.append(f"{harness} discovery granted: {case}")
             # 2. everything of kind allow runs, when its kind can be told
+            if not complete:
+                continue
             under = want - got_all
             if under:
                 broken.append(f"{harness} missing {sorted(under)}: {case}")

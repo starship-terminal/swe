@@ -70,6 +70,8 @@ export async function planScene(scene: string, c: FeatureSceneContext): Promise<
     }
     case "plan-approval":
     case "plan-approval-three":
+    case "plan-approval-queued":
+    case "plan-approval-queued-open":
     case "plan-approved": {
       const ask = f("approval.requested", 108, {
         request_id: "plan-1",
@@ -88,6 +90,15 @@ export async function planScene(scene: string, c: FeatureSceneContext): Promise<
               ],
       });
       c.transport.frames(...opening, ...reading, f("tool.started", 107, { call_id: "c4", name: "ExitPlanMode", summary: "ExitPlanMode" }), ask, f("session.state", 109, { state: "waiting" }, null));
+      if (scene.startsWith("plan-approval-queued")) {
+        // A message queued while the plan waits (the iPhone state of 2026-12-13): the tray and the dock share the room above the bar.
+        c.transport.frames(f("queue.updated", 110, { items: [{ command_id: "q1", text: "Also log each retry at debug level, with the attempt number and the wait.", by: "device-1", mode: "queue" }] }, null));
+        if (scene === "plan-approval-queued-open") {
+          await c.sleep(60);
+          document.querySelector<HTMLButtonElement>("[data-tray] button[aria-controls]")?.click();
+          await c.sleep(300);
+        }
+      }
       // Past the dock's settle wait: the answers can be pressed.
       if (scene !== "plan-approved") await c.sleep(700);
       if (scene === "plan-approved") {
