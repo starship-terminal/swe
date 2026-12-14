@@ -112,6 +112,17 @@ describe("the queued tray", () => {
     expect(q(tray(m), "textarea")).toBeNull();
   });
 
+  it("puts the focus in the editor Edit opened, the newest one when two are open", async () => {
+    const m = await withQueue();
+    await feed(m, queue(15, { id: "id1", text: "then lint it" }, { id: "id2", text: "and push" }));
+    const rows = () => all(tray(m), "[data-queued]") as HTMLElement[];
+    await click(q(rows()[0] as HTMLElement, "button[aria-label='Edit queued message']"));
+    expect(document.activeElement).toBe(q(rows()[0] as HTMLElement, "textarea"));
+    await click(q(rows()[1] as HTMLElement, "button[aria-label='Edit queued message']"));
+    expect(document.activeElement).toBe(q(rows()[1] as HTMLElement, "textarea"));
+    expect(all(tray(m), "textarea")).toHaveLength(2); // the first stays open
+  });
+
   it("keeps the editor, with the hub's reason, when a save is refused", async () => {
     const m = await withQueue();
     m.transport.on("/queue", () => ({ status: 409, body: { error: { code: "no_such", message: "that message is no longer queued" } } }), "POST");
@@ -136,6 +147,9 @@ describe("the queued tray", () => {
     });
     await feed(m, queue(20)); // it was sent meanwhile
     const orphan = q(m.el, "[data-orphan]") as HTMLElement;
+    // Its words scroll in 6 rem of their own; its two buttons sit under them, outside the scrolling part, always in view.
+    expect(Array.from((q(orphan, "[data-untrusted=edit]") as HTMLElement).classList)).toEqual(expect.arrayContaining(["max-h-24", "overflow-y-auto"]));
+    expect((q(orphan, "[data-untrusted=edit]") as HTMLElement).contains(all(orphan, "button")[0] as Element)).toBe(false);
     expect(text(orphan)).toContain("left the queue before your edit was saved");
     expect(text(orphan)).toContain("then lint it, strictly");
     await click(btn(m, "Move to the message box"));
@@ -206,8 +220,8 @@ describe("the queued tray", () => {
     // The strip is below its list, so the list grows upward from it.
     expect((q(tray(m), "#sv-queue-list") as HTMLElement).compareDocumentPosition(strip(m)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const stack = q(m.el, "[data-composer-above]") as HTMLElement;
-    expect(stack.classList.contains("overflow-y-auto")).toBe(true);
-    expect((stack.parentElement as HTMLElement).classList.contains("max-h-1/2")).toBe(true);
+    expect(stack.classList.contains("overflow-y-auto")).toBe(true); // a scroll area anchored at its bottom (room.ts: rule D)
+    expect((stack.parentElement as HTMLElement).classList.contains("max-h-full")).toBe(true);
   });
 
   it("starts closed, as a strip, and opens on a press", async () => {

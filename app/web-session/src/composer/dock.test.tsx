@@ -386,10 +386,10 @@ describe("the dock's layout when an agent fills it with text", () => {
     expect(scrolling.contains(pinned)).toBe(false);
     expect(scrolling.classList.contains("overflow-y-auto")).toBe(true);
     expect(pinned.classList.contains("shrink-0")).toBe(true);
-    // The request's text has an area of its own (it scrolls past 10 rem); the dock itself does not shrink below its content,
-    // so the answers are never cut: a short stack scrolls the area above the bar instead, from its bottom.
+    // The request's text has an area of its own: it scrolls past 10 rem, or past what room.ts gives it when the room is
+    // short (about a line, or one whole choice, at the least). The dock and its answers never shrink.
     expect(scrolling.classList.contains("max-h-40")).toBe(true);
-    expect(dock(m).classList.contains("min-h-0")).toBe(false);
+    expect(dock(m).classList.contains("shrink-0")).toBe(true);
     expect(scrolling.contains(q(dock(m), "[data-dock-text] ~ *") as Element)).toBe(false);
     expect(scrolling.contains(q(dock(m), "p[tabindex]") as Element)).toBe(false); // the heading is not in the scroll area
   });

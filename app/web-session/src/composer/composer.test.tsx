@@ -560,11 +560,11 @@ describe("while a reply is in progress", () => {
     expect(dock.compareDocumentPosition(wrapper) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(wrapper.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(menu.className).not.toContain("absolute");
-    // With the menu and the bar taking the height limit, what is above keeps 5 rem and the menu scrolls inside what is left.
+    // The menu takes its room from what is above (a scroll area anchored at its bottom: the answers stay in view), and scrolls inside what it gets.
     const above = q(m.el, "[data-composer-above]") as HTMLElement;
-    expect(above.className).toContain("min-h-20");
+    expect(above.className).toContain("flex-col-reverse");
     expect(wrapper.className).toContain("overflow-y-auto");
-    expect(wrapper.className).toContain("min-h-16");
+    expect(wrapper.className).toContain("min-h-10");
   });
 
   it("does not open the menu on a short press", async () => {
@@ -634,15 +634,15 @@ describe("while a reply is in progress", () => {
     expect(sent(m)).toHaveLength(1); // a plain press, after all
   });
 
-  it("gives the stack three quarters of the height while the send menu is open, so a waiting request's answers keep their room", async () => {
+  it("lets the stack take the whole room above the keyboard, the send menu open or not (room.ts shares it out)", async () => {
     const m = mount();
     await play(m, "streaming", 0, 3);
     typeText(m, "x");
     const stack = () => q(m.el, ".sv-composer") as HTMLElement;
-    expect(stack().className).toContain("max-h-1/2");
+    expect(stack().className).toContain("max-h-full");
     await rightClick(btn(m, "Queue message") as Element);
-    expect(stack().className).toContain("max-h-3/4");
-    expect(stack().className).not.toContain("max-h-1/2");
+    expect(stack().className).toContain("max-h-full");
+    expect(stack().className).not.toMatch(/max-h-(1\/2|3\/4)/);
   });
 
   it("stops once on a double press", async () => {
@@ -836,35 +836,154 @@ describe("keeping the timeline clear of the bar", () => {
 });
 
 describe("the area above the bar when the room is short", () => {
-  it("is anchored at its bottom, where the answers are, and follows its content", async () => {
-    const heights = new Map<Element, number>();
-    const callbacks: (() => void)[] = [];
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(callback: () => void) {
-          callbacks.push(callback);
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    try {
-      const m = mount();
-      const above = q(m.el, "[data-composer-above]") as HTMLElement;
-      Object.defineProperty(above, "scrollHeight", { configurable: true, get: () => heights.get(above) ?? 300 });
-      Object.defineProperty(above, "clientHeight", { configurable: true, value: 100 });
-      above.scrollTop = 0;
-      callbacks.forEach((notify) => notify()); // its content or its room changed
-      expect(above.scrollTop).toBe(300); // at the end: the answers
-      // The person scrolls up to read: it does not drag them back.
-      above.scrollTop = 40;
-      above.dispatchEvent(new Event("scroll"));
-      heights.set(above, 340);
-      callbacks.forEach((notify) => notify());
-      expect(above.scrollTop).toBe(40);
-    } finally {
-      vi.unstubAllGlobals();
+  // Layout contract (jsdom has no layout): room.ts decides the heights (room.test.ts), and src/session/screens/layout.mjs
+  // and webkit.swift check the result over a grid of sizes, keyboards and states in Chrome and WebKit.
+  const classes = (el: Element | null) => Array.from((el as HTMLElement).classList);
+
+  it("is a scroll area anchored at its bottom by layout alone, holding one block, never one that clips", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3); // a request waits, and a message is queued
+    const above = q(m.el, "[data-composer-above]") as HTMLElement;
+    expect(classes(above)).toEqual(expect.arrayContaining(["flex", "flex-col-reverse", "overflow-y-auto", "min-h-0"]));
+    expect(classes(above)).not.toContain("overflow-clip");
+    expect(above.children).toHaveLength(1);
+    expect(classes(above.firstElementChild)).toEqual(expect.arrayContaining(["flex", "flex-col", "shrink-0"]));
+    // Its block holds the tray, then the dock, next to the bar.
+    const block = above.firstElementChild as HTMLElement;
+    expect(block.contains(q(m.el, "[data-tray]"))).toBe(true);
+    expect((q(m.el, "[data-tray]") as Element).compareDocumentPosition(q(m.el, "[data-dock]") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the dock's heading and answers whole, and lets only its text scroll", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    const dock = q(m.el, "[data-dock]");
+    expect(classes(dock)).toContain("shrink-0");
+    expect(classes(dock)).not.toContain("overflow-clip");
+    expect(classes(q(m.el, "[data-dock-answers]"))).toContain("shrink-0");
+    expect(classes(q(m.el, "[data-dock] [data-dock-heading]"))).toContain("shrink-0");
+    expect(classes(q(m.el, "[data-dock-text]"))).toContain("overflow-y-auto");
+  });
+
+  it("draws the tray as closed, its rows out of the tab order, when the room leaves its open list none", async () => {
+    const m = mount({ props: { chip: null } });
+    await play(m, "queued", 0, 3);
+    await click(q(m.el, "[data-tray] button[aria-controls]"));
+    const strip = () => q(m.el, "[data-tray] button[aria-controls]") as HTMLElement;
+    expect(strip().getAttribute("aria-expanded")).toBe("true");
+    expect(q(m.el, "#sv-queue-list")?.hasAttribute("inert")).toBe(false);
+    // What room.ts decides arrives as the tray's `squeezed`: here it is drawn as a QueueTray of its own.
+    const { QueueTray } = await import("./QueueTray");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(host);
+    await settle(() => root.render(<QueueTray confirmMs={1000} onKeep={() => {}} settleMs={0} squeezed store={m.store} />));
+    await click(q(host, "button[aria-controls]"));
+    expect(q(host, "button[aria-controls]")?.getAttribute("aria-expanded")).toBe("false");
+    expect(q(host, "[data-tray]")?.getAttribute("data-tray-open")).toBe("true"); // what the person asked for is kept
+    expect(q(host, "#sv-queue-list")?.hasAttribute("inert")).toBe(true);
+    // Concealed (shorter still, a request waiting): no strip at all.
+    await settle(() => root.render(<QueueTray concealed confirmMs={1000} onKeep={() => {}} settleMs={0} squeezed store={m.store} />));
+    expect(q(host, "[data-tray]")).toBeNull();
+    await settle(() => root.unmount());
+    host.remove();
+  });
+
+  it("keeps a message open in its editor drawn, open and reachable, however short the room", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    const { QueueTray } = await import("./QueueTray");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(host);
+    await settle(() => root.render(<QueueTray confirmMs={1000} onKeep={() => {}} settleMs={0} store={m.store} />));
+    await click(q(host, "button[aria-controls]"));
+    await click(q(host, "button[aria-label='Edit queued message']"));
+    const editor = () => q(host, "[data-queued] textarea");
+    expect(editor()).not.toBeNull();
+    // room.ts says the list has no room, then that the strip goes too: an editor open overrules both.
+    for (const props of [{ squeezed: true }, { squeezed: true, concealed: true }]) {
+      await settle(() => root.render(<QueueTray confirmMs={1000} onKeep={() => {}} settleMs={0} store={m.store} {...props} />));
+      expect(editor()).not.toBeNull();
+      expect(q(host, "button[aria-controls]")?.getAttribute("aria-expanded")).toBe("true");
+      expect(q(host, "#sv-queue-list")?.hasAttribute("inert")).toBe(false);
+      // What room.ts measures: the list is marked as holding an editor, so it keeps that row whole.
+      expect(q(host, "[data-tray-list]")?.getAttribute("data-editing")).toBe("true");
     }
+    await settle(() => root.unmount());
+    host.remove();
+  });
+
+  it("says in the request's heading how many messages a hidden strip holds", async () => {
+    const m = mount();
+    await play(m, "queued", 0, 3);
+    const { RequestDock } = await import("./RequestDock");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(host);
+    await settle(() => root.render(<RequestDock confirmMs={1000} queuedHidden={2} scope={KEY} settleMs={0} store={m.store} />));
+    expect(text(q(host, "[data-queued-hidden]"))).toBe("· 2 queued");
+    await settle(() => root.unmount());
+    host.remove();
+  });
+});
+
+describe("the bar on a phone", () => {
+  // Layout contract: below the `sm` width the box takes the bar's whole width, and attach, the settings chip and
+  // send (or stop and queue) sit on a row under it. From `sm` up the bar is one row.
+  it("puts the box on a row of its own, with the buttons under it, in the order a keyboard goes through them", async () => {
+    const m = mount();
+    await idle(m);
+    const row = (box(m).parentElement as HTMLElement).classList;
+    expect(Array.from(row)).toEqual(expect.arrayContaining(["flex", "flex-wrap", "sm:flex-nowrap"]));
+    expect(Array.from(box(m).classList)).toEqual(expect.arrayContaining(["max-sm:basis-full", "flex-1"]));
+    const spacer = q(m.el, "[data-bar-spacer]") as HTMLElement;
+    expect(Array.from(spacer.classList)).toEqual(expect.arrayContaining(["flex-1", "sm:hidden"]));
+    expect(spacer.getAttribute("aria-hidden")).toBe("true");
+    // Attach is drawn twice, one of them hidden at each width: before the box from `sm` up, after it (on the row under it) on
+    // a phone. So the order in the document, which Tab follows, is the order on screen at both widths.
+    const wide = q(m.el, "[data-attach=wide]") as HTMLElement;
+    const phone = q(m.el, "[data-attach=phone]") as HTMLElement;
+    expect(Array.from(wide.classList)).toEqual(expect.arrayContaining(["hidden", "sm:block"]));
+    expect(Array.from(phone.classList)).toContain("sm:hidden");
+    expect(wide.compareDocumentPosition(box(m)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(box(m).compareDocumentPosition(phone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(phone.compareDocumentPosition(btn(m, "Send message") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("opens the attach menu in the stack above the bar, where it covers no answer", async () => {
+    const m = mount();
+    await idle(m);
+    await click(q(m.el, "[data-attach=phone] button"));
+    const menu = q(m.el, "[data-attach-menu] [role=menu]") as HTMLElement;
+    expect(menu).not.toBeNull();
+    expect(menu.className).not.toContain("absolute");
+    expect((q(m.el, "[data-attach-menu]") as Element).compareDocumentPosition(q(m.el, "form[aria-label='Composer']") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(q(m.el, "[data-attach=phone] button")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps stop and queue on the row under the box while a reply runs", async () => {
+    const m = mount();
+    await play(m, "streaming", 0, 3);
+    const spacer = q(m.el, "[data-bar-spacer]") as HTMLElement;
+    const stop = btn(m, "Stop the reply") as HTMLElement;
+    const queue = btn(m, "Queue message") as HTMLElement;
+    expect(spacer.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stop.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("the send menu when the room is short", () => {
+  it("keeps each choice its own height and scrolls, rather than squeezing them over each other", async () => {
+    const m = mount();
+    await play(m, "streaming", 0, 3);
+    typeText(m, "x");
+    await rightClick(btn(m, "Queue message") as Element);
+    const wrapper = q(m.el, "[data-send-menu]") as HTMLElement;
+    expect(Array.from(wrapper.classList)).toEqual(expect.arrayContaining(["items-start", "overflow-y-auto"]));
+    for (const item of all(m.el, "[data-send-menu] [role=menuitem]")) expect(item.classList.contains("shrink-0")).toBe(true);
   });
 });

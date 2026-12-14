@@ -93,6 +93,11 @@ export function chipName(value: string, list: ChoiceList | null): string {
   return shown(found?.name ?? value, CHIP_CHARS);
 }
 
+/** Whether the value in force is not in the agent's list: the sheet then shows it as a row of its own, above the list. */
+export function offList(value: string, list: ChoiceList): boolean {
+  return value !== "" && !list.list.some((entry) => entry.id === value);
+}
+
 /** The chip's name on a phone: its first two words, cut with an ellipsis. The letters are the agent's. */
 export function shortName(name: string): string {
   const words = name.trim().split(/\s+/).slice(0, 2).join(" ");

@@ -230,7 +230,10 @@ function detail(group: WorkGroup): string {
   const parts: string[] = [];
   if (group.tools > 0) parts.push(plural(group.tools, "tool call"));
   if (group.thoughts > 0) parts.push(plural(group.thoughts, "thought"));
-  return parts.join(", ");
+  const steps = parts.join(", ");
+  // The time the agent sat waiting on the person is not in "Worked for": it is said apart, first, so a phone's cut keeps it.
+  if (!group.running && group.waited >= 1) return steps === "" ? `waited ${formatDuration(group.waited)}` : `waited ${formatDuration(group.waited)} · ${steps}`;
+  return steps;
 }
 
 /**

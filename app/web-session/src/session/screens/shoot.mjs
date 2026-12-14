@@ -5,7 +5,7 @@
 //   node src/session/screens/shoot.mjs <out-dir> [scene ...]
 //
 // Each scene is drawn at 1280x800 and at a 390x844 phone (touch, mobile viewport), in light and in
-// dark, and saved as <out-dir>/<scene>-<desktop|phone>-<light|dark>.png. `CHROME` names the binary
+// dark, and saved as <out-dir>/<scene>-<desktop|phone>-<light|dark>.png (a few scenes also at a 390x600 "short" phone). `CHROME` names the binary
 // (default: Google Chrome on macOS). A scene is a name from SCENES below: a query for the page.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -17,9 +17,12 @@ const SCENES = {
   "plan-card": "scene=plan-card",
   "plan-approval": "scene=plan-approval",
   "plan-approval-three": "scene=plan-approval-three",
+  "plan-approval-queued": "scene=plan-approval-queued",
+  "plan-approval-queued-open": "scene=plan-approval-queued-open",
   "plan-approved": "scene=plan-approved&click=Plan",
   "tasks-running": "scene=tasks-running",
   "tasks-finished": "scene=tasks-finished&click=Look%20for%20timing",
+  "tasks-long": "scene=tasks-long",
   "task-stop-confirm": "scene=task-stop-confirm&click=Stop",
   "work-group-expanded": "scene=default&click=Worked%20for",
   "tool-expanded": "scene=default&click=Worked%20for|Edit%20src%2Fapp.py",
@@ -43,6 +46,7 @@ const SCENES = {
   "composer-queued-edit": "scene=composer-queued-edit",
   "composer-queued-many": "scene=composer-queued-many",
   "composer-approval-confirm": "scene=composer-approval-confirm",
+  "composer-approval-queued": "scene=composer-approval-queued",
   "composer-menu-send": "scene=composer-menu-send",
   "composer-menu-attach": "scene=composer-menu-attach",
   "composer-menu-steer-stops": "scene=composer-menu-steer-stops",
@@ -99,6 +103,11 @@ const SCENES = {
   "settings-chip": "scene=settings-chip",
   "settings-chip-long": "scene=settings-chip-long",
   "settings-chip-busy": "scene=settings-chip-busy",
+  "settings-chip-typing": "scene=settings-chip-typing",
+  "settings-chip-multiline": "scene=settings-chip-multiline",
+  "settings-chip-busy-typing": "scene=settings-chip-busy-typing",
+  "settings-chip-busy-multiline": "scene=settings-chip-busy-multiline",
+  "settings-chip-plan": "scene=settings-chip-plan",
   "settings-chip-pending": "scene=settings-chip-pending",
   "settings-sheet": "scene=settings-sheet",
   "settings-pending": "scene=settings-pending",
@@ -119,6 +128,20 @@ const SCENES = {
   "settings-hostile-search": "scene=settings-hostile-search",
 };
 const SIZES = { desktop: { width: 1280, height: 800, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
+// A short phone (390x600: an iPhone with the keyboard up, or a landscape one) for the scenes whose layout must hold there too.
+const SHORT = { width: 390, height: 600, mobile: true };
+const SHORT_SCENES = new Set(["plan-approval-queued", "plan-approval-queued-open", "composer-approval-queued"]);
+// `SHOOT_SIZES=name:WxH,...` replaces the sizes (a width under 768 is drawn as a phone), for a check at another size.
+const custom = process.env.SHOOT_SIZES
+  ? Object.fromEntries(
+      process.env.SHOOT_SIZES.split(",").map((entry) => {
+        const [name, size] = entry.split(":");
+        const [width, height] = size.split("x").map(Number);
+        return [name, { width, height, mobile: width < 768 }];
+      }),
+    )
+  : null;
+const sizesFor = (scene) => custom ?? (SHORT_SCENES.has(scene) ? { ...SIZES, short: SHORT } : SIZES);
 const BASE = process.env.SCREENS_URL ?? "http://localhost:5199/";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const PORT = Number(process.env.CDP_PORT ?? 9333);
@@ -182,7 +205,7 @@ try {
   for (const name of names) {
     const query = SCENES[name];
     if (query === undefined) throw new Error(`no scene ${name}`);
-    for (const [sizeName, size] of Object.entries(SIZES)) {
+    for (const [sizeName, size] of Object.entries(sizesFor(name))) {
       for (const theme of ["light", "dark"]) {
         await call("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
         await call("Emulation.setTouchEmulationEnabled", { enabled: size.mobile });
