@@ -21,6 +21,15 @@ describe("what was posted for a request", () => {
     expect(readPosted(SCOPE, SHOWN, now)).toMatchObject({ outcome: "taken", receipt: "held" });
   });
 
+  it("keeps another tab's known answer over this page's unknown one written in the same millisecond", () => {
+    const now = 1_800_000_000_000;
+    writePosted(SCOPE, SHOWN, { decision: "allow", label: "Allow", outcome: "unknown" }, undefined, now);
+    const stored = JSON.parse(window.localStorage.getItem(`swe.sv.answer.v1:${SCOPE}`) ?? "{}") as Record<string, Record<string, unknown>>;
+    for (const row of Object.values(stored)) Object.assign(row, { o: "taken", r: "accepted", a: now });
+    window.localStorage.setItem(`swe.sv.answer.v1:${SCOPE}`, JSON.stringify(stored));
+    expect(readPosted(SCOPE, SHOWN, now)).toMatchObject({ outcome: "taken", receipt: "accepted" });
+  });
+
   it("takes another tab's later write over this page's copy", () => {
     const now = 1_800_000_000_000;
     writePosted(SCOPE, SHOWN, { decision: "allow", label: "Allow", outcome: "unknown" }, undefined, now);
