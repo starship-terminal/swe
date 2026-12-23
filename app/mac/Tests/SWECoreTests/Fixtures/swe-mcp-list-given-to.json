@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "data": {
+    "harnesses": [
+      "claude",
+      "claude-desktop",
+      "codex"
+    ],
+    "servers": [
+      {
+        "name": "fixture-shared",
+        "transport": "stdio",
+        "command": "fixture-shared-bin",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [
+          "claude-desktop"
+        ],
+        "conflict": false,
+        "variants": [
+          [
+            "claude-desktop"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": true,
+        "disabled_in": [
+          "codex"
+        ],
+        "given_to": [
+          "claude",
+          "claude-desktop"
+        ],
+        "type": "dev"
+      },
+      {
+        "name": "fixture-http",
+        "transport": "http",
+        "command": null,
+        "args": [],
+        "url": "https://fixture.example/mcp",
+        "env_keys": [],
+        "header_keys": [
+          "Authorization"
+        ],
+        "harnesses": [
+          "claude"
+        ],
+        "conflict": false,
+        "variants": [
+          [
+            "claude"
+          ]
+        ],
+        "secrets_missing": [],
+        "in_hub": true,
+        "given_to": [
+          "claude"
+        ],
+        "type": "search"
+      },
+      {
+        "name": "fixture-hub-only",
+        "transport": "stdio",
+        "command": "hub-only-bin",
+        "args": [],
+        "url": null,
+        "env_keys": [],
+        "header_keys": [],
+        "harnesses": [],
+        "conflict": false,
+        "variants": [],
+        "secrets_missing": [],
+        "in_hub": true,
+        "given_to": []
+      }
+    ]
+  }
+}
