@@ -104,6 +104,7 @@ def get(ctx, args: dict) -> dict:
     gateway = _add_gateway(servers, [row for row, _ in pairs])
     return {
         "harnesses": harnesses,
+        "harness_order": harness_order(),
         "servers": servers,
         "gateway": gateway,
         "caps": _caps(harnesses),
@@ -112,6 +113,15 @@ def get(ctx, args: dict) -> dict:
         "folders": folders,
         "machine": (ctx.machine or {}).get("name"),
     }
+
+
+def harness_order() -> list[str]:
+    """The order the user gave their harnesses in the Mac app's Provider
+    visibility, which the control pane's rail keeps. Empty where the app has
+    none saved (a Linux hub): the rail keeps swe's order then."""
+    from swe.remote.catalog import _provider_visibility
+
+    return _provider_visibility()[0]
 
 
 def _add_gateway(servers: list[dict], raw_rows: list[dict]) -> dict:
@@ -406,8 +416,12 @@ def _toggle(ctx, body: dict) -> dict:
         harnesses, pairs = inventory()
         if harness not in harnesses:
             raise PageError(404, "unknown_harness", f"No harness named {harness} here. Refresh and try again.")
+        # The command takes any name: one nothing holds would still write the hub.
+        if not any(row["name"] == name for row, _ in pairs):
+            raise PageError(404, "unknown_server", f"No server named {name}. Refresh and try again.")
         command = mcp_cli.cmd_enable if on else mcp_cli.cmd_disable
-        code, out, err = _mcp_gate._capture(command, [name, f"--for={harness}", "--json"])
+        # The name last: first, a server called "help" would print the help.
+        code, out, err = _mcp_gate._capture(command, [f"--for={harness}", "--json", name])
     try:
         data = json.loads(out)["data"]
     except (ValueError, KeyError, TypeError):

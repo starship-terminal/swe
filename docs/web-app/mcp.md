@@ -28,8 +28,10 @@ the Mac's `McpHarnessBoard` rules; it loads after `mcp-gate.js` and before
   and the endpoint ("Warp-Gate is not installed" with none). It opens the
   Warp-Gate pane.
 - **Rail**: a row per harness that reads MCP servers, with its logo, name and
-  how many servers it is given, in swe's harness order (the Mac keeps its own
-  saved order). On a phone it is a menu above the list. The selected harness
+  how many servers it is given, in the order saved in the Mac app's Provider
+  visibility on the hub machine (`harness_order` in the payload), with any
+  harness it does not name after, in swe's order; a hub with no saved order
+  (Linux) keeps swe's order. On a phone it is a menu above the list. The selected harness
   is remembered (`swe.mcpControlHarness`).
 - **Harness header**: the name, "N on · M turned off", "Takes local servers
   only" for Claude Desktop, and **Add servers**.
@@ -61,7 +63,8 @@ harness"); turned off when `disabled_in` names it; else not given. Until the
 gateway has answered, a server without `given_to` that the harness does not
 hold is unknown, so the pane shows loading; if the read fails, the servers
 marked shared are locked ("Warp-Gate could not be read") and a note says
-so. Every case is a test in `tests/test_webapp_mcp.py`.
+so. A later read that fails counts the same: an earlier one only still
+supplies titles, logos and which servers may be shared. Every case is a test in `tests/test_webapp_mcp.py`.
 
 ### The server sheet
 
@@ -99,6 +102,7 @@ each definition, where it is missing, **Secrets**, **Sync** and **Remove**.
 ```json
 {
   "harnesses": ["claude", "cursor", "codex"],
+  "harness_order": ["codex", "claude"],
   "servers": [{
     "name": "linear", "transport": "stdio",
     "summary": "node ~/srv/linear-mcp/build/index.js --token …",
@@ -141,7 +145,8 @@ write lock, for one harness and one server. It answers `{"server", "harness",
 "on", "enabled_in", "disabled_in", "failed_in", "stayed", "message",
 "page"}`: `stayed` is true when the harness did not end up as asked and
 `message` is swe's reason; `page` is the list after the write. An unknown
-harness is 404 `unknown_harness`, a bad shape 422, and a refusal with no
+harness is 404 `unknown_harness`, a server the list does not hold 404
+`unknown_server`, a bad shape 422, and a refusal with no
 document (the reserved name `warp-gate`, a server the harness holds nothing
 for) 409 `toggle_refused`.
 
@@ -677,4 +682,5 @@ No answer holds a secret value.
   applies it at once where no harness file would change.
 - **Own copies** rows open the server sheet over the Warp-Gate pane, or move
   to the Harnesses pane first while the list is still being read.
-- The rail keeps swe's harness order rather than a saved one.
+- With no harness order saved, the rail keeps swe's order, where the Mac
+  app uses its own catalogue's.

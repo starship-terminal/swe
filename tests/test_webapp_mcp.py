@@ -1175,10 +1175,25 @@ class TestToggle(_SyncHome, unittest.TestCase):
                            ({"server": "linear", "harness": "claude", "on": "no"}, "bad_on"),
                            ({"server": "--all", "harness": "claude", "on": False}, "bad_server"),
                            ({"server": "linear", "harness": "--for=cursor", "on": False}, "bad_harness"),
-                           ({"server": "warp-gate", "harness": "claude", "on": False}, "toggle_refused"),
+                           ({"server": "warp-gate", "harness": "claude", "on": False}, "unknown_server"),
                            ({"server": "keep", "harness": "claude", "on": False}, "toggle_refused")):
             self.assertEqual(self.refused(**body).code, code, body)
         self.assertEqual(self.snapshot(), before)
+
+    def test_a_server_nothing_holds_is_a_404_and_writes_nothing(self):
+        before = self.snapshot()
+        for on in (True, False):
+            for name in ("ghost", "../../etc/passwd", "help", "a b"):
+                error = self.refused(server=name, harness="claude", on=on)
+                self.assertEqual((error.status, error.code), (404, "unknown_server"), name)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_list_carries_the_users_harness_order(self):
+        with patch("swe.remote.catalog._provider_visibility", return_value=(["codex", "claude"], set())):
+            self.assertEqual(mcp.get(_ctx(), {})["harness_order"], ["codex", "claude"])
+        # Nothing saved (no Mac app here): the page keeps swe's order.
+        with patch("swe.remote.catalog.APP_PREFS", self.home / "none.plist"):
+            self.assertEqual(mcp.get(_ctx(), {})["harness_order"], [])
 
     def test_rows_say_when_the_url_is_the_gateways_own_entry(self):
         self.assertTrue(mcp.is_gateway_url("gh", "http://127.0.0.1:8478/mcp/gh"))
@@ -1376,6 +1391,30 @@ const make = (servers, harness, facts = NONE) => hbMake(servers, harness, env(fa
           hbBind();
           return rows.map((r) => typeof r.onclick);""")
         self.assertEqual(got, ["function", "function"])
+
+    def test_the_page_datas_harness_order_reaches_the_rail(self):
+        got = self.run_js("""
+          const data = { harnesses: ["claude", "cursor", "codex"], servers: [], caps: {} };
+          globalThis.mcpShared = { data: () => data };
+          const ids = () => hbNow().rail.map((r) => r.harness);
+          const none = ids();
+          data.harness_order = [];
+          const empty = ids();
+          data.harness_order = ["codex", "gemini", "claude"];
+          return [none, empty, ids(), hbNow().selected];""")
+        self.assertEqual(got, [["claude", "cursor", "codex"], ["claude", "cursor", "codex"],
+                               ["codex", "claude", "cursor"], "codex"])
+
+    def test_a_failed_reread_after_a_good_one_is_not_read(self):
+        """Mac: a failed status read makes the phase failed, so a shared
+        server the off list names is Turned off, locked, and the note shows."""
+        got = self.run_js("""
+          const d = { state: "on", settings: { enabled: true, mode: "single", endpoint: "e" },
+            services: [svc("s")], not_through: [], connected: [{ harness: "claude", connected: true, supported: true }] };
+          const f = hbFactsFrom(d, { status: 500, data: null }, new Map([["s", svc("s", { title: "Ess" })]]));
+          const b = make([srv("s", { disabled_in: ["claude"] })], "claude", f);
+          return [f.phase, b.turnedOff.map((r) => [r.title, r.lock]), b.gatewayNote !== null, hbLine(f).state];""")
+        self.assertEqual(got, ["failed", [["Ess", "Warp-Gate could not be read"]], True, "Status unknown"])
 
     def test_the_add_sheet_offers_what_the_harness_lacks_and_filters(self):
         got = self.run_js("""

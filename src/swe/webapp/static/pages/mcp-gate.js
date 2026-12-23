@@ -538,7 +538,7 @@ function gateCatalogueRow(c, side, i, d) {
   return `<div class="mcp-gate-item catalogue" style="--i:${Math.min(i, 12)}">${gateLogo(c)}
     <span class="mcp-gate-main"><span class="mcp-gate-name">${esc(c.title)}</span>
       <span class="caption mcp-gate-line">${esc(gateCategoryLabel(d, c.category))}</span></span>${action}
-    ${a.error ? `<p class="error mcp-gate-row-error" role="alert">${esc(`${c.title} could not be added. ${a.error}`)}</p>` : ""}</div>`;
+    ${a.error ? `<p class="error mcp-gate-row-error" role="alert">${esc(`${c.title} could not be added. ${gateCap(a.error)}`)}</p>` : ""}</div>`;
 }
 
 /* Servers that cannot go behind the gate, each with its reason; a row opens

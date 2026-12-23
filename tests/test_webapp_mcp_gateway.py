@@ -1939,7 +1939,7 @@ class TestGateScript(unittest.TestCase):
             session: row.includes("One per session"), checked: row.includes('data-gate-on="a" aria-label="Alpha through Warp-Gate" checked'),
             local: local.includes('aria-label="Install Xylo"'), remote: remote.includes('aria-label="Connect Hosted"'),
             manual: manual.includes("Set up by hand"), busy: busy.includes("Adding"),
-            waits: waits.includes("Another change is running"), failed: failed.includes("Xylo could not be added. no clone") }));""")
+            waits: waits.includes("Another change is running"), failed: failed.includes("Xylo could not be added. No clone") }));""")
         self.assertEqual(set(got.values()), {True}, got)
 
     def test_the_strip_has_a_button_per_harness_and_says_who_goes_through(self):

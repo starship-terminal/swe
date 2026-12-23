@@ -46,14 +46,15 @@ function hbFacts(o = {}) {
 }
 
 /* The page's gateway data (`gate.data`, mcp-gate.js) as facts. `failure` is
- * a read that failed; `stale` is the services of the last list that was
- * read, kept for titles and logos through a failed one. */
+ * a read that failed, the first or a later one: what an earlier read said is
+ * then no longer current, as on the Mac, which drops its status. `stale` is
+ * the services of the last list that was read, kept through a failed one for
+ * titles, logos and for which servers the gateway may run. */
 function hbFactsFrom(d, failure, stale) {
-  if (!d) {
-    return failure ? hbFacts({ phase: "failed", services: stale || new Map(), list: "failed" })
-      : hbFacts({ phase: "loading", list: "reading" });
+  if (failure || (d && d.state === "unreadable")) {
+    return hbFacts({ phase: "failed", services: stale || new Map(), list: "failed" });
   }
-  if (d.state === "unreadable") return hbFacts({ phase: "failed", services: stale || new Map(), list: "failed" });
+  if (!d) return hbFacts({ phase: "loading", list: "reading" });
   const services = new Map();
   for (const s of [...(d.services || []), ...(d.not_through || [])]) {
     if (s && typeof s.id === "string" && !services.has(s.id)) services.set(s.id, s);
@@ -443,7 +444,7 @@ function hbNow() {
   const servers = d.servers.filter((s) => !s.gate_entry);
   const env = { facts: f, caps: d.caps || {} };
   const waiting = hbWaits(f, servers);
-  const rail = waiting ? [] : hbRail(d.harnesses, servers, [], env);
+  const rail = waiting ? [] : hbRail(d.harnesses, servers, d.harness_order || [], env);
   const selected = rail.some((r) => r.harness === hb.selected) ? hb.selected
     : rail.some((r) => r.harness === hbStored()) ? hbStored() : rail.length ? rail[0].harness : null;
   return { d, f, servers, env, waiting, rail, selected, board: selected ? hbMake(servers, selected, env) : null };
