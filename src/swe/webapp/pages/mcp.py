@@ -37,6 +37,11 @@ server refers to.
 <name> --from=<places>`` (``remove_places`` + ``remove_server``) for the
 places the confirm named, each of which must still hold the server.
 
+``POST /v1/app/mcp/toggle`` is a control-pane row's switch and the Add
+servers sheet's Add: ``{"server", "harness", "on"}`` runs ``swe mcp enable``
+or ``disable <server> --for=<harness>`` in process, for that one harness
+alone, and answers what the command switched plus the list as it is now.
+
 ``GET /v1/app/mcp?view=gateway`` is the Warp-Gate view's data and the
 ``gateway_*`` POSTs its writes (``_mcp_gate``): swe's own ``swe mcp gateway``
 functions in process, never a second copy of their logic.
@@ -113,9 +118,9 @@ def _add_gateway(servers: list[dict], raw_rows: list[dict]) -> dict:
     """``via_gate`` on each shared server's row: the harnesses that reach it
     through the one ``warp-gate`` entry (``gateway.mode: single``), which
     hold no copy of it and are never missing it. And ``gateway``: the
-    settings the Per harness view words its notes from. A ``warp-gate``
+    settings the server sheet words its notes from. A ``warp-gate``
     row no hub server owns is the entry itself (``entry``), whose switch is
-    Connect on the Warp-Gate view."""
+    its button on the Warp-Gate pane."""
     from swe.mcp import cli as mcp_cli
     from swe.mcp import gateway as gw
     from swe.mcp import gateway_commands as gc
@@ -174,10 +179,21 @@ def inventory() -> tuple[list[str], list[tuple[dict, object]]]:
 
 def page_row(row: dict) -> dict:
     """The swe row without its command line or URL, which become the
-    redacted ``summary``; env and header values were never in it."""
+    redacted ``summary``; env and header values were never in it.
+    ``gate_url`` says the URL is swe's own ``/mcp/<name>`` entry at the
+    gateway's loopback address (``McpHarnessBoard.isGatewayURL``), the one
+    thing the control pane reads from the URL."""
     out = {k: v for k, v in row.items() if k not in {"command", "args", "url"}}
     out["summary"] = summary(row.get("command"), row.get("args") or [], row.get("url"))
+    out["gate_url"] = is_gateway_url(row.get("name"), row.get("url"))
     return out
+
+
+def is_gateway_url(name, url) -> bool:
+    """McpHarnessBoard.isGatewayURL: ``http://127.0.0.1:<port>/mcp/<name>``."""
+    if not isinstance(name, str) or not isinstance(url, str) or not name:
+        return False
+    return re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/mcp/" + re.escape(name), url) is not None
 
 
 def probe_all(pairs: list[tuple[dict, object]],
@@ -210,7 +226,7 @@ def probe_all(pairs: list[tuple[dict, object]],
 # McpModel.sync/targets/sources): one server, copied from one source to the
 # harnesses picked, through the same ``_sync`` that ``swe mcp sync`` runs.
 
-ACTIONS = ("preview", "sync", "remove", "secret_set", "secret_value", "add", *_mcp_gate.ACTIONS)
+ACTIONS = ("preview", "sync", "remove", "secret_set", "secret_value", "add", "toggle", *_mcp_gate.ACTIONS)
 # The hub's name as a sync source or remove place. Pages from before the
 # rename send "quiver"; every request names it through hub_place, so the
 # rest of this module only ever sees "swe".
@@ -243,6 +259,8 @@ def post(ctx, action: str, body: dict) -> dict:
         return _mcp_gate.post(ctx, action, body)
     if action == "remove":
         return _remove(ctx, body)
+    if action == "toggle":
+        return _toggle(ctx, body)
     if action == "add":
         return _add(ctx, body)
     if action in ("secret_set", "secret_value"):
@@ -362,6 +380,52 @@ def _remove(ctx, body: dict) -> dict:
             raise PageError(409, "remove_failed", str(exc) or exc.__class__.__name__) from exc
     return {"server": name, "removed": removed, "absent": absent,
             "failed": failed, "page": get(ctx, {})}
+
+
+def _toggle(ctx, body: dict) -> dict:
+    """A control-pane switch: ``swe mcp enable|disable <server> --for=<harness>
+    --json`` for one harness and one server, as the Mac runs it
+    (``SweClient.mcpSetEnabled``). The reply is ``{"server", "harness", "on",
+    "enabled_in", "disabled_in", "failed_in", "stayed", "message", "page"}``:
+    ``stayed`` is true when the harness did not end up where the switch
+    asked (a partial switch prints its document on a nonzero exit), and
+    ``message`` is what swe said about it. A refusal with no document (a
+    server the harness holds nothing for, a hub with no copy) is a 409."""
+    from swe.mcp import cli as mcp_cli
+
+    if not isinstance(body, dict):
+        raise PageError(422, "bad_body", "expected a JSON object")
+    name, harness, on = body.get("server"), body.get("harness"), body.get("on")
+    if not isinstance(name, str) or not name or len(name) > NAME_MAX or name.startswith("-"):
+        raise PageError(422, "bad_server", "server must be a server name")
+    if not isinstance(harness, str) or not harness or len(harness) > NAME_MAX or harness.startswith("-"):
+        raise PageError(422, "bad_harness", "harness must be a harness name")
+    if not isinstance(on, bool):
+        raise PageError(422, "bad_on", "on must be true or false")
+    with _WRITE_LOCK:
+        harnesses, pairs = inventory()
+        if harness not in harnesses:
+            raise PageError(404, "unknown_harness", f"No harness named {harness} here. Refresh and try again.")
+        command = mcp_cli.cmd_enable if on else mcp_cli.cmd_disable
+        code, out, err = _mcp_gate._capture(command, [name, f"--for={harness}", "--json"])
+    try:
+        data = json.loads(out)["data"]
+    except (ValueError, KeyError, TypeError):
+        data = None
+    message = _mcp_gate._last_line(err)
+    if not isinstance(data, dict):
+        raise PageError(409, "toggle_refused", message or "swe refused.")
+    enabled, disabled, failed = (_names(data.get(k)) for k in ("enabled_in", "disabled_in", "failed_in"))
+    reply = {"server": name, "harness": harness, "on": on, "enabled_in": enabled, "disabled_in": disabled,
+             "failed_in": failed, "stayed": harness not in (enabled if on else disabled),
+             "message": message or None}
+    # The page repaints from this: the list as it is now, after the write.
+    reply["page"] = get(ctx, {})
+    return reply
+
+
+def _names(value) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 # ------------------------------------------------------------------- add
@@ -678,7 +742,7 @@ def _plan(request: dict) -> dict:
         raise PageError(422, "reserved_name",
                         f"{name} is the gateway's own entry in "
                         f"{', '.join(sorted(entry_in & {source, *request['targets']}))}, not a server. "
-                        "Turn it on or off per harness with Connect on the Warp-Gate view.")
+                        "Turn it on or off per harness with its button on the Warp-Gate pane.")
     if source not in sources(row):
         raise PageError(422, "bad_source", f"{name} can't be copied from {source}.")
     hub = mcp_cli.get_hub_servers()

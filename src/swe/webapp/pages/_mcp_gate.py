@@ -379,6 +379,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     catalogue = [{"id": c["id"], "title": c.get("title") or c["id"],
                   "category": _category(c.get("category")),
                   "addable": bool(c.get("addable")), "why_not": c.get("why_not"),
+                  "kind": c.get("kind") if isinstance(c.get("kind"), str) else None,
                   "icon": icon_file(c["id"], c.get("icon"))}
                  for c in (document or {}).get("catalogue") or []
                  if isinstance(c, dict) and isinstance(c.get("id"), str)]
@@ -388,6 +389,7 @@ def gate_payload(ctx, pairs: list | None = None) -> dict:
     return {
         "view": "gateway",
         "state": state,
+        "machine": (ctx.machine or {}).get("name"),
         "settings": settings,
         "binary": bool(binary),
         "install": {"command": INSTALL_COMMAND},
@@ -431,7 +433,7 @@ def _service_row(row: dict, hub: dict, holders: dict, settings: dict) -> dict:
     row = gc.judge_service(row, hub, settings)
     out = {k: row.get(k) for k in (
         "id", "title", "description", "source", "on", "gateable", "why_not", "state", "error",
-        "indexed_at", "expose", "last_call")}
+        "indexed_at", "expose", "last_call", "kind", "host", "runs")}
     # Counts reach the page's HTML as they are: only a whole number passes.
     for k in ("tools", "tools_unlisted", "calls", "call_errors"):
         out[k] = _count(row.get(k))
@@ -441,8 +443,22 @@ def _service_row(row: dict, hub: dict, holders: dict, settings: dict) -> dict:
     out["title"] = out["title"] or out["id"]
     out["icon"] = icon_file(out["id"], row.get("icon"))
     out["in_hub"] = out["id"] in hub
+    out["remote"] = _remote_side(row, hub)
     out["places"] = ["swe", *holders.get(out["id"], [])] if out["in_hub"] else []
     return out
+
+
+def _remote_side(row: dict, hub: dict) -> bool:
+    """Whether a service is reached at a URL, for the gateway pane's Local
+    and Remote sections: the hub entry (a URL or a command) decides for a
+    service in the hub, else its own row does: a host, or the catalogue's
+    ``hosted`` kind (``WarpGateSide.of(_:hubRemote:)``)."""
+    from swe.mcp.inventory import _is_url
+
+    entry = hub.get(row.get("id"))
+    if entry is not None:
+        return _is_url(entry)
+    return bool(row.get("host")) or row.get("kind") == "hosted"
 
 
 # ------------------------------------------------------------------ writes

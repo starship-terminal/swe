@@ -8,6 +8,7 @@ file is ever touched.
 """
 
 import json
+import re
 import os
 import shutil
 import socket
@@ -143,6 +144,22 @@ class TestGatePayload(GateHome, unittest.TestCase):
         self.assertEqual({r["harness"] for r in d["connected"]}, {"claude", "cursor", "codex"})
         self.assertEqual((d["connected_count"], d["connectable"], d["would_connect"]), (0, 3, 3))
         self.assertTrue(d["can_add"])  # swe mcp gateway add, from G29
+
+    def test_each_service_says_which_section_it_lists_under(self):
+        """The hub entry decides Local or Remote; the catalogue's kind does
+        for an entry that is not in the hub."""
+        servers = self.hub_data()["mcpServers"]
+        servers["web"] = {"url": "https://mcp.example.com/mcp", "type": "http"}
+        self.write_hub(servers, self.hub_data()["gateway"])
+        self.services(svc("web", runs="per_session"), svc("notion", on=True, kind="hosted"),
+                      catalogue=[{"id": "hosted", "title": "H", "category": "dev", "addable": True, "kind": "hosted"},
+                                 {"id": "built", "title": "B", "category": "dev", "addable": True}])
+        d = self.get()
+        rows = {r["id"]: r for r in d["services"]}
+        self.assertEqual((rows["web"]["remote"], rows["web"]["runs"], rows["notion"]["remote"]),
+                         (True, "per_session", False))
+        self.assertEqual({c["id"]: c["kind"] for c in d["catalogue"]}, {"hosted": "hosted", "built": None})
+        self.assertEqual(d["machine"], "box")
 
     def test_not_installed_has_no_services_and_says_how_to_install(self):
         with patch.dict(os.environ, {"PATH": SYSTEM_PATH}):
@@ -1806,17 +1823,20 @@ class TestGateScript(unittest.TestCase):
           process.stdout.write(JSON.stringify([before, after, gateView()]));""")
         self.assertEqual(got, ["harness", "gateway", "harness"])
 
-    def test_a_not_through_the_gate_link_opens_per_harness_on_that_server(self):
-        """The in-memory choice wins over storage, so the link has to change
-        it too, and the server's name goes on to the page."""
+    def test_an_own_copies_row_opens_the_server_here_or_on_the_harnesses_pane(self):
+        """The sheet opens over this pane; with the list unread, the choice
+        of pane moves (it wins over storage) and the name goes on to it."""
         got = self.run_js("""
           const seen = [];
-          globalThis.mcpShared = { render: (animate, name) => seen.push([animate, name, gateView()]) };
+          let ready = true;
+          globalThis.mcpShared = { openServer: () => ready, render: (animate, name) => seen.push([animate, name, gateView()]) };
           gateSetView("gateway");
-          const before = gateView();
-          gateOpenPerHarness("repl");
-          process.stdout.write(JSON.stringify([before, gateView(), seen, store["swe.mcpView"]]));""")
-        self.assertEqual(got, ["gateway", "harness", [[True, None, "gateway"], [True, "repl", "harness"]], "harness"])
+          gateOpenOwn("repl");
+          const stayed = [gateView(), seen.length];
+          ready = false;
+          gateOpenOwn("repl");
+          process.stdout.write(JSON.stringify([stayed, gateView(), seen.slice(1), store["swe.mcpView"]]));""")
+        self.assertEqual(got, [["gateway", 1], "harness", [[True, "repl", "harness"]], "harness"])
 
     def test_a_late_removal_reply_paints_only_while_the_view_is_on_screen(self):
         got = self.run_js("""
@@ -1836,20 +1856,147 @@ class TestGateScript(unittest.TestCase):
 
     def test_the_filter_counts_n_of_m_across_every_list(self):
         got = self.run_js("""
-          const d = { services: [
-              { id: "a", title: "Alpha", category: "dev", on: true, description: "" },
-              { id: "b", title: "Beta", category: "search", on: true, description: "finds things" },
-              { id: "c", title: "Gamma", category: "dev", on: false, description: "" }],
-            catalogue: [{ id: "x", title: "Xylo", category: "dev" }],
-            not_through: [{ id: "r", title: "Repl", category: "other" }] };
-          const n = (f) => f.on.length + f.off.length + f.catalogue.length + f.notThrough.length;
+          const svc = (id, o = {}) => ({ id, title: id, category: "other", on: true, gateable: true, keys: [],
+            remote: false, tools: 3, state: "running", ...o });
+          const d = { state: "on", can_add: true, categories: [{ id: "all", label: "All" }, { id: "dev", label: "Dev" },
+              { id: "search", label: "Search" }, { id: "other", label: "Other" }],
+            offers: { catalogue_enabled: true },
+            services: [svc("b", { title: "Beta", category: "search", description: "finds things" }),
+              svc("a", { title: "Alpha", category: "dev" }), svc("c", { title: "Gamma", category: "dev", on: false }),
+              svc("u", { title: "Uno", on: false, remote: true })],
+            catalogue: [{ id: "x", title: "Xylo", category: "dev", addable: true, kind: "built" },
+              { id: "h", title: "Hosted", category: "other", addable: true, kind: "hosted" }],
+            not_through: [svc("r", { title: "Repl", gateable: false, on: false, why_not: "stateful" }),
+              svc("on-anyway", { title: "Zed", gateable: false, why_not: "url" })] };
+
+          const n = (b) => b.on.length + b.available.length + b.catalogue.length + b.perHarness.length;
           const out = [];
-          gate.category = "all"; gate.query = ""; out.push(n(gateFiltered(d)));
-          gate.category = "dev"; out.push(n(gateFiltered(d)));
-          gate.category = "all"; gate.query = "things"; out.push(n(gateFiltered(d)));
-          gate.query = "zzz"; out.push(n(gateFiltered(d)));
+          for (const [cat, q] of [["all", ""], ["dev", ""], ["all", "things"], ["all", "zzz"]]) out.push(n(gateBoard(d, cat, q)));
+          out.push(gateBoard(d, "all", "").total);
           process.stdout.write(JSON.stringify(out));""")
-        self.assertEqual(got, [5, 3, 1, 0])
+        self.assertEqual(got, [8, 3, 1, 0, 8])
+
+    def test_local_and_remote_put_on_services_first_and_own_copies_apart(self):
+        """WarpGateSections: on, then off, then the catalogue; a hosted entry
+        is Remote; a service already on is listed as on whatever warp-gate
+        now says about gating it."""
+        got = self.run_js("""
+          const svc = (id, o = {}) => ({ id, title: id, category: "other", on: true, gateable: true, keys: [],
+            remote: false, tools: 3, state: "running", ...o });
+          const d = { state: "on", can_add: true, categories: [{ id: "all", label: "All" }, { id: "dev", label: "Dev" },
+              { id: "search", label: "Search" }, { id: "other", label: "Other" }],
+            offers: { catalogue_enabled: true },
+            services: [svc("b", { title: "Beta", category: "search", description: "finds things" }),
+              svc("a", { title: "Alpha", category: "dev" }), svc("c", { title: "Gamma", category: "dev", on: false }),
+              svc("u", { title: "Uno", on: false, remote: true })],
+            catalogue: [{ id: "x", title: "Xylo", category: "dev", addable: true, kind: "built" },
+              { id: "h", title: "Hosted", category: "other", addable: true, kind: "hosted" }],
+            not_through: [svc("r", { title: "Repl", gateable: false, on: false, why_not: "stateful" }),
+              svc("on-anyway", { title: "Zed", gateable: false, why_not: "url" })] };
+
+          const s = gateSections(gateBoard(d, "all", ""));
+          const ids = (rows) => rows.map((r) => r.service ? r.service.id : "entry:" + r.entry.id);
+          process.stdout.write(JSON.stringify([ids(s.local), ids(s.remote), s.ownCopies.map((o) => o.id)]));""")
+        self.assertEqual(got, [["a", "b", "on-anyway", "c", "entry:x"], ["u", "entry:h"], ["r"]])
+
+    def test_sections_fold_after_ten_and_never_under_a_search(self):
+        got = self.run_js("""
+          const rows = Array.from({ length: 13 }, (_, i) => i);
+          const f = (open, filtering) => { const x = gateFold(rows, open, filtering); return [x.shown.length, x.hidden]; };
+          const own = Array.from({ length: 12 }, (_, i) => ({ id: "s" + i, title: "s" + i, why_not: "stateful" }));
+          const html = () => gateOwnHtml(own);
+          const folded = [(html().match(/data-gate-own=/g) || []).length, html().includes("Show 2 more")];
+          gate.unfolded.add("own");
+          const open = [(html().match(/data-gate-own=/g) || []).length, html().includes("Show fewer")];
+          process.stdout.write(JSON.stringify([f(false, false), f(true, false), f(false, true), folded, open]));""")
+        self.assertEqual(got, [[10, 3], [13, 0], [13, 0], [10, True], [12, True]])
+
+    def test_a_row_names_its_switch_state_and_the_add_icon(self):
+        got = self.run_js("""
+          const svc = (id, o = {}) => ({ id, title: id, category: "other", on: true, gateable: true, keys: [],
+            remote: false, tools: 3, state: "running", ...o });
+          const d = { state: "on", can_add: true, categories: [{ id: "all", label: "All" }, { id: "dev", label: "Dev" },
+              { id: "search", label: "Search" }, { id: "other", label: "Other" }],
+            offers: { catalogue_enabled: true },
+            services: [svc("b", { title: "Beta", category: "search", description: "finds things" }),
+              svc("a", { title: "Alpha", category: "dev" }), svc("c", { title: "Gamma", category: "dev", on: false }),
+              svc("u", { title: "Uno", on: false, remote: true })],
+            catalogue: [{ id: "x", title: "Xylo", category: "dev", addable: true, kind: "built" },
+              { id: "h", title: "Hosted", category: "other", addable: true, kind: "hosted" }],
+            not_through: [svc("r", { title: "Repl", gateable: false, on: false, why_not: "stateful" }),
+              svc("on-anyway", { title: "Zed", gateable: false, why_not: "url" })] };
+
+          const row = gateServiceRow(svc("a", { title: "Alpha", runs: "per_session" }), 0);
+          const local = gateCatalogueRow(d.catalogue[0], "local", 0, d);
+          const remote = gateCatalogueRow(d.catalogue[1], "remote", 0, d);
+          const manual = gateCatalogueRow({ id: "m", title: "Man", category: "dev", addable: false }, "local", 0, d);
+          gate.adding.set("x", { working: true });
+          const busy = gateCatalogueRow(d.catalogue[0], "local", 0, d);
+          const waits = gateCatalogueRow(d.catalogue[1], "remote", 0, d);
+          gate.adding.set("x", { working: false, error: "no clone" });
+          const failed = gateCatalogueRow(d.catalogue[0], "local", 0, d);
+          process.stdout.write(JSON.stringify({
+            session: row.includes("One per session"), checked: row.includes('data-gate-on="a" aria-label="Alpha through Warp-Gate" checked'),
+            local: local.includes('aria-label="Install Xylo"'), remote: remote.includes('aria-label="Connect Hosted"'),
+            manual: manual.includes("Set up by hand"), busy: busy.includes("Adding"),
+            waits: waits.includes("Another change is running"), failed: failed.includes("Xylo could not be added. no clone") }));""")
+        self.assertEqual(set(got.values()), {True}, got)
+
+    def test_the_strip_has_a_button_per_harness_and_says_who_goes_through(self):
+        got = self.run_js("""
+          globalThis.Fmt = { mark: (h) => ({ name: { claude: "Claude Code", cursor: "Cursor", "claude-desktop": "Claude Desktop" }[h] || h }),
+            logo: (h) => "<i>" + h + "</i>" };
+          const rows = [{ harness: "claude", supported: true, connected: true, off: false },
+            { harness: "cursor", supported: true, connected: false, off: false },
+            { harness: "claude-desktop", supported: false, connected: false, off: false, why_not: "local servers only" }];
+          const tip = (row, single, write) => gateHarnessButton(row, single, write).tip;
+          const single = { settings: { enabled: true, mode: "single" }, connected: rows };
+          const per = { settings: { enabled: true, mode: "per_server" }, connected: rows };
+          const out = {
+            tips: [tip(rows[0], true, "idle"), tip(rows[1], true, "idle"), tip(rows[1], false, "idle"), tip(rows[2], true, "idle"),
+              tip({ ...rows[1], off: true }, false, "idle"), tip(rows[0], true, "waiting"), tip(rows[1], true, "inFlight")],
+            summary: [gateSummary(single), gateSummary(per)] };
+          let html = gateHarnessesHtml(single);
+          out.buttons = (html.match(/data-gate-hconn=/g) || []).length;
+          out.disabled = (html.match(/ disabled/g) || []).length;
+          gate.connecting = "claude";
+          html = gateHarnessesHtml(single);
+          out.duringWrite = (html.match(/<button[^>]* disabled/g) || []).length;
+          gate.connecting = null;
+          out.afterFailedRead = gateHarnessesHtml({ ...single, error: "no" }).includes("data-gate-hconn");
+          out.perServer = gateHarnessesHtml(per).includes("data-gate-hconn");
+          process.stdout.write(JSON.stringify(out));""")
+        self.assertEqual(got["tips"], [
+            "Claude Code: through Warp-Gate. Click to disconnect.",
+            "Cursor: not through Warp-Gate. Click to connect.",
+            "Cursor: would connect with one entry per harness.",
+            "Claude Desktop: cannot connect: local servers only.",
+            "Cursor: switched off for Warp-Gate.",
+            "Claude Code: through Warp-Gate. Another change is running. Try again when it is done.",
+            "Cursor: connecting …"])
+        self.assertEqual(got["summary"], ["1 connected", "2 would connect"])
+        self.assertEqual((got["buttons"], got["disabled"], got["duringWrite"]), (2, 0, 2))
+        self.assertFalse(got["afterFailedRead"])
+        self.assertFalse(got["perServer"])
+
+    def test_every_icon_the_panes_draw_exists(self):
+        for page, table, call in (("mcp-gate.js", "GATE_SVG", "gateSvg"), ("mcp-harness.js", "HB_SVG", "hbSvg"),
+                                  ("mcp.js", "MCP_SVG", "mcpSvg")):
+            source = self.PAGE.with_name(page).read_text(encoding="utf-8")
+            body = source[source.index(f"const {table} = {{"):]
+            names = set(re.findall(r"^  (\w+): '", body[:body.index("\n};")], re.M))
+            used = set()
+            for args in re.findall(rf"{call}\(([^()]*)\)", source):
+                # The name is the first argument: one string, or the two sides of a ternary.
+                head = args.split(",")[0]
+                used.update(re.findall(r'"(\w+)"', head.split("?", 1)[-1]))
+            self.assertLessEqual(used, names, f"{page} draws icons it does not define")
+
+    def test_the_mode_control_words(self):
+        got = self.run_js("""process.stdout.write(JSON.stringify(
+          [["single", true], ["single", false], ["per_server", true], ["per_server", false]].map(([m, e]) => gateModeWords(m, e)[0])));""")
+        self.assertEqual(got, ["One entry per harness today", "Warp-Gate is off", "One entry per shared server today",
+                               "One entry per shared server is the setting"])
 
     def test_a_read_that_lands_after_the_switch_does_not_paint_and_writes_invalidate_the_other_view(self):
         from tests.test_webapp import app_js_function
