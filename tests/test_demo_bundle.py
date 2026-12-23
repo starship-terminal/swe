@@ -139,7 +139,7 @@ class PageTest(unittest.TestCase):
         bundle = _load("bundle")
         html = bundle.index_html()
         self.assertLess(html.index('src="demo.js"'), html.index('src="format.js"'))
-        texts = {"index.html": html, "pages.js": bundle.pages_js()}
+        texts = {"index.html": html, "pages.js": bundle.pages_js(list((bundle.STATIC / "pages").iterdir()))}
         texts |= {p.name: bundle.relative(p.read_text(encoding="utf-8")) for p in bundle.STATIC.glob("*.js")}
         for name, text in texts.items():
             self.assertIsNone(bundle.ROOT_URL.search(text), name)

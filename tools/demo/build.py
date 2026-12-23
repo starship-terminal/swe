@@ -1,4 +1,4 @@
-"""Builds the demo bundle: ``python3 tools/demo/build.py [--out=DIR] [--keep]``.
+"""Builds the demo bundle: ``python3 tools/demo/build.py [--out=DIR] [--draft] [--keep]``.
 
 Makes a new folder under /tmp, writes the invented
 home there (``sample.py``), records the real hub's answers over it
@@ -52,6 +52,8 @@ def run(root: Path, script: str, *args: str) -> None:
 
 def main() -> None:
     out = Path(next((a[6:] for a in sys.argv[1:] if a.startswith("--out=")), HERE.parents[1] / "build" / "demo")).resolve()
+    # A build that fails leaves no older bundle to be taken for its own.
+    (out / "swe-demo.tar.gz").unlink(missing_ok=True)
     root = Path(os.path.realpath(tempfile.mkdtemp(prefix="swe-demo-", dir="/tmp")))
     try:
         stage(root)
@@ -60,7 +62,8 @@ def main() -> None:
             print(root)
             return
         run(root, "record.py")
-        done = subprocess.run([sys.executable, str(HERE / "bundle.py"), f"--record={root / 'record'}", f"--out={out}"], check=False)
+        done = subprocess.run([sys.executable, str(HERE / "bundle.py"), f"--record={root / 'record'}", f"--out={out}", *({"--draft"} & set(sys.argv))],
+                              env={**guard.environment(root), "PATH": os.environ.get("PATH", os.defpath)}, check=False)
         if done.returncode:
             sys.exit("demo: bundle.py failed")
     finally:

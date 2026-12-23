@@ -358,7 +358,11 @@ class Sample:
         from swe.github import repos
         from swe.hooks import shim_runtime
         from swe.remote import tasks
+        from swe.sessions import transcript_mirror
 
+        # The hub takes over transcripts nobody has written to for 30 days, in
+        # the background: it would move the old chats while they are recorded.
+        transcript_mirror.set_handover(None, enabled=False)
         for name in C.REPOS:
             repos.add_pinned(f"{C.OWNER}/{name}")
         shared = str(self.hub / "hooks/claude/_generated/no-push-to-main.py")

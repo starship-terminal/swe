@@ -21,7 +21,8 @@ node tools/demo/check.mjs            # opens it in headless Chrome
 ```
 
 Building needs Python 3.11, git and `du`. The check needs Node 22 and Chrome
-(`CHROME` names one). Neither installs anything.
+(`CHROME` names one). Neither installs anything. The build packs what is
+committed; `--draft` packs changes you are trying.
 
 | Step | File | What it does |
 |---|---|---|
@@ -34,7 +35,7 @@ Building needs Python 3.11, git and `du`. The check needs Node 22 and Chrome
 
 The hub reads homes, processes and logins, so the build never trusts it to
 look only where it is told. [guard.py](../tools/demo/guard.py) runs first in
-every demo process:
+the processes that write the sample and record the hub:
 
 - The environment is built from nothing: `HOME` is a new folder under `/tmp`,
   and `PATH` holds only stand-ins and git. It refuses any other home.
@@ -86,4 +87,5 @@ Add the request to `Recorder.requests` in
 `tests/test_demo_bundle.py` checks both.
 
 A `demo-v*` tag builds the bundle and attaches it to that release
-([demo.yml](../.github/workflows/demo.yml)).
+([demo.yml](../.github/workflows/demo.yml)). A published bundle is never
+replaced, since hosts pin its checksum: a new build takes a new tag.

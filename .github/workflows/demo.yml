@@ -61,9 +61,18 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           sha=$(sha256sum swe-demo.tar.gz | cut -d' ' -f1)
-          # Never the repository's latest release: that is the app's.
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false \
-            --title "SWE demo ${TAG#demo-v}" \
-            --notes "The web app's demo bundle, built from $GITHUB_SHA. All data in it is invented. sha256 $sha"
-          gh release upload "$TAG" swe-demo.tar.gz --clobber
+          notes="The web app's demo bundle, built from $GITHUB_SHA. All data in it is invented. sha256 $sha"
+          # Two builds never have the same bytes and hosts pin this checksum, so
+          # a published file is never replaced: a new build takes a new tag.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx swe-demo.tar.gz; then
+            echo "::error::$TAG already has its bundle; tag a new demo-v* version instead"
+            exit 1
+          fi
+          # Not the repository's latest release: that is the app's.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes "$notes"
+            gh release upload "$TAG" swe-demo.tar.gz
+          else
+            gh release create "$TAG" swe-demo.tar.gz --latest=false --title "SWE demo ${TAG#demo-v}" --notes "$notes"
+          fi
           echo "swe-demo.tar.gz sha256 $sha"

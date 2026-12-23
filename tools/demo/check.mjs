@@ -75,6 +75,14 @@ const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=$
   "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "about:blank"];
 if (process.env.CI) flags.unshift("--no-sandbox");
 const browser = spawn(chrome, flags, { stdio: ["ignore", "ignore", "pipe"] });
+// However this ends, an error included, Chrome and its folders go with it.
+process.on("exit", () => {
+  browser.kill("SIGKILL");
+  for (const folder of [dir, profile]) {
+    try { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+    catch (err) { console.warn(`left ${folder}: ${err.code}`); }
+  }
+});
 const endpoint = await new Promise((done, fail) => {
   let text = "";
   const timer = setTimeout(() => fail(new Error("Chrome did not start")), 30000);
@@ -97,8 +105,14 @@ ws.addEventListener("message", ({ data }) => {
   } else listeners.forEach((f) => f(msg));
 });
 const send = (method, params = {}, sessionId) => new Promise((done, fail) => {
-  waiting.set(++serial, { done, fail });
-  ws.send(JSON.stringify({ id: serial, method, params, sessionId }));
+  const id = ++serial;
+  const timer = setTimeout(() => { waiting.delete(id); fail(new Error(`Chrome did not answer ${method}`)); }, 30000);
+  waiting.set(id, { done: (v) => { clearTimeout(timer); done(v); }, fail: (e) => { clearTimeout(timer); fail(e); } });
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+ws.addEventListener("close", () => {
+  for (const { fail } of waiting.values()) fail(new Error("Chrome closed"));
+  waiting.clear();
 });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -220,11 +234,6 @@ await send("Browser.close").catch(() => browser.kill());
 await gone;
 ws.close();
 server.close();
-for (const folder of [dir, profile]) {
-  // Chrome's helpers may write a moment longer; a leftover temporary folder is no finding.
-  try { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
-  catch (err) { console.warn(`left ${folder}: ${err.code}`); }
-}
 if (problems.length) {
   console.error(`demo check: ${problems.length} problem(s)\n  ${[...new Set(problems)].join("\n  ")}`);
   process.exit(1);

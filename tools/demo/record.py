@@ -201,13 +201,13 @@ class Recorder:
             group = "chat-" + hashlib.sha256(row["id"].encode()).hexdigest()[0]
             self.get(f"/v1/sessions?key={key}", group)
             # The hub starts reading a transcript when its chat is first opened.
-            for _ in range(1200):
+            for _ in range(300):
                 status, _kind, body = self.client.get(f"/v1/sessions/{key}/messages?limit=500")
                 if status == 200 and json.loads(body).get("messages"):
                     break
                 time.sleep(0.05)
             else:
-                sys.exit(f"demo: the chat of {row['key']} never loaded")
+                sys.exit(f"demo: the chat of {row['key']} never loaded; the hub answered {status}: {body[:200]!r}")
             self.settle(key)
             self.get(f"/v1/sessions/{key}/messages?limit=500", group)
             self.get(f"/v1/sessions/{key}/queue", group)

@@ -1,10 +1,12 @@
 """Packs the web app and the recording as ``swe-demo.tar.gz``.
 
-``bundle.py --record=DIR --out=DIR`` copies ``src/swe/webapp/static`` as it is
+``bundle.py --record=DIR --out=DIR [--draft]`` copies ``src/swe/webapp/static`` as it is
 but for these: root addresses become relative, the page scripts are joined the
 way the hub joins them (as plain functions, with no eval), and ``demo.js`` and
 ``demo.css`` go in. The session view and the install manifest are left out.
-It refuses to pack anything the contract in docs/demo-bundle.md forbids.
+It packs only files git tracks, and refuses when the app or these tools differ
+from the commit ``demo.json`` names (``--draft`` packs them anyway, for trying
+a change). It refuses anything the contract in docs/demo-bundle.md forbids.
 """
 
 from __future__ import annotations
@@ -36,6 +38,15 @@ BAR = ('<div id="demo-bar" role="note"><span>Sample data, all invented. Nothing 
        '<span class="more"> This is SWE\'s real web app, answering from a recording.</span></span></div>')
 
 
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True, text=True).stdout
+
+
+def tracked() -> list[Path]:
+    """The app's own files: a stray local one never reaches the archive."""
+    return [REPO / name for name in git("ls-files", "-z", "--", str(STATIC)).split("\0") if name]
+
+
 def relative(text: str) -> str:
     """``src="/x"`` as ``src="x"``: the bundle is served from any folder."""
     return ROOT_URL.sub(r"\1=\2", text)
@@ -54,20 +65,23 @@ def index_html() -> str:
     return text
 
 
-def pages_js() -> str:
+def pages_js(files: list[Path]) -> str:
     """Every page script in its own function, in name order, as the hub's
     /pages.js runs them; one that throws is logged and the rest still load."""
     return "\n".join(
         f"/* {p.name} */\ntry {{ (function () {{\n{relative(p.read_text(encoding='utf-8'))}\n}})(); }}\n"
         f"catch (err) {{ console.error('web app page {p.name} failed to load:', err); }}"
-        for p in sorted((STATIC / "pages").glob("*.js")))
+        for p in sorted(files) if p.parent == STATIC / "pages" and p.suffix == ".js")
 
 
 def stage(record: Path, folder: Path) -> None:
     folder.mkdir(parents=True)
-    for path in sorted(STATIC.iterdir()):
-        if not path.is_file() or path.name in LEFT_OUT:
+    files = tracked()
+    for path in files:
+        if path.parent != STATIC or path.name in LEFT_OUT:
             continue
+        if path.is_symlink():
+            sys.exit(f"demo: {path} is a link")
         if path.suffix in (".js", ".css"):
             (folder / path.name).write_text(relative(path.read_text(encoding="utf-8")), encoding="utf-8")
         else:
@@ -81,14 +95,14 @@ def stage(record: Path, folder: Path) -> None:
     (folder / "demo.js").write_text(script, encoding="utf-8")
     shutil.copyfile(HERE / "demo.css", folder / "demo.css")
     (folder / "index.html").write_text(index_html(), encoding="utf-8")
-    (folder / "pages.js").write_text(pages_js(), encoding="utf-8")
-    (folder / "pages.css").write_text("\n".join(p.read_text(encoding="utf-8") for p in sorted((STATIC / "pages").glob("*.css"))),
+    (folder / "pages.js").write_text(pages_js(files), encoding="utf-8")
+    (folder / "pages.css").write_text("\n".join(p.read_text(encoding="utf-8") for p in sorted(files) if p.parent == STATIC / "pages" and p.suffix == ".css"),
                                       encoding="utf-8")
     shutil.copyfile(STATIC / "icon-192.png", folder / "icon.png")
     shutil.copyfile(REPO / "LICENSE", folder / "LICENSE.txt")
     shutil.copytree(record, folder / "demo-api")
     project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True, capture_output=True, text=True).stdout.strip()
+    commit = git("rev-parse", "HEAD").strip()
     (folder / "demo.json").write_text(json.dumps({
         "schema": 1, "id": "swe", "name": "SWE", "version": project["version"], "commit": commit,
         "builtAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "entry": "index.html", "icon": "icon.png",
@@ -139,7 +153,10 @@ def pack(folder: Path, target: Path) -> None:
 
 
 def main() -> None:
-    args = dict(a[2:].split("=", 1) for a in sys.argv[1:])
+    args = dict(a[2:].split("=", 1) for a in sys.argv[1:] if "=" in a)
+    changed = git("status", "--porcelain", "--", "src/swe", "tools/demo")
+    if changed and "--draft" not in sys.argv:
+        sys.exit(f"demo: commit these first, or pass --draft to try them:\n{changed}")
     out = Path(args["out"])
     folder, target = out / "swe", out / "swe-demo.tar.gz"
     if folder.exists():
