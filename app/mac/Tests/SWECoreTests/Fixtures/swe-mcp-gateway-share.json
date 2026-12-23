@@ -5,6 +5,7 @@
     "changed": [
       "pd__notion"
     ],
+    "kept_off": {},
     "sync": "swe mcp sync swe --all --only=pd__notion --gateway-only"
   }
 }

@@ -893,6 +893,22 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
         let api = try server("api", inHub: true)
         #expect(entry.isGatewayEntry)
         #expect(McpInventory(harnesses: ["cursor"], servers: [entry, api]).withoutGatewayEntry.servers == [api])
+        // The entry sync writes once warp-gate filters by harness (G39),
+        // including malformed or repeated `for`-only queries sync repairs.
+        let named = try server("warp-gate", inHub: false,
+                               definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=cursor""#)
+        let emptyFor = try server("warp-gate", inHub: false,
+                                  definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=""#)
+        let repeatedFor = try server("warp-gate", inHub: false,
+                                     definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=a&for=b""#)
+        let maskedRepeatedFor = try server("warp-gate", inHub: false,
+                                           definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=***&for=***""#)
+        let malformedFor = try server("warp-gate", inHub: false,
+                                      definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=-x""#)
+        for managed in [named, emptyFor, repeatedFor, maskedRepeatedFor, malformedFor] {
+            #expect(managed.isGatewayEntry)
+            #expect(McpInventory(harnesses: ["cursor"], servers: [managed, api]).withoutGatewayEntry.servers == [api])
+        }
         // A server that merely has the name is a server like any other:
         // the hub's, or a harness's own under another definition, which
         // sync reports as a conflict and the grid must still show.
@@ -903,7 +919,11 @@ final class ParkedRunner: CommandRunning, @unchecked Sendable {
                                    definition: #""transport": "http", "url": "https://gate.example.com/mcp""#)
         let perServer = try server("warp-gate", inHub: false,
                                    definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp/api""#)
-        for kept in [hubs, own, elsewhere, perServer] {
+        let otherQuery = try server("warp-gate", inHub: false,
+                                    definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?team=a""#)
+        let mixedQuery = try server("warp-gate", inHub: false,
+                                    definition: #""transport": "http", "url": "http://127.0.0.1:8478/mcp?for=cursor&team=a""#)
+        for kept in [hubs, own, elsewhere, perServer, otherQuery, mixedQuery] {
             #expect(!kept.isGatewayEntry)
             #expect(McpInventory(harnesses: ["cursor"], servers: [kept, api]).withoutGatewayEntry.servers == [kept, api])
         }

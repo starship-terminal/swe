@@ -29,7 +29,10 @@
         "secrets_missing": [],
         "in_hub": true,
         "health": "error",
-        "detail": "url unreachable"
+        "detail": "url unreachable",
+        "given_to": [
+          "claude"
+        ]
       },
       {
         "name": "fixture-hub-only",
@@ -51,7 +54,8 @@
         ],
         "in_hub": true,
         "health": "error",
-        "detail": "'hub-only-bin' not in PATH"
+        "detail": "'hub-only-bin' not in PATH",
+        "given_to": []
       },
       {
         "name": "fixture-stdio",
@@ -86,7 +90,11 @@
         ],
         "in_hub": true,
         "health": "error",
-        "detail": "'fixture-mcp' not in PATH"
+        "detail": "'fixture-mcp' not in PATH",
+        "given_to": [
+          "claude",
+          "codex"
+        ]
       }
     ]
   }

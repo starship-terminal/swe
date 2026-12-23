@@ -39,6 +39,12 @@ HARNESSES = {
     "codex": (".codex/config.toml", "mcp_servers", "toml"),
 }
 DESKTOP = "Library/Application Support/Claude/claude_desktop_config.json"
+# swe as these tests run it: a temporary HOME does not keep a sync off a
+# warp-gate listening on PORT on this machine, so /health is answered here
+# as by a warp-gate that is not running (nothing answers), whatever runs.
+RUN_SWE = ("import runpy, swe.mcp.gateway as g; "
+           "g.health_features = lambda *a, **k: None; "
+           "runpy.run_module('swe.mcp', run_name='__main__', alter_sys=True)")
 
 
 class SingleModeCase(unittest.TestCase):
@@ -76,7 +82,7 @@ class SingleModeCase(unittest.TestCase):
         env["PATH"] = SYSTEM_PATH
         env["PYTHONPATH"] = str(PROJECT_SRC) + (
             os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        return subprocess.run([sys.executable, "-m", "swe.mcp", *args], capture_output=True,
+        return subprocess.run([sys.executable, "-c", RUN_SWE, *args], capture_output=True,
                               text=True, env=env, timeout=120)
 
     def sync(self, *args, ok=True):
@@ -101,6 +107,14 @@ class SingleModeCase(unittest.TestCase):
 
     def set_mode(self, mode):
         self.edit_hub(lambda d: d["gateway"].__setitem__("mode", mode))
+
+    def give(self, *harnesses):
+        """A per_server sync first, so each harness holds the shared servers
+        before single mode: the run that writes the warp-gate entry keeps
+        what a harness reached (G39), so one that held nothing would reach
+        nothing through it."""
+        self.assertNotEqual(self.hub_data()["gateway"].get("mode"), "single")
+        self.sync(*(harnesses or ("--all",)))
 
     def switch_off(self, harness, *names):
         self.edit_hub(lambda d: d.setdefault("swe", {}).setdefault("disabled", {})
@@ -185,6 +199,7 @@ class SingleModeSyncTest(SingleModeCase):
             self.assertEqual(sorted(report[harness]["added"]), ["dv__playwright", "remote"])
 
     def test_per_server_restores_the_entries_and_removes_the_one_entry(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         self.set_mode("per_server")
@@ -263,6 +278,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assertNotIn("warp-gate", self.servers("claude-desktop"))
 
     def test_with_the_gateway_off_the_mode_changes_nothing(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         self.edit_hub(lambda d: d["gateway"].__setitem__("enabled", False))
@@ -324,6 +340,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assertEqual(self.servers("claude-desktop")["api"]["command"], "node")
 
     def test_a_shared_server_behind_the_entry_is_not_an_orphan_to_discover(self):
+        self.give()
         self.set_mode("single")
         # No harness file holds api or notes: Claude Desktop is not synced.
         (self.home / DESKTOP).unlink()
@@ -446,6 +463,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assert_single("cursor")
 
     def test_a_missing_key_of_a_shared_server_does_not_stop_the_sync(self):
+        self.give("claude", "cursor")
         self.edit_hub(lambda d: d["mcpServers"]["notes"].__setitem__(
             "env", {"K": "${MCP_NOTES_KEY}"}))
         self.set_mode("single")
@@ -477,6 +495,7 @@ class SingleModeSyncTest(SingleModeCase):
         self.assert_single("cursor")
 
     def test_adoption_and_discover_never_take_the_entry(self):
+        self.give()
         self.set_mode("single")
         result = self.sync("--all", "--json")
         self.assertEqual(json.loads(result.stdout)["data"]["adopted"], [])
@@ -546,6 +565,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertEqual(self.hub_data()["mcpServers"]["warp-gate"], own)
 
     def test_a_hub_server_of_that_name_takes_the_name_from_an_entry_swe_wrote(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.assert_single("cursor")
@@ -561,6 +581,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assert_an_entry_each("cursor")
 
     def test_a_narrowed_run_under_a_hub_conflict_leaves_the_entry_and_its_servers(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         own = {"command": "node", "args": ["/srv/my-gate.js"]}
@@ -612,6 +633,7 @@ class SingleModeConflictTest(SingleModeCase):
                          {"cursor": ["mygate"], "codex": ["warp-gate"]})
 
     def test_a_hub_server_of_that_name_with_the_gateways_definition_is_the_entry(self):
+        self.give("cursor")
         self.edit_hub(lambda d: d["mcpServers"].__setitem__("warp-gate", dict(GATE)))
         self.set_mode("single")
         result = self.sync("cursor")
@@ -624,6 +646,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assert_per_server("cursor")
 
     def test_rename_and_remove_leave_the_gateways_own_entry_and_its_switch(self):
+        self.give("claude", "cursor", "codex")
         self.set_mode("single")
         self.sync("claude", "cursor", "codex")
         self.switch_off("codex", "warp-gate")
@@ -641,6 +664,7 @@ class SingleModeConflictTest(SingleModeCase):
         self.assertNotIn("warp-gate", self.hub_data()["mcpServers"])
 
     def test_rename_and_remove_move_only_a_server_that_merely_has_the_name(self):
+        self.give("claude")
         self.set_mode("single")
         self.sync("claude")
         own = {"command": "node", "args": ["/srv/my-gate.js"]}
@@ -732,6 +756,7 @@ class SingleModeNarrowedRunTest(SingleModeCase):
         self.assertNotIn("matched nothing", result.stdout)
 
     def test_with_the_entry_in_place_a_narrowed_run_writes_no_per_server_url(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         report = self.sync_json("cursor", "--only=api", "--force")
@@ -794,6 +819,7 @@ class DisconnectedHarnessTest(SingleModeCase):
         self.assertIn("no warp-gate entry: switched off for cursor", result.stdout)
 
     def test_switching_a_connected_harness_off_takes_the_entry_out(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.switch_off("cursor", "warp-gate")
@@ -817,6 +843,7 @@ class ConnectCommandTest(SingleModeCase):
         return self.hub_data().get("swe", {}).get("disabled", {})
 
     def test_disconnect_then_connect_switch_the_entry_for_the_named_harnesses(self):
+        self.give()
         self.set_mode("single")
         self.sync()
         data = self.connect("disconnect", "cursor", "codex")
@@ -895,6 +922,7 @@ class ConnectCommandTest(SingleModeCase):
         # cursor connected first; then the hub gains its own server named
         # warp-gate, and a shared server's key has no value. The entry is
         # about to go, so the definitions are needed, key and all.
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.edit_hub(lambda d: (
@@ -928,9 +956,13 @@ class ConnectCommandTest(SingleModeCase):
                          (["api"], []))
         self.assertEqual(self.servers("cursor")["api"], mine)
         self.assertEqual(self.servers("cursor")["warp-gate"], GATE)
+        # Connecting keeps what it reached (G39): notes, which it never
+        # held, goes on its off list, so the disconnect hands it nothing.
+        self.assertEqual(data["targets"][0]["gateway_kept_off"], ["notes"])
         data = self.connect("disconnect", "cursor")
         self.assertEqual(self.servers("cursor")["api"], mine)
-        self.assertEqual(data["targets"][0]["added"], ["notes"])
+        self.assertEqual(data["targets"][0]["added"], [])
+        self.assertNotIn("notes", self.servers("cursor"))
 
     def test_connect_and_disconnect_refuse_while_the_hub_holds_the_name(self):
         self.set_mode("single")
@@ -998,6 +1030,7 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual((self.hub.read_text(), self.path_of("cursor").read_bytes()), before)
 
     def test_a_harness_whose_file_cannot_be_written_is_left_as_it_was(self):
+        self.give("claude", "cursor")
         self.set_mode("single")
         self.sync("claude", "cursor")
         broken = '{"mcpServers": {"warp-gate": {"url": "http://127.0.0.1:9100/mcp"}'
@@ -1027,10 +1060,13 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(self.servers("cursor")["warp-gate"], own)
 
     def test_disconnect_leaves_out_a_copy_whose_key_has_no_value_and_names_it(self):
+        self.give("cursor")
         self.edit_hub(lambda d: d["mcpServers"]["notes"].__setitem__(
             "env", {"K": "${MCP_NOTES_KEY}"}))
         self.set_mode("single")
         self.sync("cursor")
+        hub_connected = self.hub.read_bytes()
+        cursor_connected = self.path_of("cursor").read_bytes()
         data = self.connect("disconnect", "cursor")
         self.assertEqual(data["synced"], ["cursor"])
         self.assertEqual(data["targets"][0]["missing"], {"notes": ["MCP_NOTES_KEY"]})
@@ -1038,8 +1074,11 @@ class ConnectCommandTest(SingleModeCase):
         self.assertEqual(got["api"]["command"], "node")
         self.assertNotIn("notes", got)
         self.assertNotIn("warp-gate", got)
-        # Without --json too: a server the harness can no longer reach is named.
-        self.connect("connect", "cursor")
+        # Without --json too: a server the harness can no longer reach is
+        # named. A connect now would keep notes off (the disconnect left
+        # cursor without it), so go back to the connected state instead.
+        self.hub.write_bytes(hub_connected)
+        self.path_of("cursor").write_bytes(cursor_connected)
         result = self.run_mcp("gateway", "disconnect", "cursor")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("cursor: notes left out, no value for MCP_NOTES_KEY", result.stdout)
@@ -1076,6 +1115,7 @@ class ContractFixturesTest(SingleModeCase):
             "sync", "swe", "--all", "--force", "--dry-run", "--no-interactive", "--json"))
 
     def test_connect(self):
+        self.give("cursor")
         self.set_mode("single")
         self.sync("cursor")
         self.run_mcp("gateway", "disconnect", "cursor")
@@ -1087,13 +1127,19 @@ class GatePlanTest(unittest.TestCase):
     """``_gate_plan`` on its own: every answer it can give."""
 
     def plan(self, held, *, enabled=True, mode="single", off=False, selected=True,
-             target="cursor"):
+             target="cursor", filters=None, named=False):
         from swe.mcp import cli
 
         servers = {} if held is None else {"warp-gate": held}
-        return cli._gate_plan(target, servers,
-                              {"enabled": enabled, "port": PORT, "mode": mode},
+        plan = cli._gate_plan(target, servers,
+                              {"enabled": enabled, "port": PORT, "mode": mode,
+                               "filters": filters},
                               {target: ["warp-gate"]} if off else {}, selected)
+        # Whether the entry in place names the harness (G39), and whether
+        # the one it held did: checked here, then left out of each answer.
+        self.assertEqual(plan.pop("named"), named)
+        plan.pop("held_named")
+        return plan
 
     def test_connected(self):
         self.assertEqual(self.plan(None), {"action": "added", "in_place": True, "wanted": True,
@@ -1128,6 +1174,52 @@ class GatePlanTest(unittest.TestCase):
     def test_the_entry_the_plan_writes_is_the_one_the_helpers_know(self):
         self.assertTrue(gateway.is_single_entry(self.plan(None)["entry"]))
 
+    def test_the_entry_names_the_harness_for_a_gateway_that_filters(self):
+        named = {"url": f"{GATE['url']}?for=cursor"}
+        self.assertEqual(self.plan(None, filters=True, named=True)["entry"], named)
+        self.assertEqual(self.plan(dict(GATE), filters=True, named=True)["action"], "updated")
+        self.assertEqual(self.plan(dict(named), filters=True, named=True)["action"], "kept")
+        # One that does not filters gets the plain entry back.
+        self.assertEqual(self.plan(dict(named), filters=False)["entry"], GATE)
+        # One that does not answer: the form the harness holds stays.
+        self.assertEqual(self.plan(dict(named), named=True)["action"], "kept")
+        self.assertEqual(self.plan(dict(GATE))["action"], "kept")
+        # Not selected: what the file holds, named or not.
+        self.assertTrue(self.plan(dict(named), selected=False, mode="per_server",
+                                  named=True)["in_place"])
+
+
+def _share_marks(cli, hub_before: dict, hub_after: dict, names, held: dict) -> dict:
+    """What ``swe mcp gateway share`` puts on the off lists (G39) going from
+    ``hub_before`` to ``hub_after``, added to ``hub_after``'s ``swe``
+    block as the command writes it. Returns the marks."""
+    marks = cli.share_kept_off(names, hub_before["mcpServers"],
+                               gateway.settings_of(hub_after), held,
+                               ((hub_before.get("swe") or {}).get("disabled") or {}))
+    off = hub_after.setdefault("swe", {}).setdefault("disabled", {})
+    for harness, kept in marks.items():
+        off.setdefault(harness, []).extend(n for n in kept if n not in off[harness])
+    return marks
+
+
+def _without_share_marks(result: tuple, marks: dict) -> tuple:
+    """A preview's (code, report, printed lines) with what a previewed
+    share keeps off taken out: once the share has written those marks, a
+    dry run finds them on the list already and has nothing to keep off."""
+    import copy
+    import re
+
+    if not marks:
+        return result
+    code, report, out = result[0], copy.deepcopy(result[1]), result[2]
+    for row in report.get("targets", []):
+        row["gateway_kept_off"] = [n for n in row.get("gateway_kept_off", [])
+                                   if n not in marks.get(row["name"], [])]
+    phrase = r"would turn off [^,]+ to keep what it reaches \(\d+ of \d+[^)]*\)"
+    out = re.sub(", " + phrase, "", out)
+    out = re.sub(phrase + ", ", "", out)
+    return (code, report, out, *result[3:])
+
 
 def _one_harness(case: unittest.TestCase) -> None:
     """A hub and one harness (Cursor) under a temp home, with the sync
@@ -1147,7 +1239,11 @@ def _one_harness(case: unittest.TestCase) -> None:
               patch.object(cli, "MCP_SOURCE_FILE", case.hub),
               patch.object(cli, "MCP_CONFIG_MAP", config_map),
               patch.object(cli, "_EXTRA_ALIASES", {}),
-              patch.object(cli, "load_registry", return_value={"cursor": {}})):
+              patch.object(cli, "load_registry", return_value={"cursor": {}}),
+              # What warp-gate says on /health: by default nothing answers,
+              # what G27's rules were written for. A test sets ``health``.
+              patch.object(gateway, "health_features", create=True,
+                           side_effect=lambda port, *a, **k: getattr(case, "health", None))):
         p.start()
         case.addCleanup(p.stop)
 
@@ -1323,6 +1419,423 @@ class SyncInvariantsTest(unittest.TestCase):
         self.assertEqual(broken, [], f"{len(broken)} of {runs} combinations broke a rule")
 
 
+def _named_by(canonical) -> str | None:
+    """The harness a ``warp-gate`` entry names (``/mcp?for=<harness>``),
+    read here from the URL itself, never through swe's helpers."""
+    from urllib.parse import parse_qs, urlsplit
+
+    url = canonical.get("url") if isinstance(canonical, dict) else None
+    if not isinstance(url, str):
+        return None
+    values = parse_qs(urlsplit(url).query).get("for")
+    return values[0] if values and len(values) == 1 else None
+
+
+def _single_held(canonical) -> bool:
+    """A ``warp-gate`` entry at the gateway's one endpoint, named or not."""
+    from urllib.parse import urlsplit
+
+    url = canonical.get("url") if isinstance(canonical, dict) else None
+    if not isinstance(url, str) or canonical.get("command"):
+        return False
+    parts = urlsplit(url)
+    return parts.hostname == "127.0.0.1" and parts.path in ("/mcp", "/mcp/")
+
+
+class HarnessReachInvariantsTest(unittest.TestCase):
+    """G39: what a harness reaches through the one ``warp-gate`` entry once
+    warp-gate filters by harness (its G22, ``/mcp?for=<harness>``).
+
+    Every combination of what a URL-capable harness (Cursor) holds, its
+    off list, the gateway settings, whether warp-gate says it filters
+    (``features`` on ``/health``: lists ``harness``, has none, or does not
+    answer), a hub server under the gateway's name, the selection
+    (``--only``, ``--except``, ``--gateway-only``) and ``--force``. A
+    command-only harness (Claude Desktop) is synced in the same run. Two
+    shared servers: ``api``, started with a command, and ``svc``, a hosted
+    service reached at a URL whose reads are ``ask``.
+
+    What a harness reaches is worked out here from its file and the off
+    list alone: an entry of its own for a server; or the ``warp-gate``
+    entry, which reaches every shared server when it names no harness and,
+    when it names this one, every shared server not on its off list.
+    Entries are counted while present (a gateway URL whose gateway is off
+    still counts), as G27's matrix counts them. The rules:
+
+    1. No loss: whatever the harness reached before and is not turned off
+       for after, it reaches after.
+    2. Turned off means not reached: once the entry names the harness, a
+       shared server is reached if and only if it is not on its off list,
+       and swe never writes a road to one that is.
+    3. A mode change keeps reach: a run that puts an entry in place where
+       there was none, or takes a named entry out, leaves the harness
+       reaching exactly what it reached before once the entry names it,
+       whatever warp-gate said at the run. So for an entry that goes in,
+       reach is checked again after a later full sync against a gateway
+       that filters.
+    4. The off list grows only by what the report names
+       (``gateway_kept_off``): in the run that puts an entry in place,
+       named or not, whatever the run's flags (a full or forced sync,
+       ``--only``, ``--except``, ``--gateway-only``), each shared server
+       the harness held no entry for and that was not off. What goes on it
+       never depends on what warp-gate said; only the entry's ``?for=``
+       does. Nothing else is added or taken away (no sync takes a name off
+       an off list), and the dry run names the same servers. After a
+       ``--gateway-only`` run, the full forced sync its dry run's
+       ``catch_up`` describes changes no shared server's reach.
+    5. The entry names the harness exactly when warp-gate says it filters
+       (or, when warp-gate does not answer, when the entry the harness
+       held named it): a run that settles the entry writes no
+       ``?for=`` to a gateway that has not said so.
+    6. No second road by swe's hand, nothing of the harness's own goes
+       without ``--force``, the hub's servers do not change, and a run
+       that is not narrowed leaves the entry exactly where the settings
+       ask for it (G27's rules 2 to 5, read with the off list).
+    7. Allow rules follow reach: the entry's discovery tools are allowed
+       only while it reaches ``api`` (the one service with an ``allow``),
+       and ``call_read_tool`` only while it reaches ``api`` and not
+       ``svc``, whose reads are ``ask``, and warp-gate is known to
+       withhold ``svc``: it said it filters by harness at the run (and
+       confirmed its reload, which the stub always does).
+    8. The command-only harness never holds the entry or a URL, keeps its
+       own copy and its off list.
+    """
+
+    OWN = {"command": "node", "args": ["/srv/api.js"]}
+    CHANGED = {"command": "node", "args": ["/srv/api-mine.js"]}
+    SVC = {"url": "https://svc.example.com/mcp"}
+    FOREIGN = {"command": "node", "args": ["/srv/my-gate.js"]}
+    HUB_GATE = {"command": "node", "args": ["/srv/hub-gate.js"]}
+    API_URL = {"url": f"http://127.0.0.1:{PORT}/mcp/api"}
+    PLAIN = {"url": f"http://127.0.0.1:{PORT}/mcp"}
+    NAMED = {"url": f"http://127.0.0.1:{PORT}/mcp?for=cursor"}
+    SHARED = ("api", "svc")
+    # What /health says at the run: lists harness, answers without it,
+    # answers with no features key (an empty list once read), or nothing.
+    FEATURES = {"harness": ["harness", "per_session"], "without": ["per_session"],
+                "none": [], "down": None}
+    DISCOVERY = "Mcp(warp-gate:list_services)"
+    READ = "Mcp(warp-gate:call_read_tool)"
+
+    def setUp(self):
+        from swe.mcp import cli, permissions
+
+        self.cli = cli
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.hub = self.home / ".swe" / "mcp.json"
+        self.hub.parent.mkdir(parents=True)
+        self.cursor = self.home / ".cursor" / "mcp.json"
+        self.cursor.parent.mkdir()
+        self.rules = self.home / ".cursor" / "cli-config.json"
+        self.ledger = self.home / ".swe" / "data" / "mcp-permissions.json"
+        self.desktop = self.home / DESKTOP
+        self.desktop.parent.mkdir(parents=True)
+        config_map = {
+            "cursor": {"path": self.cursor, "key": "mcpServers", "label": "Cursor"},
+            "claude-desktop": {"path": self.desktop, "key": "mcpServers",
+                               "label": "Claude Desktop", "local_only": True}}
+        self.answer = None
+        for p in (patch.dict(os.environ, {"HOME": str(self.home), "PATH": SYSTEM_PATH}),
+                  patch.object(cli, "MCP_SOURCE_FILE", self.hub),
+                  patch.object(cli, "MCP_CONFIG_MAP", config_map),
+                  patch.object(cli, "_EXTRA_ALIASES", {}),
+                  patch.object(cli, "load_registry",
+                               return_value={"cursor": {}, "claude-desktop": {}}),
+                  patch.object(permissions, "kinds_from_gate", return_value=None),
+                  patch.object(gateway, "health_features", create=True,
+                               side_effect=lambda port, *a, **k: self.answer),
+                  patch.object(gateway, "wait_for_reload", create=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    # -- the oracle --------------------------------------------------------
+
+    def reach(self, held: dict, off: list) -> set:
+        """The shared servers ``held`` (Cursor's servers, canonical)
+        reaches, with ``off`` its off list."""
+        out = {n for n in self.SHARED if isinstance(held.get(n), dict)}
+        gate = held.get("warp-gate")
+        if _single_held(gate):
+            named = _named_by(gate)
+            out |= {n for n in self.SHARED if named != "cursor" or n not in off}
+        return out
+
+    def given(self, held: dict, off: list) -> set:
+        """What the harness is given: its own entries, and through any
+        warp-gate entry each shared server not on its off list. The same as
+        ``reach`` once the entry names the harness; a plain entry reaches
+        more than it is given until then."""
+        out = {n for n in self.SHARED if isinstance(held.get(n), dict)}
+        if _single_held(held.get("warp-gate")):
+            out |= {n for n in self.SHARED if n not in off}
+        return out
+
+    # -- one run -----------------------------------------------------------
+
+    def write_state(self, case: dict) -> tuple[dict, dict]:
+        servers = {"api": {**self.OWN, "shared": True}, "svc": {**self.SVC, "shared": True},
+                   "other": {"command": "node", "args": ["/srv/other.js"]}}
+        if case["conflict"]:
+            servers["warp-gate"] = dict(self.HUB_GATE)
+        mode = case["mode"]
+        hub = {"gateway": {"enabled": mode != "off", "port": PORT,
+                           "mode": "single" if mode == "off" else mode,
+                           "services": {"svc": {"reads": "ask"}}},
+               "mcpServers": servers}
+        if case["off"]:
+            hub["swe"] = {"disabled": {"cursor": list(case["off"])}}
+        held = {}
+        if case["entry"] != "none":
+            held["warp-gate"] = dict({"plain": self.PLAIN, "named": self.NAMED,
+                                      "foreign": self.FOREIGN}[case["entry"]])
+        if case["api"] != "none":
+            held["api"] = dict({"url": self.API_URL, "same": self.OWN,
+                                "changed": self.CHANGED}[case["api"]])
+        self.hub.write_text(json.dumps(hub))
+        self.cursor.write_text(json.dumps({"mcpServers": held}))
+        self.desktop.write_text(json.dumps({"mcpServers": {"api": dict(self.OWN)}}))
+        for path in (self.rules, self.ledger):
+            if path.exists():
+                path.unlink()
+        return hub, held
+
+    def sync(self, case: dict, dry_run: bool = False):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        args = ["swe", "cursor", "claude-desktop", "--no-interactive", "--no-adopt",
+                *case["selection"], *(["--force"] if case["force"] else []),
+                *(["--dry-run"] if dry_run else [])]
+        report = {"source": None, "dry_run": dry_run, "selected": [], "targets": []}
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = self.cli._sync(args, report)
+            if not code and dry_run and "--gateway-only" in args:
+                # What the full forced sync would change on top (the
+                # mode dialog's "Also out of sync" box).
+                self.catch_up = self.cli._catch_up(args, report)
+        rows = {row["name"]: row for row in report["targets"]}
+        return code, rows
+
+    def cases(self):
+        import itertools
+
+        selections = {"all": (), "only api": ("--only=api",),
+                      "only the entry": ("--only=warp-gate",),
+                      "except the entry": ("--except=warp-gate",),
+                      "gateway-only": ("--gateway-only",)}
+        for (features, mode, entry, api, svc_off, gate_off, conflict, picked,
+             force) in itertools.product(
+                self.FEATURES, ("off", "per_server", "single"),
+                ("none", "plain", "named", "foreign"),
+                ("none", "off", "url", "same", "changed"), (False, True), (False, True),
+                (False, True), selections, (False, True)):
+            if picked == "gateway-only" and force:
+                continue  # --gateway-only takes no --force
+            off = [n for n, on in (("warp-gate", gate_off), ("api", api == "off"),
+                                   ("svc", svc_off)) if on]
+            yield {"features": features, "mode": mode, "entry": entry,
+                   "api": "none" if api == "off" else api, "off": off,
+                   "conflict": conflict, "picked": picked,
+                   "selection": selections[picked], "force": force}
+
+    def test_every_combination_keeps_the_rules(self):
+        handler = get_format_handler("standard")
+        broken = []
+        runs = 0
+        for case in self.cases():
+            runs += 1
+            label = " ".join(f"{k}={v}" for k, v in case.items() if k != "selection")
+            self.answer = self.FEATURES[case["features"]]
+            hub_before, held = self.write_state(case)
+            preview = None
+            self.catch_up = None
+            if case["picked"] in ("all", "gateway-only") and not case["force"]:
+                _, preview = self.sync(case, dry_run=True)
+                if json.loads(self.cursor.read_text())["mcpServers"] != held:
+                    broken.append(f"the dry run wrote: {label}")
+            code, rows = self.sync(case)
+            after_raw = json.loads(self.cursor.read_text())["mcpServers"]
+            after = {n: handler.parse(e) for n, e in after_raw.items()}
+            before = {n: handler.parse(e) for n, e in held.items()}
+            hub_after = json.loads(self.hub.read_text())
+            off_before = set(case["off"])
+            off_after = set(((hub_after.get("swe") or {}).get("disabled") or {})
+                            .get("cursor", []))
+            if code != 0:
+                # Only --gateway-only under a hub server of the name refuses.
+                if not (case["picked"] == "gateway-only" and case["conflict"]):
+                    broken.append(f"exit {code}: {label}")
+                elif after_raw != held or off_after != off_before:
+                    broken.append(f"a refusal wrote: {label}")
+                continue
+            row = rows["cursor"]
+            gate_before, gate_after = before.get("warp-gate"), after.get("warp-gate")
+            single_before, single_after = _single_held(gate_before), _single_held(gate_after)
+            named_before = single_before and _named_by(gate_before) == "cursor"
+            named_after = single_after and _named_by(gate_after) == "cursor"
+            reach_before = self.reach(before, sorted(off_before))
+            reach_after = self.reach(after, sorted(off_after))
+            gate_reach = ({n for n in self.SHARED if not named_after or n not in off_after}
+                          if single_after and case["mode"] != "off" else set())
+            # 1. no loss
+            lost = (reach_before - off_after) - reach_after
+            if lost:
+                broken.append(f"lost {sorted(lost)}: {label} -> {sorted(after)}")
+            # 2. turned off means not reached, once the entry names the harness
+            if named_after:
+                for name in off_after & set(self.SHARED):
+                    if name in after and after.get(name) != before.get(name):
+                        broken.append(f"wrote a road to {name}, which is off: {label}")
+            # 3. a mode change keeps reach, whatever the run's flags
+            added = single_after and not single_before
+            removed = named_before and not single_after
+            if ((named_after and added) or removed) and reach_after != reach_before:
+                broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_after)} as "
+                              f"the entry {'went in' if added else 'went'}: {label}")
+            # 4. the off list grows only by what the report names
+            kept = row.get("gateway_kept_off")
+            if kept is None:
+                broken.append(f"no gateway_kept_off in the report: {label}")
+                kept = []
+            want_kept = sorted(n for n in self.SHARED
+                               if added and n not in before and n not in off_before)
+            if kept != want_kept or off_after != off_before | set(kept):
+                broken.append(f"kept off {kept}, off list {sorted(off_before)} -> "
+                              f"{sorted(off_after)}, want {want_kept}: {label}")
+            if preview is not None and preview["cursor"].get("gateway_kept_off") != kept:
+                broken.append(f"the dry run said {preview['cursor'].get('gateway_kept_off')}, "
+                              f"the run kept {kept} off: {label}")
+            # 5. the entry names the harness only for a gateway that says so
+            if single_after and gate_after != gate_before:
+                wants_name = (case["features"] == "harness"
+                              or (case["features"] == "down" and named_before))
+                if named_after != wants_name:
+                    broken.append(f"entry {gate_after['url']}: {label}")
+            # 6. G27's rules, read with the off list
+            if gate_reach and "api" in after and "api" in gate_reach:
+                untouched = single_before and after.get("api") == before.get("api")
+                kept_edit = (case["api"] == "changed" and after["api"] == before["api"]
+                             and not (case["force"] and case["picked"] in (
+                                 "all", "only api", "except the entry")))
+                if not (kept_edit or (untouched
+                                      and case["picked"] not in ("all", "gateway-only"))):
+                    broken.append(f"two roads to api: {label} -> {after}")
+            if "svc" in after and "svc" in gate_reach:
+                broken.append(f"two roads to svc: {label} -> {after}")
+            if not case["force"]:
+                if case["api"] == "changed" and after.get("api") != self.CHANGED:
+                    broken.append(f"changed definition touched: {label}")
+                if case["entry"] == "foreign" and after.get("warp-gate") != self.FOREIGN:
+                    broken.append(f"own warp-gate touched: {label}")
+            if hub_after["mcpServers"] != hub_before["mcpServers"]:
+                broken.append(f"hub changed: {label}")
+            if case["picked"] in ("all", "gateway-only"):
+                wanted = (case["mode"] == "single" and "warp-gate" not in off_before
+                          and not case["conflict"] and case["entry"] != "foreign")
+                if single_after != wanted:
+                    broken.append(f"entry {'left' if single_after else 'missing'}: {label}")
+            # 7. allow rules follow reach
+            rules = []
+            if self.rules.exists():
+                perms = json.loads(self.rules.read_text()).get("permissions") or {}
+                rules = perms.get("allow") or []
+            want_rules = set()
+            if "api" in gate_reach:
+                want_rules.add(self.DISCOVERY)
+                if "svc" not in gate_reach and case["features"] == "harness":
+                    want_rules.add(self.READ)
+            got_rules = {r for r in rules if r in (self.DISCOVERY, self.READ)}
+            if got_rules != want_rules:
+                broken.append(f"rules {sorted(got_rules)}, reach {sorted(gate_reach)}: {label}")
+            connected = (single_after and case["mode"] == "single" and not case["conflict"]
+                         and "warp-gate" not in off_before)
+            want_services = sorted(gate_reach) if connected else []
+            if row["gateway_services"] != want_services:
+                broken.append(f"gateway_services {row['gateway_services']}, want "
+                              f"{want_services}: {label}")
+            # The state this run left: the catch-up check below starts from
+            # it, not from what the later sync of rule 3 leaves.
+            left = {f: (f.read_text() if f.exists() else None)
+                    for f in (self.cursor, self.hub, self.desktop, self.rules, self.ledger)}
+            # 3, later: once warp-gate filters, an entry that went in at
+            # this run reaches what the harness reached before it.
+            if added:
+                self.answer = self.FEATURES["harness"]
+                later = dict(case, selection=(), force=False)
+                self.sync(later)
+                again = {n: handler.parse(e) for n, e in
+                         json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_again = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                                 .get("disabled") or {}).get("cursor", []))
+                reach_again = self.reach(again, sorted(off_again))
+                if off_again < off_after:
+                    broken.append(f"a later sync took {sorted(off_after - off_again)} off the "
+                                  f"off list: {label}")
+                if reach_again != reach_before:
+                    broken.append(f"reach {sorted(reach_before)} -> {sorted(reach_again)} "
+                                  f"after a later sync with warp-gate filtering: {label}")
+                self.answer = self.FEATURES[case["features"]]
+            # 8. the command-only harness
+            desk = json.loads(self.desktop.read_text())["mcpServers"]
+            desk_off = ((hub_after.get("swe") or {}).get("disabled") or {}).get("claude-desktop")
+            # Under a hub server of the gateway's name, that server is
+            # synced to it like any other.
+            if (_single_held(handler.parse(desk.get("warp-gate") or {}))
+                    or any("url" in handler.parse(e) for e in desk.values())
+                    or handler.parse(desk.get("api") or {}) != self.OWN or desk_off):
+                broken.append(f"Claude Desktop: {desk}, off {desk_off}: {label}")
+            # 4, the catch-up: the full forced sync after a --gateway-only
+            # run changes reach by exactly the shared servers its preview's
+            # catch_up row names for the harness.
+            if self.catch_up is not None and not self.catch_up["error"]:
+                for f, text in left.items():
+                    if text is None:
+                        f.unlink(missing_ok=True)
+                    else:
+                        f.write_text(text)
+                named = {n for row in self.catch_up["targets"] if row["name"] == "cursor"
+                         for n in row["added"] if n in self.SHARED}
+                now = {n: handler.parse(e) for n, e in
+                       json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_now = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                               .get("disabled") or {}).get("cursor", []))
+                reach_now = self.given(now, sorted(off_now))
+                _, full_rows = self.sync(dict(case, selection=(), force=True))
+                # And entry for entry, servers that are not shared included:
+                # what the preview's catch_up row said the full run changes.
+                said = next((row for row in self.catch_up["targets"]
+                             if row["name"] == "cursor"),
+                            {"added": [], "updated": [], "removed": []})
+                did = full_rows.get("cursor") or {}
+                done = {"added": sorted(did.get("added") or []),
+                        "updated": sorted(did.get("updated") or []),
+                        "removed": sorted({*(did.get("gateway_removed") or []),
+                                           *(did.get("pruned") or [])})}
+                if {k: sorted(said[k]) for k in done} != done:
+                    broken.append(f"catch_up said {said}, the full sync did {done}: {label}")
+                full = {n: handler.parse(e) for n, e in
+                        json.loads(self.cursor.read_text())["mcpServers"].items()}
+                off_full = set(((json.loads(self.hub.read_text()).get("swe") or {})
+                                .get("disabled") or {}).get("cursor", []))
+                reach_full = self.given(full, sorted(off_full))
+                if reach_full - reach_now != named or reach_now - reach_full:
+                    broken.append(f"catch_up named {sorted(named)}, the full sync went "
+                                  f"{sorted(reach_now)} -> {sorted(reach_full)}: {label}")
+        self.assertEqual(runs, 17280)
+        from collections import Counter
+
+        tally = Counter(line.split()[0] for line in broken)
+        first = {}
+        for line in broken:
+            first.setdefault(line.split()[0], line)
+        self.maxDiff = None
+        self.assertEqual(list(first.values()), [],
+                         f"{len(broken)} broke a rule in {runs} runs, by first word: "
+                         f"{dict(tally)}")
+
+
 class SyncAssumeTest(unittest.TestCase):
     """``--assume-*`` on a dry run: the preview of a gateway change that
     has not been made. One rule, over every combination of what the
@@ -1383,6 +1896,7 @@ class SyncAssumeTest(unittest.TestCase):
                       "except the entry": ("--except=warp-gate",)}
         broken = []
         runs = 0
+        kept_runs = 0
         for keyed, gate, api, enabled, mode, off, hub_conflict, change, picked, force in (
                 itertools.product(
                     (True, False), ("none", "ours", "foreign"),
@@ -1412,21 +1926,42 @@ class SyncAssumeTest(unittest.TestCase):
             flag, apply = self.CHANGES[change]
             flags = [*selections[picked], *(["--force"] if force else [])]
 
-            self.write(hub, held)
-            before = (self.hub.read_bytes(), self.cursor.read_bytes())
-            previewed = self.dry_run(flag, *flags)
-            if (self.hub.read_bytes(), self.cursor.read_bytes()) != before:
-                broken.append(f"the preview wrote a file: {case}")
+            # With a gateway that filters by harness (G39) too, where an
+            # entry can go in: the preview names the same servers kept off.
+            answers = [None]
+            if keyed and not force and change in ("gateway on", "mode single",
+                                                  "mode per_server"):
+                answers.append(["harness"])
+            for self.health in answers:
+                self.write(hub, held)
+                before = (self.hub.read_bytes(), self.cursor.read_bytes())
+                previewed = self.dry_run(flag, *flags)
+                if (self.hub.read_bytes(), self.cursor.read_bytes()) != before:
+                    broken.append(f"the preview wrote a file: {case} health={self.health}")
 
-            changed = copy.deepcopy(hub)
-            apply(changed)
-            self.write(changed, held)
-            real = self.dry_run(*flags)
-            if previewed != real:
-                broken.append(f"preview differs: {case}\n  preview {previewed[:2]}"
-                              f"\n  real    {real[:2]}")
+                changed = copy.deepcopy(hub)
+                apply(changed)
+                # A share also turns the server off where the entry would
+                # hand it to a harness never given it (G39); the preview
+                # names those marks, the dry run after finds them in place.
+                marks = (_share_marks(self.cli, hub, changed, ["api"], {"cursor": held})
+                         if change == "share api" else {})
+                previewed = _without_share_marks(previewed, marks)
+                self.write(changed, held)
+                real = self.dry_run(*flags)
+                if previewed != real:
+                    broken.append(f"preview differs: {case} health={self.health}\n  preview "
+                                  f"{previewed[:2]}\n  real    {real[:2]}")
+                kept_runs += self.health is not None and any(
+                    row.get("gateway_entry") in ("added", "updated")
+                    for row in real[1]["targets"])
+            self.health = None
         self.assertEqual(runs, 13824)
         self.assertEqual(broken[:5], [], f"{len(broken)} of {runs} combinations differ")
+        # The filtering half did put named entries in place. (A full sync
+        # hands out what it was asked about, so these keep nothing off;
+        # ScopedMatrixTest's --gateway-only runs do.)
+        self.assertGreater(kept_runs, 0)
 
     def test_several_changes_in_one_preview(self):
         servers = {"api": dict(self.OWN), "other": {"command": "node", "args": ["/srv/other.js"]}}

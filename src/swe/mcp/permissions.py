@@ -125,7 +125,7 @@ def _by_kind(kinds: dict[str, str], kind: str) -> list[str]:
 
 
 def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, dict],
-         kinds: Kinds, port: int | None = None) -> Plan:
+         kinds: Kinds, withheld=frozenset(), port: int | None = None) -> Plan:
     """The grants for one harness.
 
     ``on`` is every service warp-gate serves (a hub entry with ``shared``),
@@ -136,6 +136,11 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
     gateway's port as the hub reads gets a grant: one still at an older
     port (a run that kept it) is not the gateway the settings were read
     for, and gets none until a sync moves it.
+
+    ``withheld`` is what the ``warp-gate`` entry does not serve this
+    harness (its off list, when the entry names it: warp-gate's G22). The
+    entry's grants are worked out from the services it reaches, so a
+    service it does not reach neither takes a grant away nor gives one.
     """
     out = Plan(held=tuple(sorted(held)))
     if not enabled:
@@ -161,8 +166,9 @@ def plan(hub_data: dict | None, enabled: bool, on: list[str], held: dict[str, di
             if asked.get(name) is not None:
                 out.known[name] = set(asked[name])
     gate = gateway_defaults.GATE_NAME
-    if gate in held and gateway_defaults.is_single_entry(held[gate]) and here(held[gate]) and on:
-        grants, names = _single(hub_data, on, tools_of)
+    reached = [sid for sid in on if sid not in withheld]
+    if gate in held and gateway_defaults.is_single_entry(held[gate]) and here(held[gate]) and reached:
+        grants, names = _single(hub_data, reached, tools_of)
         out.grants |= grants
         out.known[gate] = names
     out.unindexed.sort()
@@ -291,6 +297,11 @@ def _mcp_name(name: str) -> str:
     """A server or tool name as Claude Code and Devin write it in a tool
     name: every character outside ``A-Z a-z 0-9 _ -`` becomes ``_``."""
     return _RULE_CHAR.sub("_", name)
+
+
+def writable(path: Path) -> bool:
+    """Whether a rules file at ``path`` can be written (``_writable``)."""
+    return _writable(path)
 
 
 def _writable(path: Path) -> bool:

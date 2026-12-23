@@ -124,7 +124,7 @@ def _sync_hint(names: list[str] | None = None, gateway_only: bool = False) -> No
 
 
 def _share(args: list[str], shared: bool) -> int:
-    from swe.mcp.cli import get_hub_servers, save_hub_servers
+    from swe.mcp.cli import get_hub_servers
 
     args, json_view = take_json_flag(list(args))
     force = "--force" in args
@@ -153,6 +153,18 @@ def _share(args: list[str], shared: bool) -> int:
                            "browser or REPL), and one shared copy would mix sessions up. "
                            "Pass --force to share it anyway."), file=sys.stderr)
             return 1
+    # Sharing changes how a server runs, never who is given it (G39): in
+    # single mode, a harness whose warp-gate entry would hand it a server
+    # it holds no entry for gets that server on its off list first.
+    from swe.mcp import cli as mcp_cli
+
+    kept_off: dict[str, list[str]] = {}
+    if shared:
+        tools = mcp_cli._display_tools(mcp_cli.get_mcp_tools(mcp_cli.load_registry()))
+        kept_off = mcp_cli.share_kept_off(
+            names, servers, current_settings(),
+            {t: mcp_cli.get_tool_servers(t) for t in tools if not mcp_cli.is_hub(t)},
+            mcp_cli.disabled_map())
     changed = []
     for name in names:
         entry = dict(servers[name])
@@ -165,18 +177,21 @@ def _share(args: list[str], shared: bool) -> int:
         servers[name] = entry
         changed.append(name)
     if changed:
-        save_hub_servers(servers)
+        # The flag and the marks it needs land together, or neither does.
+        mcp_cli.save_hub_with_marks(servers, kept_off)
     settings = current_settings()
     if json_view:
         # The call changes only the hub flag. While the gateway is on, the
         # harnesses that hold the server still have the other kind of
         # entry: ``sync`` is the command that brings them in line.
-        emit({"action": verb, "changed": changed,
+        emit({"action": verb, "changed": changed, "kept_off": kept_off,
               "sync": (sync_command(changed, gateway_only=True)
                        if changed and settings["enabled"] else None)})
         return 0
     print(f"{'shared' if shared else 'unshared'}: {', '.join(changed)}" if changed
           else c("dim", f"nothing to change: already {'shared' if shared else 'unshared'}"))
+    for harness, kept in sorted(kept_off.items()):
+        print(c("dim", f"  turned off for {harness}, which was not given it: {', '.join(kept)}"))
     if changed and settings["enabled"]:
         _sync_hint(changed, gateway_only=True)
     elif changed and shared:
