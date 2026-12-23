@@ -1,42 +1,77 @@
 # MCP servers
 
 The Mac app's MCP servers page (`McpServersPage`, `McpModel`,
-`McpServerRepoModel`) in the web app, for the machine the hub runs on.
-Its writes are a server's Sync, with its Preview, and its Remove.
+`McpServerRepoModel`) in the web app, for the machine the hub runs on, laid
+out as the two panes of
+[docs/specs/G38-mcp-two-panes.md](../specs/G38-mcp-two-panes.md) (G43).
+Its writes are a row's switch and the Add servers sheet's Add, a server's
+Sync with its Preview, its Remove, New server, Secrets and the Warp-Gate
+pane's.
 
-The page has two views, switched in the header: **Per harness** (the grid
-below) and **Warp-Gate** (the last section). The choice is remembered
-per device in `localStorage` (`swe.mcpView`); the page opens on the last
-view used, and on Per harness the first time.
+The page has two panes, switched in the header: **Harnesses** (which servers
+each harness is given) and **Warp-Gate** (how each one runs, below). The
+choice is remembered per device in `localStorage` (`swe.mcpView`); the page
+opens on Harnesses the first time, then on the last pane used.
 
-## What it shows
+## The Harnesses pane
 
-- The header's **Check health** button and Refresh. Health is never
-  probed on a page load: only the button asks for it, and Refresh keeps it
-  on once a list with health is showing, as in the app.
-- The **All / Out of sync / Conflicts** tabs with their counts, and the
-  **Compare** chips. A harness with no servers gets no chip or column; the
-  chips that are off are left out of the counts, the conflict letters and
-  "Missing from", and are remembered in this browser's `localStorage`
-  (`swe.mcpHiddenHarnesses`).
-- The server × harness grid, in two sections by how a server runs.
-  **Local: runs on <hub machine>** is every server a harness launches with
-  a command (stdio, and an `mcp-remote` wrapper), plus the folders in
-  `~/.swe/mcp/servers` no server uses ("Not in the hub"), sorted by
-  name. A server whose command or an argument is a path inside one of
-  those folders gets a **checkout** tag, the folder name and its git
-  branch, ahead/behind counts and a Local changes badge. **Remote** is
-  every server reached at a URL (http, sse), in swe's order. A cell is a
-  tick when the compared harnesses agree,
-  a letter (A, B, …) per distinct definition when they don't, and a dash
-  when the harness lacks the server. A section folds after ten rows. A
-  warning triangle marks a server whose hub definition has a `${NAME}`
-  with no value; a dot shows each server's health once checked.
-- **Add server** in the header adds a server to the hub and the harnesses
-  picked (below).
-- Click a row for its sheet: its type ("Local · stdio", "Remote · http"), health detail, the command line or
-  URL, env var and header **names**, which harnesses hold each definition,
-  where it is missing, **Secrets** (below), and **Sync**.
+Its script is `static/pages/mcp-harness.js` (and `mcp-harness.css`), a port of
+the Mac's `McpHarnessBoard` rules; it loads after `mcp-gate.js` and before
+`mcp.js`, and the three share only `globalThis` (`mcpGate`, `mcpHarness`,
+`mcpShared`).
+
+- The header's **New server**, **Check health** and Refresh. Health is never
+  probed on a page load: only the button asks for it, and Refresh keeps it on
+  once a list with health is showing, as in the app. Refresh reads the list
+  and the gateway.
+- **Gateway line**: a state arrow, "Warp-Gate", its state and service count,
+  and the endpoint ("Warp-Gate is not installed" with none). It opens the
+  Warp-Gate pane.
+- **Rail**: a row per harness that reads MCP servers, with its logo, name and
+  how many servers it is given, in the order saved in the Mac app's Provider
+  visibility on the hub machine (`harness_order` in the payload), with any
+  harness it does not name after, in swe's order; a hub with no saved order
+  (Linux) keeps swe's order. On a phone it is a menu above the list. The selected harness
+  is remembered (`swe.mcpControlHarness`).
+- **Harness header**: the name, "N on · M turned off", "Takes local servers
+  only" for Claude Desktop, and **Add servers**.
+- **Given**: a row per server: logo or first letter, the hub's title (else
+  its id), "Through Warp-Gate · 41 tools", "Own copy · local" or "Own copy ·
+  remote", the tags "Differs from the hub" and "Not in the hub yet", a health
+  arrow after Check health, a warning mark for a `${NAME}` with no value, and
+  a switch. The row opens the server sheet. The list folds after twenty rows.
+- **Turned off, copy kept · M**: a folded group of the servers on the off
+  list, each saying only Local or Remote.
+- **Footer**: "K more servers are not in <harness>." and **Add servers**.
+- The switch and the sheet's Add are `POST /v1/app/mcp/toggle` (below).
+- **Add servers to <harness>**: search, category tabs, **Running on
+  Warp-Gate** and **In the hub**, each row with **Add** (disabled with "Takes
+  local servers only" for a URL server on Claude Desktop), "N more in the
+  catalogue" (opens the Warp-Gate pane) and **Done**. A server's category is
+  the hub's type, else the gateway's, else Other.
+- **Server folders**, under the pane: every folder in `~/.swe/mcp/servers`
+  with "Used by ..." or "Not in the hub" and its git state.
+
+### Where a server stands
+
+A server's state in a harness is Given, Turned off or Not given. With
+`given_to` in the list (G39) that list decides. Without it the page works it
+out as the Mac does: given when the harness holds an entry, or, in `single`
+mode, when it is connected and the server is shared (the switch is then
+locked: "Every connected harness reaches it until warp-gate filters by
+harness"); turned off when `disabled_in` names it; else not given. Until the
+gateway has answered, a server without `given_to` that the harness does not
+hold is unknown, so the pane shows loading; if the read fails, the servers
+marked shared are locked ("Warp-Gate could not be read") and a note says
+so. A later read that fails counts the same: an earlier one only still
+supplies titles, logos and which servers may be shared. Every case is a test in `tests/test_webapp_mcp.py`.
+
+### The server sheet
+
+A row opens it: its type ("Local · stdio", "Remote · http"), health detail,
+the command line or URL, env var and header **names**, which harnesses hold
+each definition, where it is missing, **Secrets**, **Sync** and **Remove**.
+
 - **Secrets** lists every `${NAME}` the hub definition uses, as the Mac
   app's Settings › Providers › Inference lists keys: a set value shows
   masked (`ntn_••••••••1234`, the app's `APIKeyMask`), with an eye to
@@ -45,24 +80,20 @@ view used, and on Per harness the first time.
   the hub (`set_secret`, as `swe mcp secret set NAME` does), clears the
   field and repaints the sheet. Revealed values are forgotten when the
   sheet closes.
-- **Sync** is the Mac sheet's: **Copy from** (each definition's first
-  harness, plus the SWE hub when `mcp.json` holds the server), then a
-  switch per harness that lacks the server (on by default for compared
-  harnesses that use MCP) and per harness with a different definition
-  ("replaces its own definition", always opt-in). **Preview** shows swe's
-  sentence ("Would add to claude. Would update codex.") and, per harness,
-  the file it writes, the command line it gets (and the one it loses when
-  replaced), the env var and header names it gains (+), loses (−) or whose
-  value changes (~), and the harness's own keys it keeps (`disabled`,
-  `autoApprove`, …). **Sync** opens an inline confirm that lists every
-  file it will write and, when a definition is replaced, says whose ("Replace
-  their definitions?"); confirming writes exactly the previewed plan.
-  Changing a switch or the source drops the preview. While a `${NAME}` the
-  hub copy uses has no value, Preview and Sync from the hub are off with
-  "Set the values above first.", and the hub refuses them too.
-- Below the grid: the harnesses with no servers, and the note that env and
-  header values never leave swe. Then the servers folder's state when the
-  scan has nothing to list (missing, empty, or unreadable).
+- **Sync** is **Copy from** (each definition's first harness, plus the SWE
+  hub when `mcp.json` holds the server), then a switch per harness that lacks
+  the server (on by default for harnesses that use MCP) and per harness with
+  a different definition ("replaces its own definition", always opt-in).
+  **Preview** shows swe's sentence ("Would add to claude. Would update
+  codex.") and, per harness, the file it writes, the command line it gets
+  (and the one it loses when replaced), the env var and header names it gains
+  (+), loses (−) or whose value changes (~), and the harness's own keys it
+  keeps (`disabled`, `autoApprove`, …). **Sync** opens an inline confirm that
+  lists every file it will write and, when a definition is replaced, says
+  whose ("Replace their definitions?"); confirming writes exactly the
+  previewed plan. Changing a switch or the source drops the preview. While a
+  `${NAME}` the hub copy uses has no value, Preview and Sync from the hub are
+  off with "Set the values above first.", and the hub refuses them too.
 
 ## Payload
 
@@ -71,6 +102,7 @@ view used, and on Per harness the first time.
 ```json
 {
   "harnesses": ["claude", "cursor", "codex"],
+  "harness_order": ["codex", "claude"],
   "servers": [{
     "name": "linear", "transport": "stdio",
     "summary": "node ~/srv/linear-mcp/build/index.js --token …",
@@ -98,10 +130,25 @@ view used, and on Per harness the first time.
 
 `servers` is `swe mcp list --json`'s rows from `server_inventory`, built in
 process with the registry read without its migration write, with
-`command`, `args` and `url` replaced by `summary`. `health` and `detail`
+`command`, `args` and `url` replaced by `summary` and `gate_url` (the URL is
+swe's own `/mcp/<name>` entry at the gateway's loopback address).
+`given_to` passes through when the list has it. `health` and `detail`
 appear only with `?health=1` (`swe mcp status --json`'s values). `error`
 is set when the harness configs could not be read; the folders are still
 listed then, as in the app.
+
+### Toggle
+
+`POST /v1/app/mcp/toggle` with `{"server", "harness", "on"}` runs `swe mcp
+enable` or `disable <server> --for=<harness>` in process, under the page's
+write lock, for one harness and one server. It answers `{"server", "harness",
+"on", "enabled_in", "disabled_in", "failed_in", "stayed", "message",
+"page"}`: `stayed` is true when the harness did not end up as asked and
+`message` is swe's reason; `page` is the list after the write. An unknown
+harness is 404 `unknown_harness`, a server the list does not hold 404
+`unknown_server`, a bad shape 422, and a refusal with no
+document (the reserved name `warp-gate`, a server the harness holds nothing
+for) 409 `toggle_refused`.
 
 ### Sync
 
@@ -227,8 +274,8 @@ messages never include a value.
 
 ### Add server
 
-The header's **Add server** opens the Mac app's "Add a server" sheet. It
-starts with where the server runs, in the grid's words: **Local: runs on
+The header's **New server** opens the Mac app's "Add a server" sheet. It
+starts with where the server runs: **Local: runs on
 <hub machine>** (a command the hub's harnesses launch) or **Remote** (a
 URL, reached from any machine). Only that kind's fields show.
 
@@ -243,7 +290,7 @@ URL, reached from any machine). Only that kind's fields show.
   sent as `Authorization: Bearer ${SERVER_TOKEN}`) and **OAuth** (nothing
   is saved: each harness signs in the first time it connects, if it
   supports OAuth); and **Other headers**, rows like the env vars.
-- **Where**: Add to, defaulting to the compared harnesses, with All active
+- **Where**: Add to, defaulting to the harnesses that use MCP, with All active
   and None; "Always saved to the SWE hub too"; Replace if it already
   exists. For a Remote server a harness that can't take it is switched off
   with the reason: Claude Desktop takes local servers only in its config,
@@ -274,52 +321,48 @@ unknown harness, an SSE server for a harness that can't take one) or 409
 store), and bad shapes are 422. The answer is swe's `--json` report, `{"name", "hub",
 "targets"}`, with `page`, the list after the write, and never a value.
 
-## Warp-Gate view
+## Warp-Gate pane
 
-The Mac app's Warp-Gate view (G28, G29), from
-[docs/specs/G25-warp-gate-page.md](../specs/G25-warp-gate-page.md):
-warp-gate fronts every shared service behind one endpoint, so this is a
-catalogue of service cards rather than a grid. Its script is
-`static/pages/mcp-gate.js` (and `mcp-gate.css`); it loads before `mcp.js`
-and the two share only `globalThis` (`mcpGate`, `mcpShared`). The view is
-shown even when warp-gate is not installed.
+The Mac app's gateway pane (G42), from
+[docs/specs/G38-mcp-two-panes.md](../specs/G38-mcp-two-panes.md) and
+[G25](../specs/G25-warp-gate-page.md): warp-gate fronts every shared service
+behind one endpoint. Its script is `static/pages/mcp-gate.js` (and
+`mcp-gate.css`). The pane is shown even when warp-gate is not installed.
 
 ### What it shows
 
-- **Strip**: a **Warp-Gate** switch, the endpoint in the code font, and
-  **Connect harnesses** with how many harnesses are connected ("2 of 3").
-  Off the switch runs `swe mcp gateway uninstall`, on it `install`, and
-  either is previewed first (below).
-- **Tools row**: a search field ("Search services") and **Add custom
-  service**. **Category tabs**: All, Dev, Productivity, Research, Social,
-  Search, Other, the hub's `type` labels (`gateway.EXPECTED_TYPES`; a
-  label outside them counts as Other).
-- **On** (two columns, one at phone width, the count in the title) lists
-  the services that are on; **Catalogue** the built-in entries not added
-  yet, each with **Add** or the reason it cannot be added, and first among
-  them the services that are in the hub but off (a custom service turned
-  off, a built-in in the manifest but off), as the same kind of card with
-  "In the hub · <category>" and **Turn on**, which opens the service
-  sheet; **Not through the gate** the servers that stay per harness, each
-  with its reason and a **Per harness** link that opens that server's sheet
-  on the other view. The footer reads "N of M" for the filter in effect,
-  counting every card and row.
-- A card shows the service's mark (or its first letter), its title, one
-  line ("24 tools · key saved", "8 tools · no key needed", "Tools not
-  listed yet · no key needed", "Needs `MCP_NOTION_TOKEN`") and its state at
-  the right, a state arrow with the word: Running (green), Idle (grey),
-  Error (red). The strip's count reads "2 connected" while harnesses hold
-  the entry and "2 would connect" while the mode or the gateway has none
-  to hold.
-- States: **not installed** (the strip with the switch off and "Warp-Gate
-  is not installed" with the install command and a copy button; no cards),
-  **installed, switch off** (the catalogue greyed out), **on but not
-  answering** (the strip says "Not answering on port N" with a yellow arrow
-  and **Retry**; cards keep what was last known, which warp-gate reads from
-  disk), **loading** (card placeholders), **no services on** (the
-  catalogue first, under one line inviting you to turn a service on), **a
-  service in error** (its card is red and its sheet shows the message), and
-  **search with no match** ("No services match" and **Clear**).
+- **Strip**: a **Warp-Gate** switch, the endpoint in the code font, the
+  summary ("2 connected", or "2 would connect" while the mode or the gateway
+  has no entry to hold) and **Mode**. Under it one button per harness: its
+  logo, a ring and a green arrow when it goes through the gate, a grey arrow
+  when one entry per harness would connect it, dimmed when it cannot, with a
+  hover tip and a label saying which. In `single` mode a click connects or
+  disconnects it; the buttons wait while a write runs, and do not click after
+  a failed read. Off the switch runs `swe mcp gateway uninstall`, on it
+  `install`, previewed first (below).
+- **Tools row**: a search field ("Search services") and **Add custom service**
+  marked Beta, then category tabs: All, Dev, Productivity, Research, Social,
+  Search, Other (the hub's `type` labels; a label outside them counts as
+  Other).
+- **Local** ("Started on <hub machine>") and **Remote** ("Reached at a URL"),
+  ruled rows. The hub entry decides the side; a catalogue entry's `kind`
+  decides for one not in the hub. Services that are on come first, then hub
+  services that are off, then catalogue entries. A service row has its logo,
+  title, a "One per session" tag when warp-gate runs a copy per session, a
+  line ("24 tools · key saved", "Needs `MCP_NOTION_TOKEN`"), its state arrow
+  and word, and an On switch that previews the sync before it changes
+  anything. A catalogue entry has an **Install** (download) or **Connect**
+  (plug) icon button, "Adding" while it runs, or why it cannot be added.
+- **Own copies**: the servers that cannot go behind the gate, each with its
+  title (the id when it has none) and reason. A row opens the server sheet.
+- Each section folds after ten rows ("Show N more"), except under a search or
+  category. The footer reads "N of M".
+- States: **not installed** (the strip with the install command and a copy
+  button), **switch off** (the sections greyed out and inert), **on but not
+  answering** ("Not answering on port N" with **Retry**; rows keep what was
+  last known), **loading** (row placeholders), **no services on** (one line
+  inviting you to turn one on), **a service in error** (its title in red),
+  and **search with no match** ("No services match" and **Clear**).
 - The **service sheet**: Back to Services, the mark, the title, "Built in"
   or "Custom" and the id, and the **On** switch; Facts (State, Tools,
   Calls, Last call); **Keys**, a row per key name with "Saved" or
@@ -331,13 +374,11 @@ shown even when warp-gate is not installed.
   "Read only" or "Can write" chip and a disclosure for its description,
   and **List again**; **Done**, and **Remove…** for a custom service (the
   existing `remove`, from the hub and every harness that holds it).
-- The **Connect harnesses** sheet: the endpoint, then a row per harness:
-  **Connected** (with **Disconnect**), **Connect**, or the reason ("Local
-  servers only"). With the gateway off or in `per_server` mode the rows
-  say which would connect, and one control at the top, **Use one entry per
-  harness**, sets the mode to `single` after showing the sync preview; in
-  `single` mode it offers **Use one entry per service** to go back.
-- The mode dialog both controls open ("Turn on Warp-Gate for N harnesses",
+- The **How harnesses connect** sheet (the strip's Mode button): the
+  endpoint, what a connected harness holds, and one control, **Use one entry
+  per harness** (sets the mode to `single` after showing the sync preview) or
+  **Use one entry per service**.
+- The mode dialog the control opens ("Turn on Warp-Gate for N harnesses",
   or "Turn off ..."): a row per harness saying what changes in its file
   ("Adds warp-gate, removes 5 per-server entries", "Skipped: takes local
   servers only"), then, only when there is any, "Also out of sync (not
@@ -359,38 +400,33 @@ shown even when warp-gate is not installed.
   `WarpGateModePlan` ([G25](../specs/G25-warp-gate-page.md#turning-one-entry-per-harness-on-or-off)).
 - The **Add custom service** sheet: Display name, Runs as (Command; URL is
   disabled, "not supported yet"), Command, Keys it needs (names only) and
-  "Keeps state per session, so don't share it". Add writes the hub entry
-  through the page's Add server (`swe mcp add`'s own checks) and shares it
-  unless the box is ticked; problems show under their field.
+  "Keeps state per session, so don't share it" (unticked). Add writes the hub
+  entry through the page's Add server (`swe mcp add`'s own checks) and shares
+  it unless the box is ticked; problems show under their field.
 
-### Per harness view, and the warp-gate entry
+### The warp-gate entry and the server sheet
 
-In `gateway.mode: single` every harness whose file holds the one
-`warp-gate` entry reaches every shared server through it (a harness not
-synced yet, or one with a server of its own under that name, does not),
-so the Per harness view says so:
+In `gateway.mode: single` every harness whose file holds the one `warp-gate`
+entry reaches every shared server through it (a harness not synced yet, or
+one with a server of its own under that name, does not):
 
-- a shared server's row has a Warp-Gate tag, and a connected harness's cell
-  shows a plug mark in place of a dash and is never counted as missing it;
-- the server sheet's Sync leaves those harnesses out of its targets and
-  says that a switch for them does nothing here;
+- the server sheet's Sync leaves those harnesses out of its targets and says
+  that a switch for them does nothing here;
 - `preview` and `sync` refuse a connected harness (422 `via_gateway`) and
   `_write` stops before writing a copy beside the entry, so a shared
   server's own definition is never written next to it. A harness that does
   not hold the entry (switched off and synced, or not synced yet) may be
   given a copy;
 - the `warp-gate` row `swe mcp list` shows for the entry itself
-  (`gate_entry: true`: not in the hub, and every harness holding it has
-  the loopback `/mcp` URL) says "Warp-Gate's one entry", and a click opens
-  Connect harnesses on the Warp-Gate view instead of a sheet with a Sync.
-  It is decided per harness: where one harness holds the entry and
-  another a server of its own under that name, the row is an ordinary one
-  (`gate_in` lists the harnesses holding the entry), the second harness's
-  server is synced like any other, and a harness holding the entry is
-  never a source or target (422 `reserved_name`).
+  (`gate_entry: true`: not in the hub, and every harness holding it has the
+  loopback `/mcp` URL) is left out of the Harnesses pane: the strip's buttons
+  are its switches. Where one harness holds the entry and another a server of
+  its own under that name, the row is an ordinary one (`gate_in` lists the
+  harnesses holding the entry) and a harness holding the entry is never a
+  source or target (422 `reserved_name`).
 
-Each server row of `GET /v1/app/mcp` gains `via_gate` (the harnesses that
-reach it through the entry), `gate_entry` and `gate_in`, and the payload gains
+Each server row of `GET /v1/app/mcp` also carries `via_gate` (the harnesses
+that reach it through the entry), `gate_entry` and `gate_in`, and the payload
 `gateway: {"enabled", "mode", "connected": [harness]}`.
 
 ### Payload
@@ -404,6 +440,7 @@ only: no file is written and no gateway started.
 {
   "view": "gateway",
   "state": "not_installed | off | not_answering | on",
+  "machine": "home-server",
   "settings": {"enabled": true, "port": 8478, "mode": "single",
                "endpoint": "http://127.0.0.1:8478/mcp"},
   "binary": true, "installed": true, "reachable": true,
@@ -416,11 +453,12 @@ only: no file is written and no gateway started.
     "indexed_at": "2026-12-05T15:54:17", "expose": "on_demand",
     "keys": [{"name": "MCP_NOTION_TOKEN", "saved": true}],
     "calls": 42, "call_errors": 0, "last_call": "2026-12-05T15:54:17",
-    "icon": "harness-notion.svg", "in_hub": true, "places": ["swe", "claude"]
+    "icon": "harness-notion.svg", "in_hub": true, "places": ["swe", "claude"],
+    "remote": false, "kind": "hosted", "host": null, "runs": null
   }],
   "not_through": [{"id": "repl", "why_not": "stateful", "…": "same fields"}],
   "catalogue": [{"id": "dv__supabase", "title": "Supabase", "category": "dev",
-                 "addable": false, "why_not": "manual", "icon": "harness-supabase.svg"}],
+                 "addable": false, "why_not": "manual", "kind": "hosted", "icon": "harness-supabase.svg"}],
   "connected": [{"harness": "claude", "connected": true, "supported": true,
                  "why_not": null, "off": false}],
   "connected_count": 1, "connectable": 3, "would_connect": 3, "hub_conflict": false,
@@ -433,11 +471,12 @@ only: no file is written and no gateway started.
 
 `services` and `not_through` are the rows `swe mcp gateway services
 --json` prints, split on `gateable`; every field but `icon`, `in_hub` and
-`places` is warp-gate's, passed on
+`places` and `remote` (the gateway pane's side: the hub entry's URL or
+command) is warp-gate's, passed on
 (`docs/json-contracts.md`, `swe mcp gateway services`). `icon` is the
 shipped logo file: warp-gate's own `icon` id when the web app ships that
 logo, else `_mcp_gate.icon_file`'s map and the id, or null for the first
-letter; each Per harness row carries the same `icon`. `why_not` is
+letter; each Harnesses row carries the same `icon`. `why_not` is
 warp-gate's word (`stateful`, `oauth`, `sse`, `invalid`) and the page words
 it itself (an unknown word shows as itself); a hub entry `swe mcp gateway
 share` refuses (a URL marked `sse`, or one with its own `oauth` key
@@ -452,14 +491,17 @@ too old, or failed): the page then shows no cards and says so.
 `offers` is the page's rule for what to offer, written once in
 `_mcp_gate.offers` and tested for every combination (gateway state,
 mode, and a harness that is supported, off, connected or not):
+The page reads `switch_on`, `catalogue_enabled` and `mode_control` from it;
+the strip's harness buttons go by the `connected` rows, and `connect_rows`
+is still sent.
 
 | Harness row | When |
 |---|---|
 | `unsupported` | its config takes local servers only: "Local servers only" |
 | `blocked` | warp-gate is not installed |
 | `connected` | its file holds the entry |
-| `off` | it is switched off under `warp-gate` ("Disconnected"): Connect turns it back on |
-| `connect` | single mode, the gateway on, not off: a Connect button |
+| `off` | it is switched off under `warp-gate`: its button turns it back on |
+| `connect` | single mode, the gateway on, not off: its button connects it |
 | `would` | per_server mode or the gateway off: "Would connect" |
 
 ### Writes
@@ -578,6 +620,8 @@ No answer holds a secret value.
 - **The repo** the spec puts in the service sheet's header: neither
   `services --json` nor the catalogue rows carry it, so the sheet shows
   "Built in" or "Custom" and the id.
+- **Sign-in** (G37) is Mac only: no Sign-in filter, signed-in state or
+  Account section, and Connect runs `swe mcp gateway add` as before.
 - **An access token** (warp-gate's G10) is not built on either side.
 
 ## Security
@@ -602,8 +646,7 @@ No answer holds a secret value.
 
 ## Differences from the Mac app
 
-- **Add server, Sync, Remove and Secrets are the writes.**
-- **Add server's "Add to"** is a list of switches under the face ("2 of 3
+- **New server's "Add to"** is a list of switches under the face ("2 of 3
   harnesses") rather than the app's popover checklist, and a secret value
   has an eye to show it while typing. Secret values are cleared from the
   sheet once sent, whether or not the hub took them. Enter in a field adds;
@@ -633,6 +676,11 @@ No answer holds a secret value.
   the web app keeps the last list in memory while the tab is open and reads
   again after a minute, as `loadIfStale` does.
 - Sheet harness rows show each logo with the harness's full name.
-- **The Warp-Gate view** (above) lists services that are in the hub but
-  off first in the Catalogue, so a custom service turned off can be turned
-  on again; the spec names no region for them.
+- **The server sheet** keeps its Sync form; the Mac's has a switch per
+  harness. The row switches on the Harnesses pane are the same on both.
+- **A service's On switch** always shows the previewed change; the Mac
+  applies it at once where no harness file would change.
+- **Own copies** rows open the server sheet over the Warp-Gate pane, or move
+  to the Harnesses pane first while the list is still being read.
+- With no harness order saved, the rail keeps swe's order, where the Mac
+  app uses its own catalogue's.

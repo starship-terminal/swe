@@ -702,6 +702,49 @@ const st = mcpSheetState(s);
                                         mcp.secret_name("a", "__b__")])
         self.assertEqual(got["secret"], [True, True, True, False, False])
 
+    def test_a_sheet_opened_on_a_failed_reread_says_the_list_is_the_last_one_read(self):
+        got = self.run_js("""
+globalThis.currentRoute = () => "mcp";
+globalThis.failText = (status) => `hub said ${status}`;
+const seen = [];
+mcpHasHealth = () => false;
+mcpOpenSheet = (s) => { mcpPage.sheet = mcpPage.sheet || { error: null }; seen.push([s.name, mcpPage.sheet.error]); };
+renderGate = () => seen.push("pair");
+mcpPage.data = { servers: [{ name: "repl" }] };
+let reply = () => { mcpPage.failure = { status: 500 }; };
+mcpLoad = async () => reply();
+return (async () => {
+  globalThis.mcpShared.openServer("repl");
+  await null; await null;
+  mcpPage.failure = null;
+  reply = () => {}; // a 401 leaves neither a list nor a failure
+  globalThis.mcpShared.openServer("repl");
+  await null; await null;
+  return seen;
+})();""")
+        self.assertEqual(got, [["repl", None], ["repl", "Showing the last list read. hub said 500"], "pair"])
+
+    def test_a_401_after_a_failed_read_asks_to_pair_and_opens_no_sheet(self):
+        got = self.run_js("""
+globalThis.currentRoute = () => "mcp";
+globalThis.failText = (status) => `hub said ${status}`;
+const seen = [];
+mcpHasHealth = () => false;
+globalThis.mcpGate = { view: () => "gateway" }; // the sheet is opened over Warp-Gate
+mcpOpenSheet = (s) => { mcpPage.sheet = mcpPage.sheet || { error: null }; seen.push(s.name); };
+renderGate = () => seen.push("pair");
+mcpPage.data = { servers: [{ name: "repl" }] };
+let status = 500;
+globalThis.api = async () => ({ status, data: null });
+return (async () => {
+  await mcpLoad(false);
+  status = 401;
+  globalThis.mcpShared.openServer("repl");
+  await new Promise((done) => setTimeout(done, 0));
+  return seen;
+})();""")
+        self.assertEqual(got, ["pair"])
+
     def test_the_page_names_the_hub_swe_and_still_reads_quiver(self):
         got = self.run_js("""
 mcpPage.data = { harnesses: ["claude", "codex"], caps: {}, servers: [] };
@@ -1128,6 +1171,336 @@ class TestSecretValueGate(unittest.TestCase):
         self.assertEqual(self.gates("#/mcp"), [None, 1, None])
         self.assertEqual(self.gates("#/overview"), [None, 0, None])
 
+
+class TestToggle(_SyncHome, unittest.TestCase):
+    """A control-pane switch: swe mcp enable or disable --for one harness."""
+
+    def post(self, **body):
+        return mcp.post(_ctx(), "toggle", body)
+
+    def refused(self, **body):
+        with self.assertRaises(PageError) as caught:
+            self.post(**body)
+        return caught.exception
+
+    def servers(self, path):
+        return json.loads(path.read_text()).get("mcpServers", {})
+
+    def test_off_takes_the_entry_out_of_that_harness_alone_and_on_puts_it_back(self):
+        reply = self.post(server="linear", harness="claude", on=False)
+        self.assertEqual((reply["disabled_in"], reply["stayed"]), (["claude"], False))
+        self.assertNotIn("linear", self.servers(self.claude))
+        self.assertIn("linear", self.servers(self.cursor))
+        row = next(s for s in reply["page"]["servers"] if s["name"] == "linear")
+        self.assertIn("claude", row["disabled_in"])
+        reply = self.post(server="linear", harness="claude", on=True)
+        self.assertEqual((reply["enabled_in"], reply["failed_in"], reply["stayed"]), (["claude"], [], False))
+        self.assertIn("linear", self.servers(self.claude))
+        self.assertNotIn(LINEAR_TOKEN.encode(), json.dumps(reply).encode())
+
+    def test_on_a_server_named_like_a_glob_writes_that_server_alone(self):
+        self.hub.write_text(json.dumps({"mcpServers": {"*": {"command": "star"}, "keep": {"command": "from-hub"}}}))
+        reply = self.post(server="*", harness="cursor", on=True)
+        self.assertFalse(reply["stayed"], reply["message"])
+        self.assertEqual(self.servers(self.cursor)["*"]["command"], "star")
+        self.assertEqual(self.servers(self.cursor)["keep"]["command"], "keep")
+
+    def test_on_refuses_a_name_sync_would_read_as_a_list(self):
+        self.hub.write_text(json.dumps({"mcpServers": {"keep,other": {"command": "x"}}}))
+        reply = self.post(server="keep,other", harness="cursor", on=True)
+        self.assertEqual((reply["stayed"], reply["failed_in"]), (True, ["cursor"]))
+        self.assertEqual(sorted(self.servers(self.cursor)), ["keep", "linear"])
+
+    def test_on_hands_a_never_given_server_the_hubs_definition(self):
+        self.set_secret("NOTION_TOKEN", "sk-test")
+        reply = self.post(server="notion", harness="cursor", on=True)
+        self.assertFalse(reply["stayed"], reply["message"])
+        self.assertIn("notion", self.servers(self.cursor))
+        self.assertNotIn("notion", self.servers(self.claude))
+
+    def test_a_restore_that_cannot_land_says_the_server_stayed_off(self):
+        reply = self.post(server="notion", harness="cursor", on=True)  # no NOTION_TOKEN
+        self.assertTrue(reply["stayed"])
+        self.assertEqual(reply["failed_in"], ["cursor"])
+        self.assertNotIn("notion", self.servers(self.cursor))
+
+    def test_refusals_change_nothing(self):
+        before = self.snapshot()
+        for body, code in (({"server": "linear", "harness": "swe", "on": False}, "unknown_harness"),
+                           ({"server": "linear", "harness": "ghost", "on": False}, "unknown_harness"),
+                           ({"server": "linear", "harness": "claude", "on": "no"}, "bad_on"),
+                           ({"server": "--all", "harness": "claude", "on": False}, "bad_server"),
+                           ({"server": "linear", "harness": "--for=cursor", "on": False}, "bad_harness"),
+                           ({"server": "warp-gate", "harness": "claude", "on": False}, "unknown_server"),
+                           ({"server": "keep", "harness": "claude", "on": False}, "toggle_refused")):
+            self.assertEqual(self.refused(**body).code, code, body)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_server_nothing_holds_is_a_404_and_writes_nothing(self):
+        before = self.snapshot()
+        for on in (True, False):
+            for name in ("ghost", "../../etc/passwd", "help", "a b"):
+                error = self.refused(server=name, harness="claude", on=on)
+                self.assertEqual((error.status, error.code), (404, "unknown_server"), name)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_list_carries_the_users_harness_order(self):
+        with patch("swe.remote.catalog._provider_visibility", return_value=(["codex", "claude"], set())):
+            self.assertEqual(mcp.get(_ctx(), {})["harness_order"], ["codex", "claude"])
+        # Nothing saved (no Mac app here): the page keeps swe's order.
+        with patch("swe.remote.catalog.APP_PREFS", self.home / "none.plist"):
+            self.assertEqual(mcp.get(_ctx(), {})["harness_order"], [])
+
+    def test_rows_say_when_the_url_is_the_gateways_own_entry(self):
+        self.assertTrue(mcp.is_gateway_url("gh", "http://127.0.0.1:8478/mcp/gh"))
+        for url in ("http://127.0.0.1:8478/mcp/other", "https://x.example/mcp/gh", "http://127.0.0.1:/mcp/gh", None):
+            self.assertFalse(mcp.is_gateway_url("gh", url), url)
+        row = mcp.page_row({"name": "gh", "url": "http://127.0.0.1:8478/mcp/gh", "given_to": ["claude"]})
+        self.assertEqual((row["gate_url"], row["given_to"], "url" in row), (True, ["claude"], False))
+
+
+class TestControlPaneScript(unittest.TestCase):
+    """pages/mcp-harness.js under node: the Mac's McpHarnessBoard rules, for
+    the list before G39 (no given_to) and the one with it."""
+
+    PAGE = Path(mcp.__file__).parent.parent / "static" / "pages" / "mcp-harness.js"
+    FIXTURE = (Path(__file__).resolve().parents[1]
+               / "app/mac/Tests/SWECoreTests/Fixtures/swe-mcp-list-given-to.json")
+
+    PRELUDE = """
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const Fmt = { mark: (h) => ({ name: h }) };
+const srv = (name, o = {}) => ({ name, transport: o.url ? "http" : "stdio", harnesses: [], disabled_in: [], in_hub: true,
+  remote_in: o.url ? [...(o.harnesses || []), "swe", "quiver"] : [], conflict: false, type: null, ...o });
+const svc = (id, o = {}) => ({ id, title: id, category: "dev", on: true, tools: 8, ...o });
+const gw = (o = {}) => hbFacts({ phase: "on", endpoint: "http://127.0.0.1:8478/mcp",
+  services: new Map((o.shared || []).map((s) => [s.id, s])), connected: new Set(o.connected || []),
+  single: !!o.single, list: o.list || "read", ...(o.phase ? { phase: o.phase } : {}) });
+const NONE = hbFacts();
+const env = (facts, caps = { "claude-desktop": { remote: false } }) => ({ facts, caps });
+const make = (servers, harness, facts = NONE) => hbMake(servers, harness, env(facts));
+"""
+
+    def run_js(self, body):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node not installed")
+        source = self.PRELUDE + self.PAGE.read_text(encoding="utf-8") + "\n" + body
+        script = Path(tempfile.mkdtemp()) / "board.js"
+        self.addCleanup(shutil.rmtree, script.parent, True)
+        script.write_text("const out = (() => {\n" + source + "\n})();\n"
+                          "Promise.resolve(out).then((o) => process.stdout.write(JSON.stringify(o)));\n",
+                          encoding="utf-8")
+        done = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_switch_reads_the_list_again_when_a_reply_is_lost_or_overlapped(self):
+        got = self.run_js("""
+          const log = [], waiting = [];
+          globalThis.mcpShared = { post: () => new Promise((r) => waiting.push(r)),
+            adopt: (p) => log.push(p), reload: () => log.push("reload") };
+          return (async () => {
+            const lost = hbToggle("a", "claude", true);
+            waiting.shift()({ status: 0 });
+            await lost;
+            const one = hbToggle("a", "claude", true), two = hbToggle("b", "claude", true);
+            waiting[1]({ status: 200, data: { page: "newer" } });
+            await two;
+            waiting[0]({ status: 200, data: { page: "older" } });
+            await one;
+            return log;
+          })();""")
+        self.assertEqual(got, ["reload", "newer", "older", "reload"])
+
+    def test_the_three_states_without_given_to(self):
+        got = self.run_js("""
+          const one = srv("a", { harnesses: ["claude"], disabled_in: ["codex"] });
+          const shared = srv("s", { disabled_in: ["codex"] });
+          const facts = gw({ single: true, shared: [svc("s")], connected: ["claude", "codex"] });
+          return [["claude", "codex", "cursor"].map((h) => hbState(one, h, NONE)),
+            ["claude", "codex", "cursor"].map((h) => hbState(shared, h, facts)),
+            hbState(shared, "claude", gw({ shared: [svc("s")], connected: ["claude"] })),
+            hbState(shared, "claude", gw({ single: true, shared: [svc("s")], connected: ["claude"], phase: "off" }))];""")
+        self.assertEqual(got, [["given", "turnedOff", "notGiven"], ["given", "given", "notGiven"], "notGiven", "notGiven"])
+
+    def test_given_to_decides_when_the_list_has_it(self):
+        got = self.run_js("""
+          const one = srv("a", { disabled_in: ["codex"], given_to: ["claude"] });
+          const facts = gw({ single: true, shared: [svc("a")], connected: ["claude", "cursor"] });
+          return ["claude", "cursor", "codex"].map((h) => hbState(one, h, facts));""")
+        self.assertEqual(got, ["given", "notGiven", "turnedOff"])
+
+    def test_the_g39_list_fixture_places_each_server_from_given_to(self):
+        """The payload the Mac decodes (swe-mcp-list-given-to.json), with and
+        without its given_to."""
+        data = json.loads(self.FIXTURE.read_text(encoding="utf-8"))["data"]
+        got = self.run_js(f"""
+          const list = {json.dumps(data)};
+          const caps = {{ "claude-desktop": {{ remote: false }} }};
+          return list.harnesses.map((h) => {{
+            const b = hbMake(list.servers, h, {{ facts: NONE, caps }});
+            return [h, b.given.map((r) => r.id), b.turnedOff.map((r) => r.id)];
+          }});""")
+        expected = []
+        for h in data["harnesses"]:
+            given = sorted(s["name"] for s in data["servers"] if h in s["given_to"])
+            off = sorted(s["name"] for s in data["servers"]
+                         if h not in s["given_to"] and h in (s.get("disabled_in") or []))
+            expected.append([h, given, off])
+        self.assertEqual([[h, sorted(g), sorted(o)] for h, g, o in got], expected)
+
+    def test_the_single_entry_lock_only_where_the_entry_reaches_it(self):
+        got = self.run_js("""
+          const facts = gw({ single: true, shared: [svc("a")], connected: ["claude"] });
+          const lock = (s, h) => make([s], h, facts).given.map((r) => r.lock);
+          return [lock(srv("a"), "claude"), lock(srv("a", { given_to: ["claude"] }), "claude"),
+            lock(srv("b", { harnesses: ["claude"] }), "claude"), lock(srv("a", { harnesses: ["cursor"] }), "cursor"),
+            lock(srv("a", { given_to: ["claude"], disabled_in: ["claude"] }), "claude")];""")
+        lock = "Every connected harness reaches it until warp-gate filters by harness."
+        self.assertEqual(got, [[lock], [None], [None], [None], [lock]])
+
+    def test_rows_name_the_route_and_a_turned_off_row_names_none(self):
+        got = self.run_js("""
+          const facts = gw({ shared: [svc("gh", { tools: 41 })] });
+          const url = "http://127.0.0.1:8478/mcp/gh";
+          const given = make([srv("gh", { harnesses: ["claude"], url, gate_url: true }), srv("local", { harnesses: ["claude"] }),
+            srv("remote", { harnesses: ["claude"], url: "https://x.example/mcp" })], "claude", facts).given;
+          const off = make([srv("gh", { harnesses: ["claude"], disabled_in: ["codex"], url, gate_url: true }),
+            srv("local", { harnesses: ["claude"], disabled_in: ["codex"] })], "codex", facts).turnedOff;
+          const kept = make([srv("gh", { harnesses: ["claude"] })], "claude", facts).given;
+          return [given.map((r) => r.detail), off.map((r) => r.detail), kept.map((r) => r.detail)];""")
+        self.assertEqual(got, [["Through Warp-Gate · 41 tools", "Own copy · local", "Own copy · remote"],
+                               ["Remote", "Local"], ["Own copy · local"]])
+
+    def test_a_server_at_a_url_is_locked_or_disabled_for_a_local_only_harness(self):
+        got = self.run_js("""
+          const off = srv("remote", { disabled_in: ["claude-desktop"], url: "https://x.example/mcp" });
+          const board = make([off, srv("local", { disabled_in: ["claude-desktop"] })], "claude-desktop");
+          const add = make([srv("remote", { url: "https://x.example/mcp" })], "claude-desktop").candidates;
+          return [board.turnedOff.map((r) => r.lock), board.takesLocalOnly, add.map((c) => c.unavailable)];""")
+        self.assertEqual(got, [[None, "Takes local servers only"], True, ["Takes local servers only"]])
+
+    def test_a_category_is_the_hubs_type_else_warp_gates_else_other(self):
+        got = self.run_js("""
+          const facts = gw({ shared: [svc("b", { category: "search" }), svc("c", { category: "nonsense" })] });
+          return make([srv("a", { type: "Dev" }), srv("b"), srv("c"), srv("d")], "claude", facts).candidates.map((c) => c.category);""")
+        self.assertEqual(got, ["dev", "search", "other", "other"])
+
+    def test_a_gateway_not_read_yet_is_unknown_not_empty(self):
+        """McpGatewayFacts's table: a status still out, and in single mode a
+        list still out, wait for every server without given_to."""
+        got = self.run_js("""
+          const unplaced = [srv("shared", { disabled_in: ["claude"] }), srv("plain"), srv("held", { harnesses: ["claude"] })];
+          const listed = [srv("a", { given_to: [] })];
+          const loading = hbFactsFrom(null, null, null);
+          const reading = gw({ single: true, list: "reading" });
+          const perServer = gw({ list: "reading" });
+          return [hbWaits(loading, unplaced), hbWaits(loading, listed), hbWaits(reading, unplaced), hbWaits(reading, listed),
+            hbWaits(perServer, unplaced), hbWaits(NONE, unplaced),
+            make(unplaced, "claude", reading).candidates.map((c) => c.unavailable)];""")
+        self.assertEqual(got[:6], [True, False, True, False, False, False])
+        # plain and shared: not placed while the list is out, so not offered.
+        self.assertEqual(got[6], ["Reading Warp-Gate", "Reading Warp-Gate"])
+
+    def test_a_failed_read_locks_only_what_is_marked_shared_and_says_so(self):
+        got = self.run_js("""
+          const unplaced = [srv("shared", { disabled_in: ["claude"] }), srv("plain"), srv("held", { harnesses: ["claude"] })];
+          const facts = hbFactsFrom(null, { status: 500 }, new Map([["shared", svc("shared")]]));
+          const board = make([...unplaced, srv("listed", { given_to: [] })], "claude", facts);
+          const byUrl = make([srv("gh", { harnesses: ["codex"], url: "http://127.0.0.1:8478/mcp/gh", gate_url: true }), srv("plain")],
+            "claude", hbFactsFrom(null, { status: 0 }, new Map()));
+          const first = gw({ single: true, list: "failed" });
+          return [board.turnedOff.map((r) => r.lock), board.candidates.map((c) => [c.id, c.unavailable]),
+            board.gatewayNote.startsWith("Warp-Gate could not be read"), byUrl.candidates.map((c) => c.unavailable),
+            make(unplaced, "claude", first).gatewayNote !== null, make([srv("a", { given_to: [] })], "claude", first).gatewayNote,
+            make(unplaced, "claude", gw({ list: "failed" })).gatewayNote];""")
+        unread = "Warp-Gate could not be read"
+        self.assertEqual(got[0], [unread])
+        self.assertEqual(sorted(got[1]), [["listed", None], ["plain", None], ["shared", unread]])
+        self.assertTrue(got[2])
+        self.assertEqual(sorted(got[3], key=str), sorted([unread, None], key=str))
+        self.assertEqual(got[4:], [True, None, None])
+
+    def test_the_gateway_payload_becomes_facts(self):
+        got = self.run_js("""
+          const d = { state: "on", settings: { enabled: true, mode: "single", endpoint: "e" },
+            services: [svc("a")], not_through: [svc("r", { on: false })],
+            connected: [{ harness: "claude", connected: true, supported: true }, { harness: "cursor", connected: false, supported: true }] };
+          const f = hbFactsFrom(d, null, null);
+          const failed = hbFactsFrom({ ...d, error: "no services", services: [], not_through: [] }, null, f.services);
+          return [f.phase, f.single, [...f.services.keys()], [...f.connected], f.list, failed.list, [...failed.services.keys()],
+            hbFactsFrom({ state: "not_installed", settings: {} }, null, null).phase,
+            hbFactsFrom({ state: "unreadable" }, null, null).phase];""")
+        self.assertEqual(got, ["on", True, ["a", "r"], ["claude"], "read", "failed", ["a", "r"], "notInstalled", "failed"])
+
+    def test_the_gateway_line_reads_each_phase(self):
+        got = self.run_js("""
+          const l = (f) => { const x = hbLine(f); return [x.title, x.state, x.arrow]; };
+          return [l(NONE), l(gw({ shared: [svc("a")] })), l(gw({ phase: "notAnswering" })), l(gw({ phase: "off" })),
+            l(gw({ list: "failed" })), l(hbFactsFrom(null, null, null))];""")
+        self.assertEqual(got, [
+            ["Warp-Gate is not installed", None, "grey"], ["Warp-Gate", "On · 1 service", "green"],
+            ["Warp-Gate", "Not answering · 0 services", "yellow"], ["Warp-Gate", "Off", "grey"],
+            ["Warp-Gate", "On · services could not be read", "yellow"], ["Warp-Gate", None, "grey"]])
+
+    def test_tags_titles_footer_and_rail(self):
+        got = self.run_js("""
+          const split = srv("docs", { harnesses: ["claude", "codex", "cursor"], variants: [["claude"], ["codex", "cursor"]] });
+          const facts = gw({ shared: [svc("dv__github", { title: "GitHub" })] });
+          const board = make([srv("dv__github", { harnesses: ["claude"] }), srv("zeta", { harnesses: ["claude"] }),
+            srv("alpha", { harnesses: ["claude"] })], "claude", facts);
+          const loose = make([srv("loose", { harnesses: ["cursor"], in_hub: false })], "cursor");
+          return [hbTag(split, "claude"), hbTag(split, "codex"), loose.given[0].tag, board.given.map((r) => r.title),
+            board.summary, hbFooter(board, "Claude"), hbFooter(make([], "claude"), "Claude"),
+            hbRail(["a", "b", "c"], [srv("x", { harnesses: ["b"] })], ["c", "zz"], env(NONE)).map((r) => [r.harness, r.given])];""")
+        self.assertEqual(got, ["differs", None, "notInHub", ["alpha", "GitHub", "zeta"], "3 on",
+                               "Every server in the hub is in Claude.", "The hub holds no servers yet.",
+                               [["c", 0], ["a", 0], ["b", 1]]])
+
+    def test_the_rail_and_the_menu_both_pick_a_harness(self):
+        got = self.run_js("""
+          const rows = [{ dataset: { hbHarness: "claude" } }, { dataset: { hbHarness: "codex" } }];
+          globalThis.document = { querySelectorAll: (sel) => (sel === "[data-hb-harness]" ? rows : []),
+            querySelector: () => null, getElementById: () => null };
+          hbBind();
+          return rows.map((r) => typeof r.onclick);""")
+        self.assertEqual(got, ["function", "function"])
+
+    def test_the_page_datas_harness_order_reaches_the_rail(self):
+        got = self.run_js("""
+          const data = { harnesses: ["claude", "cursor", "codex"], servers: [], caps: {} };
+          globalThis.mcpShared = { data: () => data };
+          const ids = () => hbNow().rail.map((r) => r.harness);
+          const none = ids();
+          data.harness_order = [];
+          const empty = ids();
+          data.harness_order = ["codex", "gemini", "claude"];
+          return [none, empty, ids(), hbNow().selected];""")
+        self.assertEqual(got, [["claude", "cursor", "codex"], ["claude", "cursor", "codex"],
+                               ["codex", "claude", "cursor"], "codex"])
+
+    def test_a_failed_reread_after_a_good_one_is_not_read(self):
+        """Mac: a failed status read makes the phase failed, so a shared
+        server the off list names is Turned off, locked, and the note shows."""
+        got = self.run_js("""
+          const d = { state: "on", settings: { enabled: true, mode: "single", endpoint: "e" },
+            services: [svc("s")], not_through: [], connected: [{ harness: "claude", connected: true, supported: true }] };
+          const f = hbFactsFrom(d, { status: 500, data: null }, new Map([["s", svc("s", { title: "Ess" })]]));
+          const b = make([srv("s", { disabled_in: ["claude"] })], "claude", f);
+          return [f.phase, b.turnedOff.map((r) => [r.title, r.lock]), b.gatewayNote !== null, hbLine(f).state];""")
+        self.assertEqual(got, ["failed", [["Ess", "Warp-Gate could not be read"]], True, "Status unknown"])
+
+    def test_the_add_sheet_offers_what_the_harness_lacks_and_filters(self):
+        got = self.run_js("""
+          const facts = gw({ shared: [svc("gh", { title: "GitHub" })] });
+          const board = make([srv("gh"), srv("notes", { type: "productivity" }), srv("off", { disabled_in: ["claude"] }),
+            srv("mine", { harnesses: ["claude"] })], "claude", facts);
+          const list = (c, q) => { const l = hbAddList(board.candidates, c, q); return [l.running.map((x) => x.id), l.hub.map((x) => x.id)]; };
+          return [list("all", ""), list("productivity", ""), list("all", "git"), list("all", "zzz"),
+            board.candidates.find((c) => c.id === "off").detail, hbAddList([], "all", "").nothingLeft];""")
+        self.assertEqual(got, [[["gh"], ["notes", "off"]], [[], ["notes"]], [["gh"], []], [[], []],
+                               "Turned off · Other · Local", True])
 
 if __name__ == "__main__":
     unittest.main()

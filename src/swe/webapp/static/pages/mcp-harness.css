@@ -1,0 +1,146 @@
+/* MCP servers, the control pane (pages/mcp-harness.js): the gateway line, the
+ * harness rail (a menu on a phone), the given servers and the Add servers
+ * sheet. Every rule is scoped under .mcp or .mcp-hb-sheet, since page
+ * stylesheets share one bundle. Colours come from tokens.css; motion honours
+ * prefers-reduced-motion. */
+
+.mcp .mcp-hb { display: flex; flex-direction: column; gap: 16px; }
+.mcp .mcp-hb-spacer { flex: 1; }
+
+.mcp .mcp-hb-line {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; min-width: 0; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: var(--block-radius); background: var(--card);
+  color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .15s;
+}
+.mcp .mcp-hb-line:hover { background: linear-gradient(var(--hover), var(--hover)), var(--card); }
+.mcp .mcp-hb-line-title { font-size: 14px; font-weight: 500; white-space: nowrap; }
+.mcp .mcp-hb-line-state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mcp .mcp-hb-line-endpoint {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; padding: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-muted);
+}
+.mcp .mcp-hb-chevron { width: 12px; height: 12px; flex: none; color: var(--text-muted); }
+
+.mcp .mcp-hb-body { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 16px; align-items: start; }
+.mcp .mcp-hb-rail { padding: 8px; gap: 2px; }
+.mcp .mcp-hb-rail-row, .mcp .mcp-hb-menu-option {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; flex: none;
+  border: 0; border-radius: var(--control-radius); background: transparent; color: var(--text-primary);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: background .2s;
+}
+.mcp button.mcp-hb-rail-row:hover, .mcp .mcp-hb-menu-option:hover { background: var(--row-hover); }
+.mcp .mcp-hb-rail-row.selected, .mcp .mcp-hb-menu-option.selected { background: var(--selected); }
+.mcp .mcp-hb-rail-row .logo, .mcp .mcp-hb-menu .logo { width: 16px; height: 16px; flex: none; }
+.mcp .mcp-hb-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp .mcp-hb-count { font-size: 12px; color: var(--text-muted); }
+
+.mcp .mcp-hb-menu { display: none; position: relative; }
+.mcp .mcp-hb-menu-button {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 40px; padding: 0 12px;
+  border: 1px solid var(--border-strong); border-radius: var(--block-radius); background: var(--card);
+  color: var(--text-primary); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.mcp .mcp-hb-menu-chevron { width: 13px; height: 13px; flex: none; color: var(--text-secondary); transition: transform .18s; }
+.mcp .mcp-hb-menu.open .mcp-hb-menu-chevron { transform: rotate(180deg); }
+.mcp .mcp-hb-menu-list {
+  position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: 60vh; overflow-y: auto;
+  list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--border-strong); border-radius: var(--block-radius); background: var(--card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18); animation: mcp-hb-in .16s ease-out both;
+}
+.mcp .mcp-hb-menu-list[hidden] { display: none; }
+.mcp .mcp-hb-menu-option { height: 40px; }
+
+.mcp .mcp-hb-detail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.mcp .mcp-hb-detail.swap { animation: mcp-hb-in .2s ease-out; }
+.mcp .mcp-hb-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mcp .mcp-hb-head-logo { width: 24px; height: 24px; flex: none; }
+.mcp .mcp-hb-head-text { flex: 1; min-width: 0; }
+.mcp .mcp-hb-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.4px; }
+.mcp .mcp-hb-name .badge { font-size: 11px; font-weight: 500; letter-spacing: 0; }
+.mcp .mcp-hb-summary { margin: 2px 0 0; }
+.mcp .mcp-hb-add svg { width: 12px; height: 12px; }
+.mcp .mcp-hb-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 12px; color: var(--warning-text); }
+.mcp .mcp-hb-note svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+
+.mcp .mcp-hb-list { padding: 0; gap: 0; overflow: hidden; }
+.mcp .mcp-hb-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border-top: 1px solid var(--row-divider); transition: background .15s; }
+.mcp .mcp-hb-row:first-child { border-top: 0; }
+.mcp .mcp-hb-row:hover:not(.skeleton) { background: var(--row-hover); }
+.mcp .mcp-hb-row.enter { animation: mcp-hb-in .24s ease-out both; }
+.mcp .mcp-hb-open, .mcp-hb-sheet .mcp-hb-open {
+  display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent;
+  color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; border-radius: var(--control-radius);
+}
+.mcp .mcp-hb-logo, .mcp-hb-sheet .mcp-hb-logo { width: 28px; height: 28px; border-radius: 7px; }
+.mcp .mcp-hb-logo .logo, .mcp-hb-sheet .mcp-hb-logo .logo { width: 16px; height: 16px; }
+.mcp .mcp-hb-logo.glyph, .mcp-hb-sheet .mcp-hb-logo.glyph { font-size: 12px; }
+.mcp .mcp-hb-main, .mcp-hb-sheet .mcp-hb-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.mcp .mcp-hb-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.mcp .mcp-hb-title, .mcp-hb-sheet .mcp-hb-title { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mcp .mcp-hb-sub, .mcp-hb-sheet .mcp-hb-sub { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp .mcp-hb-tag {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 1px 7px; font-size: 11px; font-weight: 500; white-space: nowrap;
+  color: var(--warning-text); border: 1px solid color-mix(in srgb, var(--warning-text) 40%, transparent);
+  border-radius: 5px; background: color-mix(in srgb, var(--warning-text) 12%, transparent);
+}
+.mcp .mcp-hb-tag svg { width: 9px; height: 9px; }
+.mcp .mcp-hb-switch { display: inline-flex; justify-content: flex-end; align-items: center; flex: none; min-width: 36px; }
+.mcp .mcp-hb-expand { border-top: 1px solid var(--row-divider); border-radius: 0; }
+.mcp .mcp-hb-empty, .mcp-hb-sheet .mcp-hb-empty { align-items: center; text-align: center; }
+.mcp .mcp-hb-empty .empty, .mcp-hb-sheet .empty { margin: 0; padding: 0; }
+
+.mcp .mcp-hb-off { display: flex; flex-direction: column; align-items: flex-start; }
+.mcp .mcp-hb-off-toggle {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0; border: 0; background: transparent;
+  color: var(--text-secondary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; border-radius: var(--control-radius);
+}
+.mcp .mcp-hb-off-chevron { width: 11px; height: 11px; transition: transform .2s; }
+.mcp .mcp-hb-off-toggle[aria-expanded="true"] .mcp-hb-off-chevron { transform: rotate(90deg); }
+.mcp .mcp-hb-fold {
+  display: grid; grid-template-rows: 0fr; width: 100%; visibility: hidden;
+  transition: grid-template-rows .22s ease, visibility 0s .22s;
+}
+.mcp .mcp-hb-fold.open { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows .22s ease, visibility 0s; }
+.mcp .mcp-hb-fold-inner { overflow: hidden; min-height: 0; }
+.mcp .mcp-hb-fold .mcp-hb-list { margin-top: 8px; }
+.mcp .mcp-hb-error, .mcp .mcp-hb-footer { margin: 0; }
+.mcp .mcp-hb-footer .link { font-size: 12px; }
+
+/* The Add servers sheet. */
+dialog.mcp-hb-sheet { width: min(600px, calc(100vw - 32px)); }
+.mcp-hb-sheet .field.search { flex: none; width: 100%; }
+.mcp-hb-sheet .mcp-hb-add-tabs { flex: none; }
+.mcp-hb-sheet .mcp-hb-add-results { display: flex; flex-direction: column; gap: 16px; max-height: min(48vh, 420px); overflow-y: auto; }
+.mcp-hb-sheet .mcp-hb-add-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px; font-size: 14px; font-weight: 500; }
+.mcp-hb-sheet .mcp-hb-add-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mcp-hb-sheet .mcp-hb-add-row {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--panel);
+  animation: mcp-hb-in .2s ease-out both;
+}
+.mcp-hb-sheet .mcp-hb-add-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mcp-hb-sheet .mcp-hb-reason { flex: none; max-width: 45%; text-align: right; }
+.mcp-hb-sheet .mcp-hb-adding { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--text-secondary); }
+.mcp-hb-sheet .mcp-hb-add-error { margin: 6px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.mcp-hb-sheet .mcp-label { display: flex; align-items: center; gap: 8px; }
+.mcp-hb-sheet .mcp-label svg { width: 15px; height: 15px; flex: none; }
+
+@keyframes mcp-hb-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+/* On a phone the rail is a menu above the list. */
+@media (max-width: 720px) {
+  .mcp .mcp-hb-body { grid-template-columns: minmax(0, 1fr); }
+  .mcp .mcp-hb-body > .mcp-hb-rail { display: none; }
+  .mcp .mcp-hb-menu { display: block; }
+  .mcp .mcp-hb-line-endpoint { display: none; }
+  /* The reason Add is off goes under the row, so the title keeps its width. */
+  .mcp-hb-sheet .mcp-hb-add-line { flex-wrap: wrap; }
+  .mcp-hb-sheet .mcp-hb-add-line .mcp-hb-open { flex-basis: 60%; }
+  .mcp-hb-sheet .mcp-hb-reason { order: 3; flex-basis: 100%; max-width: 100%; text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mcp .mcp-hb-line, .mcp .mcp-hb-rail-row, .mcp .mcp-hb-menu-chevron, .mcp .mcp-hb-row, .mcp .mcp-hb-off-chevron,
+  .mcp .mcp-hb-fold, .mcp .mcp-hb-fold.open { transition: none; }
+  .mcp .mcp-hb-row.enter, .mcp .mcp-hb-detail.swap, .mcp .mcp-hb-menu-list, .mcp-hb-sheet .mcp-hb-add-row { animation: none; }
+}

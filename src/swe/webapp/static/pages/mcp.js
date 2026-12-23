@@ -1,30 +1,23 @@
-/* MCP servers: a port of the Mac app's McpServersPage. Every server the
- * hub machine's harnesses configure, as a server × harness grid split into
- * Local (launched with a command on the hub; a folder in
- * ~/.swe/mcp/servers it runs from shows as a checkout tag) and Remote
- * (reached at a URL), with the
- * definitions that disagree lettered. A server's sheet syncs it, with a
- * Preview first, through POST /v1/app/mcp/preview and /sync, removes it
- * through /remove, and sets its ${NAME} values through /secret_set (shown
- * masked; /secret_value reveals one). Add server is the Mac app's
- * McpAddServerSheet, through /add. Data: /v1/app/mcp,
- * and /v1/app/mcp?health=1 only when "Check health" is pressed.
- * The header switches between this view (Per harness) and the Warp-Gate
- * view, which is pages/mcp-gate.js: the two share only globalThis
- * (`mcpGate`, and `mcpShared` below).
+/* MCP servers: a port of the Mac app's McpServersPage, two panes switched in
+ * the header. This file is the page: the header, the list's read, the
+ * Harnesses pane's frame, the server sheet and the Add server sheet. The
+ * control pane itself (the gateway line, the harness rail, the given servers
+ * and the Add servers sheet) is pages/mcp-harness.js, and the Warp-Gate pane
+ * is pages/mcp-gate.js. A server's sheet syncs it, with a Preview first,
+ * through POST /v1/app/mcp/preview and /sync, removes it through /remove,
+ * and sets its ${NAME} values through /secret_set (shown masked;
+ * /secret_value reveals one). New server is the Mac app's McpAddServerSheet,
+ * through /add. Data: /v1/app/mcp, and /v1/app/mcp?health=1 only when "Check
+ * health" is pressed. The three files share only globalThis (`mcpGate`,
+ * `mcpHarness`, and `mcpShared` below).
  */
 "use strict";
 
-const MCP_HIDDEN_KEY = "swe.mcpHiddenHarnesses";
-const MCP_FILTERS = [["all", "All"], ["drift", "Out of sync"], ["conflicts", "Conflicts"]];
 // McpModel's maxAge: a list younger than this is shown without a reread.
 const MCP_MAX_AGE_MS = 60 * 1000;
-// Rows a section shows before folding behind a Show more row.
-const MCP_FOLD = 10;
 
 const mcpPage = {
   data: null, at: 0, seq: 0, loading: false, checking: false, failure: null,
-  filter: "all", opened: new Set(), hidden: mcpLoadHidden(),
   // The open sheet's sync state (mcpSheetState), kept across a repaint.
   sheet: null,
   // What the last Remove or Add did, until the list is read again.
@@ -36,15 +29,7 @@ const mcpPage = {
   pendingOpen: null, entering: false,
 };
 
-function mcpLoadHidden() {
-  try { return new Set(JSON.parse(localStorage.getItem(MCP_HIDDEN_KEY) || "[]")); } catch { return new Set(); }
-}
-
-function mcpSaveHidden() {
-  try { localStorage.setItem(MCP_HIDDEN_KEY, JSON.stringify([...mcpPage.hidden].sort())); } catch { /* private window */ }
-}
-
-/* On the page and showing this view: a read or write that lands after the
+/* On the page and showing this pane: a read or write that lands after the
  * switch moved to Warp-Gate must not paint over it. */
 const mcpOnPage = () => currentRoute() === "mcp" && !(globalThis.mcpGate && mcpGate.view() === "gateway");
 
@@ -69,10 +54,12 @@ const mcpSvg = (name, cls = "") =>
 /* McpModel.loadIfStale: a list read in the last minute shows as it is,
  * health included; an older one is read again, without health. */
 async function renderMcp() {
-  // The view last used on this device; Per harness the first time.
+  // The pane last used on this device; Harnesses the first time.
   if (globalThis.mcpGate && mcpGate.view() === "gateway") return mcpGate.render();
   if (mcpPage.data || mcpPage.failure) paintMcp();
-  else mcpShell(mcpGridSkeleton());
+  else mcpShell(globalThis.mcpHarness ? mcpHarness.skeleton() : "");
+  // The control pane names what runs behind the gateway, so it reads that too.
+  if (globalThis.mcpGate) mcpGate.ensure();
   if (mcpPage.loading) return;
   if (mcpPage.data && Date.now() - mcpPage.at < MCP_MAX_AGE_MS) return;
   await mcpLoad(false);
@@ -92,6 +79,7 @@ async function mcpLoad(health) {
   mcpPage.loading = false;
   mcpPage.checking = false;
   if (status === 401) {
+    mcpPage.failure = null; // an earlier read's error is not this one's
     if (mcpOnPage()) renderGate();
     return;
   }
@@ -103,6 +91,7 @@ async function mcpLoad(health) {
     mcpPage.failure = null;
   }
   if (mcpOnPage()) paintMcp();
+  if (globalThis.mcpHarness) mcpHarness.refresh();
 }
 
 function mcpHasHealth() {
@@ -122,23 +111,12 @@ const mcpGroupOf = (s, h) => mcpGroups(s).findIndex((g) => g.includes(h));
  * and none is missing it. */
 const mcpViaGate = (s, h) => (s.via_gate || []).includes(h);
 const mcpMissing = (s, all) => all.filter((h) => !s.harnesses.includes(h) && !mcpViaGate(s, h));
-function mcpConflicts(s, among) {
-  return new Set(among.map((h) => mcpGroupOf(s, h)).filter((i) => i >= 0)).size > 1;
-}
 const mcpLetter = (i) => (i < 26 ? String.fromCharCode(65 + i) : String(i + 1));
 
-/* Harnesses that configure at least one server get a column; one with
- * none is not using MCP and would make every server look out of sync. */
+/* Harnesses that configure at least one server: one with none is not using
+ * MCP, so the sheet does not count it as missing a server. */
 function mcpActive(d) {
   return d.harnesses.filter((h) => d.servers.some((s) => s.harnesses.includes(h)));
-}
-
-function mcpFiltered(d, filter, compared) {
-  if (filter === "drift") {
-    return d.servers.filter((s) => mcpMissing(s, compared).length || mcpConflicts(s, compared));
-  }
-  if (filter === "conflicts") return d.servers.filter((s) => mcpConflicts(s, compared));
-  return d.servers;
 }
 
 /* Reached at a URL (http, sse), not launched with a command on the hub. */
@@ -150,23 +128,6 @@ const mcpLocalTitle = () => `Local: runs on ${(mcpPage.data && mcpPage.data.mach
 
 /* "Local · stdio", "Remote · http": a server's type, for the sheet. */
 const mcpTypeLabel = (s) => `${mcpIsRemote(s) ? "Remote" : "Local"} · ${s.transport}`;
-
-/* McpServerRepo.grouped: Local holds every server a harness launches with
- * a command, Remote the ones at a URL. A Local server run from a folder in
- * the servers folder carries it (the row's checkout tag); folders no
- * server uses join Local as their own rows. Local sorts by name, Remote
- * keeps swe's order. */
-function mcpGrouped(servers, folders) {
-  const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
-  const local = [], remote = [];
-  for (const s of servers) {
-    const backing = folders.filter((f) => f.used_by.includes(s.name)).sort((a, b) => byName(a.name, b.name));
-    (mcpIsRemote(s) ? remote : local).push({ server: s, folders: backing, name: s.name });
-  }
-  for (const f of folders) if (!f.used_by.length) local.push({ folder: f, name: f.name });
-  local.sort((a, b) => byName(a.name, b.name));
-  return { local, remote };
-}
 
 /* HarnessMark (Fmt.mark): the logo, and a word after it (or alone with
  * no logo). */
@@ -185,29 +146,13 @@ function mcpHeader() {
   const where = d && d.machine ? ` on ${d.machine}` : "";
   const busy = mcpPage.loading;
   return pageHeader("MCP servers",
-    `Every server your harnesses configure${where}, where each is missing, and where two disagree.`,
+    `Which servers each harness is given${where}.`,
     `${globalThis.mcpGate ? mcpGate.switchHtml("harness") : ""}
-     <button class="btn secondary" id="mcp-add"${mcpPage.data ? "" : " disabled"}>${mcpSvg("plus")}<span>Add server</span></button>
+     <button class="btn secondary" id="mcp-add"${mcpPage.data ? "" : " disabled"}
+       title="Define a server in the SWE hub, and optionally give it to harnesses">${mcpSvg("plus")}<span>New server</span></button>
      <button class="btn secondary" id="mcp-health" title="Run each server's command check and reach each URL"${
       mcpPage.checking ? " disabled" : ""}>${mcpSvg("health")}<span>${mcpPage.checking ? "Checking…" : "Check health"}</span></button>
      <button class="icon-button${busy ? " spinning" : ""}" id="page-refresh" aria-label="Refresh" title="Read the configs again">${icon("rescan")}</button>`);
-}
-
-/* The comparison grid's own shape: a Server name column and one cell
- * column per harness, letter or tick per cell. */
-function mcpGridSkeleton() {
-  const cell = (i, j) => `<td class="mcp-cell">${(i + j) % 3 === 1
-    ? Sk.bar(10, 10, "", "margin:0 auto") : `<span class="mcp-absent">—</span>`}</td>`;
-  const row = (i) => `<tr class="mcp-row">
-    <td class="mcp-name-col"><div class="mcp-name-cell">${i % 2 ? "" : Sk.dot(8)}
-      <div class="mcp-name-main">${Sk.bar(110 - (i % 3) * 18, 13)}
-        <div class="mcp-secondary caption">${Sk.bar(`${46 - (i % 3) * 8}%`, 10)}</div></div></div></td>
-    ${[0, 1, 2].map((j) => cell(i, j)).join("")}</tr>`;
-  return `<div class="card mcp-grid-card" role="status" aria-label="Loading"><div class="table-wrap"><table class="mcp-grid">
-    <thead><tr><th class="mcp-name-col">${Sk.bar(44, 11)}</th>${[0, 1, 2].map(() =>
-      `<th class="mcp-col">${Sk.bar(16, 16, "", "margin:0 auto")}</th>`).join("")}</tr></thead>
-    <tbody><tr class="mcp-section"><td colspan="4">${Sk.bar(90, 11)}</td></tr>
-    ${Array.from({ length: 6 }, (_, i) => row(i)).join("")}</tbody></table></div></div>`;
 }
 
 function mcpShell(body) {
@@ -215,7 +160,6 @@ function mcpShell(body) {
   mcpPage.entering = false;
   document.getElementById("panel").innerHTML = `<div class="page mcp${entering}">${mcpHeader()}
     <div class="stack">${body}</div></div>
-    <dialog class="sheet mcp-sheet" id="mcp-sheet"></dialog>
     <dialog class="sheet mcp-sheet mcp-add-sheet" id="mcp-add-sheet" aria-labelledby="mcp-add-title"></dialog>`;
   if (globalThis.mcpGate) mcpGate.bindSwitch();
   const add = document.getElementById("mcp-add");
@@ -223,7 +167,10 @@ function mcpShell(body) {
   const health = document.getElementById("mcp-health");
   if (health) health.onclick = () => mcpLoad(true);
   // Refresh keeps health on when the list on show has it, as in the app.
-  bindRefresh(() => mcpLoad(mcpHasHealth()));
+  bindRefresh(() => {
+    mcpLoad(mcpHasHealth());
+    if (globalThis.mcpGate) mcpGate.reload();
+  });
 }
 
 function paintMcp() {
@@ -233,7 +180,6 @@ function paintMcp() {
     return mcpShell(`<div class="card"><p class="error">${esc(msg)}</p></div>`);
   }
   const d = mcpPage.data, p = mcpPage;
-  const folders = d.folders || { items: [] };
   const parts = [];
   if (p.failure) {
     const { status, data } = p.failure;
@@ -241,31 +187,9 @@ function paintMcp() {
     parts.push(`<div class="card"><p class="error">${esc(msg)}</p></div>`);
   }
   if (p.notice) parts.push(`<div class="card mcp-notice"><p role="status">${mcpSvg("check")}<span>${esc(p.notice)}</span></p></div>`);
-  if (d.error) {
-    parts.push(`<div class="card"><p class="error">${esc(d.error)}</p></div>`);
-    parts.push(mcpFolderOnly(folders, false));
-  } else if (!d.servers.length) {
-    parts.push(`<div class="card"><p class="empty mcp-label">${mcpSvg("plug")}No MCP servers in any harness config.</p></div>`);
-    parts.push(mcpFolderOnly(folders, true));
-  } else {
-    const active = mcpActive(d);
-    const compared = active.filter((h) => !p.hidden.has(h));
-    parts.push(`<div class="tabs" role="tablist">${MCP_FILTERS.map(([id, title]) => {
-      const n = mcpFiltered(d, id, compared).length;
-      return `<button class="tab${id === p.filter ? " selected" : ""}" data-mcp-filter="${id}" role="tab" aria-selected="${id === p.filter}">${title} ${n}</button>`;
-    }).join("")}</div>`);
-    parts.push(mcpChips(active));
-    const grouped = mcpGrouped(mcpFiltered(d, p.filter, compared), folders.items);
-    parts.push(grouped.local.length || grouped.remote.length
-      ? `<div class="card mcp-grid-card">${mcpGrid(compared, grouped, mcpHasHealth(), true)}</div>`
-      : `<div class="card"><p class="caption mcp-body-small">Every server is in every compared harness, defined the same way.</p></div>`);
-    const idle = d.harnesses.filter((h) => !active.includes(h));
-    parts.push(`<div class="mcp-notes caption">
-      ${idle.length ? `<p>No servers in ${esc(mcpNames(idle))}, so they have no column. A sync can still copy servers there.</p>` : ""}
-      <p>Letters mark different definitions of one server. Env and header values never leave swe; only their names show here.</p>
-    </div>`);
-  }
-  parts.push(mcpRepoSection(folders));
+  if (d.error) parts.push(`<div class="card"><p class="error">${esc(d.error)}</p></div>`);
+  else if (globalThis.mcpHarness) parts.push(mcpHarness.paneHtml());
+  parts.push(mcpFolders(d));
   // A repaint (a check or refresh landing) rebuilds the sheet too, so an
   // open one is opened again on the same server with its new state.
   const sheet = document.getElementById("mcp-sheet");
@@ -274,68 +198,18 @@ function paintMcp() {
   const addSheet = document.getElementById("mcp-add-sheet");
   const addFocus = addSheet && addSheet.contains(document.activeElement) ? mcpAddFocusKey(document.activeElement) : null;
   mcpShell(parts.join(""));
-  mcpBind();
+  if (!d.error && globalThis.mcpHarness) mcpHarness.bind();
   const again = openName != null && d.servers.find((s) => s.name === openName);
   if (again) mcpOpenSheet(again);
+  // A server the list no longer holds takes its sheet with it.
+  else if (openName != null) sheet.close();
   if (p.add) mcpOpenAdd(addFocus);
-  // A "Not through the gate" row's link opens its server's sheet here.
+  // An Own copies row on the Warp-Gate pane opens its server's sheet here.
   if (p.pendingOpen) {
     const wanted = d.servers.find((x) => x.name === p.pendingOpen);
     p.pendingOpen = null;
     if (wanted) { p.sheet = null; mcpOpenSheet(wanted); }
   }
-}
-
-/* The Local folder rows alone, when there is no server grid to put them
- * in. With the inventory unknown a folder can't claim "Not in the hub". */
-function mcpFolderOnly(folders, hubKnown) {
-  const local = mcpGrouped([], folders.items || []).local;
-  return local.length ? `<div class="card mcp-grid-card">${mcpGrid([], { local, remote: [] }, false, hubKnown)}</div>` : "";
-}
-
-/* What the folder scan could not put in the list: an error, a missing
- * folder, or an empty one. A good scan's folders are the Local rows. */
-function mcpRepoSection(folders) {
-  if (folders.error) return `<div class="card"><p class="error">${esc(folders.error)}</p></div>`;
-  if (!folders.exists) return `<div class="card"><p class="caption mcp-body-small">${esc(folders.root)} doesn't exist on the hub machine.</p></div>`;
-  if (!folders.items.length) return `<div class="card"><p class="caption mcp-body-small">No server folders in ${esc(folders.root)}.</p></div>`;
-  return "";
-}
-
-function mcpChips(harnesses) {
-  return `<div class="mcp-chips"><span class="caption">Compare</span>${harnesses.map((h) => {
-    const on = !mcpPage.hidden.has(h), name = Fmt.mark(h).name;
-    return `<button class="mcp-chip${on ? " on" : ""}" data-mcp-chip="${esc(h)}" aria-pressed="${on}"
-      title="${esc(on ? `Leave ${name} out of the comparison` : `Compare ${name} too`)}">${on ? mcpSvg("check", "tick") : ""}${mcpMarkHtml(h)}</button>`;
-  }).join("")}</div>`;
-}
-
-function mcpGrid(harnesses, grouped, showHealth, hubKnown) {
-  const sections = [["local", mcpLocalTitle(), grouped.local], ["remote", "Remote", grouped.remote]].filter(([, , rows]) => rows.length);
-  const span = harnesses.length + 1;
-  const head = `<thead><tr><th class="mcp-name-col">Server</th>${harnesses.map((h) =>
-    `<th class="mcp-col">${mcpMarkHtml(h)}</th>`).join("")}</tr></thead>`;
-  const body = sections.map(([key, title, rows]) => {
-    const open = mcpPage.opened.has(key);
-    const shown = open || rows.length <= MCP_FOLD ? rows : rows.slice(0, MCP_FOLD);
-    const hidden = Math.max(0, rows.length - MCP_FOLD);
-    let html = `<tr class="mcp-section"><td colspan="${span}">${esc(title)} · ${rows.length}</td></tr>`;
-    html += shown.map((row) => (row.server
-      ? mcpServerRow(row.server, row.folders, harnesses, showHealth)
-      : mcpFolderRow(row.folder, harnesses, hubKnown))).join("");
-    if (hidden) {
-      html += `<tr class="mcp-expand-row"><td colspan="${span}"><button class="mcp-expand" data-mcp-fold="${key}"
-        title="${esc(open ? `Show only the first ${MCP_FOLD}` : `Show every ${key} row`)}">${mcpSvg(open ? "up" : "down")}<span>${
-        open ? "Show less" : hidden === 1 ? "Show 1 more" : `Show ${hidden} more`}</span></button></td></tr>`;
-    }
-    return html;
-  }).join("");
-  return `<div class="table-wrap"><table class="mcp-grid">${head}<tbody>${body}</tbody></table></div>`;
-}
-
-function mcpHealthDot(s) {
-  const cls = s.health === "ok" ? "ok" : s.health === "error" ? "error" : "unknown";
-  return `<span class="mcp-dot ${cls}" title="${esc(s.detail || "Healthy")}"></span>`;
 }
 
 /* A folder's git state as caption pieces: branch, ahead/behind, a Local
@@ -349,78 +223,27 @@ function mcpGitPieces(git) {
     git.has_changes ? `<span>·</span><span class="badge">Local changes</span>` : ""}`;
 }
 
-function mcpServerRow(s, folders, harnesses, showHealth) {
-  const differs = mcpConflicts(s, harnesses);
-  const warn = s.secrets_missing && s.secrets_missing.length
-    ? `<span class="mcp-warn" title="${esc(`Needs a value for ${s.secrets_missing.join(", ")}`)}">${mcpSvg("warn")}</span>` : "";
-  let secondary = `<span>${esc(s.transport)}</span>`;
-  if (s.gate_entry) secondary = `<span>Warp-Gate's one entry</span>`;
-  else if ((s.via_gate || []).length) secondary += `<span>·</span><span class="badge mcp-checkout" title="Harnesses connected to Warp-Gate reach it through the one warp-gate entry">Warp-Gate</span>`;
-  if (folders.length) {
-    secondary += `<span>·</span><span class="badge mcp-checkout" title="Runs from a folder in your MCP servers folder">checkout</span>`;
-    secondary += `<span>·</span><span class="mono" title="${esc(folders.map((f) => f.path).join("\n"))}">${esc(folders.map((f) => f.name).join(", "))}</span>`;
-    if (folders.length === 1) secondary += `<span>·</span>${mcpGitPieces(folders[0].git)}`;
-  }
-  const cells = harnesses.map((h) => {
-    const g = mcpGroupOf(s, h);
-    if (g < 0 && mcpViaGate(s, h)) {
-      return `<td class="mcp-cell"><span class="mcp-via" title="${esc(`${Fmt.mark(h).name} reaches ${s.name} through the warp-gate entry`)}">${mcpSvg("plug")}</span></td>`;
-    }
-    if (g < 0) return `<td class="mcp-cell"><span class="mcp-absent" title="${esc(`Not in ${Fmt.mark(h).name}`)}">—</span></td>`;
-    if (differs) {
-      return `<td class="mcp-cell"><span class="mcp-letter${g === 0 ? "" : " other"}" title="Definition ${mcpLetter(g)}">${mcpLetter(g)}</span></td>`;
-    }
-    return `<td class="mcp-cell">${mcpSvg("check", "mcp-tick")}</td>`;
-  }).join("");
-  // The server's logo, or its first letter, as the Warp-Gate view draws it.
-  const logo = globalThis.mcpGate ? globalThis.mcpGate.logo({ icon: s.icon, title: s.name }, "mcp-row-logo") : "";
-  return `<tr class="mcp-row" data-mcp-server="${esc(s.name)}">
-    <td class="mcp-name-col"><div class="mcp-name-cell">
-      ${showHealth && s.health ? mcpHealthDot(s) : ""}${logo}
-      <div class="mcp-name-main">
-        <button class="mcp-open" aria-label="${esc(`${s.name}, in ${mcpNames(s.harnesses)}`)}"><span class="mcp-title">${esc(s.name)}</span>${warn}</button>
-        <div class="mcp-secondary caption">${secondary}</div>
-      </div></div></td>${cells}</tr>`;
+/* The Server folders section under the control pane: every folder in the
+ * servers folder with the hub servers that run from it. With the list unread
+ * a folder cannot claim "Not in the hub". */
+function mcpFolders(d) {
+  const folders = d.folders || { items: [] };
+  if (folders.error) return `<div class="card"><p class="error">${esc(folders.error)}</p></div>`;
+  if (!folders.exists) return `<div class="card"><p class="caption mcp-body-small">${esc(folders.root)} doesn't exist on the hub machine.</p></div>`;
+  if (!folders.items.length) return `<div class="card"><p class="caption mcp-body-small">No server folders in ${esc(folders.root)}.</p></div>`;
+  const rows = folders.items.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return `<div class="card mcp-folders"><div><div class="card-title">Server folders</div><div class="card-subtitle">${esc(folders.root)}</div></div>
+    <div class="mcp-folder-rows">${rows.map((f) => {
+      const used = d.error ? "" : `<span class="${f.used_by.length ? "mcp-secondary-text" : ""}">${
+        esc(f.used_by.length ? `Used by ${f.used_by.join(", ")}` : "Not in the hub")}</span><span>·</span>`;
+      return `<div class="mcp-folder-row"><span class="mcp-folder-name" title="${esc(f.path)}">${esc(f.name)}</span>
+        <span class="mcp-secondary caption">${used}${mcpGitPieces(f.git)}</span></div>`;
+    }).join("")}</div></div>`;
 }
 
-function mcpFolderRow(f, harnesses, hubKnown) {
-  return `<tr class="mcp-folder-row"><td class="mcp-name-col"><div class="mcp-name-main">
-      <span class="mcp-folder-name" title="${esc(f.path)}">${esc(f.name)}</span>
-      <div class="mcp-secondary caption">${hubKnown ? "<span>Not in the hub</span><span>·</span>" : ""}${mcpGitPieces(f.git)}</div>
-    </div></td>${harnesses.map(() => "<td></td>").join("")}</tr>`;
-}
-
-function mcpBind() {
-  const p = mcpPage;
-  for (const tab of document.querySelectorAll("[data-mcp-filter]")) {
-    tab.onclick = () => { p.filter = tab.dataset.mcpFilter; paintMcp(); };
-  }
-  for (const chip of document.querySelectorAll("[data-mcp-chip]")) {
-    chip.onclick = () => {
-      const h = chip.dataset.mcpChip;
-      if (p.hidden.has(h)) p.hidden.delete(h); else p.hidden.add(h);
-      mcpSaveHidden();
-      paintMcp();
-    };
-  }
-  for (const btn of document.querySelectorAll("[data-mcp-fold]")) {
-    btn.onclick = () => {
-      const t = btn.dataset.mcpFold;
-      if (p.opened.has(t)) p.opened.delete(t); else p.opened.add(t);
-      paintMcp();
-    };
-  }
-  for (const row of document.querySelectorAll("[data-mcp-server]")) {
-    row.onclick = () => {
-      const s = p.data.servers.find((x) => x.name === row.dataset.mcpServer);
-      if (!s) return;
-      // The gateway's own entry has no sync: its switch per harness is
-      // Connect on the Warp-Gate view.
-      if (s.gate_entry && globalThis.mcpGate) return mcpGate.openConnect();
-      p.sheet = null; // a row opens a fresh sheet, as the Mac app's does
-      mcpOpenSheet(s);
-    };
-  }
+function mcpHealthDot(s) {
+  const cls = s.health === "ok" ? "ok" : s.health === "error" ? "error" : "unknown";
+  return `<span class="mcp-dot ${cls}" title="${esc(s.detail || "Healthy")}"></span>`;
 }
 
 /* ---------------------------------------------------------------- sheet */
@@ -506,8 +329,8 @@ function mcpSheetState(s) {
  * idle ones and different definitions stay opt-in. */
 function mcpResetChoice(st, s) {
   const d = mcpPage.data;
-  const compared = mcpActive(d).filter((h) => !mcpPage.hidden.has(h));
-  st.chosen = new Set(mcpSyncTargets(s, st.source, d.harnesses).missing.filter((h) => compared.includes(h)));
+  const active = mcpActive(d);
+  st.chosen = new Set(mcpSyncTargets(s, st.source, d.harnesses).missing.filter((h) => active.includes(h)));
   st.replace = new Set();
   st.preview = null;
   st.confirming = false;
@@ -529,7 +352,7 @@ function mcpRequest(s, st) {
  * is stored, and the pair header an owner's tailnet device signs in with). */
 const mcpPost = async (action, body) => {
   const reply = await apiPost(`/v1/app/mcp/${action}`, body);
-  // A write changes what the Warp-Gate view last read.
+  // A write changes what the Warp-Gate pane last read.
   if (reply.status === 200 && action !== "preview" && action !== "secret_value" && globalThis.mcpGate) mcpGate.invalidate();
   return reply;
 };
@@ -552,6 +375,9 @@ function mcpAdopt(page) {
   mcpPage.data = page;
   mcpPage.at = Date.now();
   mcpPage.failure = null;
+  if (globalThis.mcpHarness) mcpHarness.refresh();
+  // A server's sheet opened over the Warp-Gate pane wrote: read it again.
+  if (globalThis.mcpGate && currentRoute() === "mcp" && !mcpOnPage()) mcpGate.reload();
 }
 
 /* Preview: the dry run. With `thenConfirm`, Sync's first step: the plan
@@ -568,7 +394,7 @@ async function mcpPreview(s, thenConfirm) {
   const { status, data } = await mcpPost("preview", request);
   if (mcpPage.sheet !== st) return;
   st.running = false;
-  if (status === 401) { if (mcpOnPage()) renderGate(); return; }
+  if (status === 401) { if (currentRoute() === "mcp") renderGate(); return; }
   if (status !== 200 || !data) {
     st.error = failText(status, data);
     st.preview = null;
@@ -594,7 +420,7 @@ async function mcpSync(s) {
   const { status, data } = await mcpPost("sync", request);
   st.running = false;
   st.confirming = false;
-  if (status === 401) { if (mcpOnPage()) renderGate(); return; }
+  if (status === 401) { if (currentRoute() === "mcp") renderGate(); return; }
   if (status !== 200 || !data) {
     st.error = failText(status, data);
     st.preview = null;
@@ -607,7 +433,9 @@ async function mcpSync(s) {
   st.preview = null;
   st.error = data.error || null;
   mcpAdopt(data.page);
+  // Over the Warp-Gate pane there is no list to repaint, only the sheet.
   if (mcpOnPage()) paintMcp();
+  else mcpRepaintSheet(s);
 }
 
 /* A word as a shell would need it typed: bare when safe, else single
@@ -653,7 +481,7 @@ function mcpSecretsHtml(s, st) {
 async function mcpSecretValue(name, st) {
   const { status, data } = await mcpPost("secret_value", { name });
   if (status === 200 && data && typeof data.value === "string") return data.value;
-  if (status === 401) { if (mcpOnPage()) renderGate(); return null; }
+  if (status === 401) { if (currentRoute() === "mcp") renderGate(); return null; }
   st.secretError = failText(status, data);
   return null;
 }
@@ -727,7 +555,7 @@ async function mcpSaveSecret(s, name) {
   st.savingSecret = null;
   st.drafts.delete(name);
   if (status === 401) {
-    if (mcpOnPage()) renderGate();
+    if (currentRoute() === "mcp") renderGate();
     return;
   }
   if (status !== 200 || !data) {
@@ -744,6 +572,7 @@ async function mcpSaveSecret(s, name) {
   st.confirming = false;
   mcpAdopt(data.page);
   if (mcpOnPage()) paintMcp();
+  else mcpRepaintSheet(s);
 }
 
 /* Where Remove takes the server out of: every harness that has it, and the
@@ -772,7 +601,7 @@ async function mcpRemove(s) {
   st.running = false;
   st.removing = false;
   if (status === 401) {
-    if (mcpOnPage()) renderGate();
+    if (currentRoute() === "mcp") renderGate();
     return;
   }
   if (status !== 200 || !data) {
@@ -874,11 +703,11 @@ function mcpConfirmHtml(s, st) {
 
 /* One server: what it is, who has which definition, and a sync. */
 function mcpOpenSheet(s) {
-  const sheet = document.getElementById("mcp-sheet");
-  if (!sheet) return;
+  // On document.body, so it survives a repaint of either pane behind it.
+  const sheet = bodySheet("mcp-sheet", "sheet mcp-sheet");
   const d = mcpPage.data;
   const st = mcpSheetState(s);
-  const active = mcpActive(d).filter((h) => !mcpPage.hidden.has(h));
+  const active = mcpActive(d);
   const groups = mcpGroups(s);
   const fact = (label, value) => `<div class="field-row"><span class="caption">${esc(label)}</span><span>${value}</span></div>`;
   const marks = (list) => `<span class="mcp-marks">${list.map((h) => {
@@ -915,7 +744,7 @@ function mcpOpenSheet(s) {
     if (through.length) {
       form += `<p class="caption mcp-via-note">${mcpSvg("plug", "mcp-via-icon")}<span>${esc(mcpNames(through))} reach${through.length === 1 ? "es" : ""} ${esc(s.name)} through
         the one warp-gate entry, so a switch for ${through.length === 1 ? "that harness" : "those harnesses"} does nothing here, and no copy is written beside the entry.
-        Turn a harness off from Connect harnesses on the Warp-Gate view.</span></p>`;
+        Disconnect a harness from its button on the Warp-Gate view's strip to give it its own copy.</span></p>`;
     }
     if (!targets.missing.length && !targets.differing.length) {
       form += `<p class="caption">${mcpIsHub(st.source) ? "Every harness already has this server." : "Every harness already has this definition."}</p>`;
@@ -992,6 +821,7 @@ window.addEventListener("hashchange", () => {
   if (mcpOnPage()) return;
   mcpPage.add = null;
   if (mcpPage.sheet) mcpForgetSecrets(mcpPage.sheet);
+  if (globalThis.mcpHarness) mcpHarness.reset();
 });
 
 function mcpBindSheet(sheet, s, st) {
@@ -1045,9 +875,10 @@ function mcpBindSheet(sheet, s, st) {
 
 registerPage("mcp", renderMcp);
 
-/* What the Warp-Gate view (mcp-gate.js) borrows: the page's own renderer
- * (`render(animate, openName)` repaints, and `openName` opens that server's
- * sheet once the list is there), the command splitter the Add sheet uses. */
+/* What the other two files borrow. `render(animate, openName)` repaints, and
+ * `openName` opens that server's sheet once the list is there; the control
+ * pane reads the list and writes through this page; the Warp-Gate pane
+ * borrows the command splitter the Add sheet uses. */
 globalThis.mcpShared = {
   render(animate, openName) {
     mcpPage.entering = !!animate;
@@ -1055,8 +886,47 @@ globalThis.mcpShared = {
     return renderMcp();
   },
   commandWords: mcpCommandWords,
-  /* The Warp-Gate view wrote something: this view reads again next time. */
+  /* The Warp-Gate pane wrote something: the list is read again next time. */
   invalidate() { mcpPage.at = 0; },
+  data: () => mcpPage.data,
+  onPage: mcpOnPage,
+  post: mcpPost,
+  adopt: mcpAdopt,
+  reload: () => mcpLoad(mcpHasHealth()),
+  repaint() { if (mcpOnPage()) paintMcp(); },
+  /* Opens a server's sheet over whichever pane is on show. False when the
+   * list is not read yet, or holds no server of that name. */
+  openServer(name) {
+    const find = () => mcpPage.data && mcpPage.data.servers.find((x) => x.name === name);
+    if (!find()) return false;
+    const open = () => {
+      const s = find();
+      if (!s || currentRoute() !== "mcp") return;
+      mcpPage.sheet = null; // a fresh sheet, as the Mac app's opens
+      mcpOpenSheet(s);
+    };
+    // A list that is old, or written over since, is read again first.
+    if (Date.now() - mcpPage.at < MCP_MAX_AGE_MS) open();
+    else mcpLoad(mcpHasHealth()).then(() => {
+      const failed = mcpPage.failure;
+      // Neither read nor failed: the hub asked this device to pair again.
+      if (!failed && Date.now() - mcpPage.at >= MCP_MAX_AGE_MS) {
+        if (currentRoute() === "mcp") renderGate();
+        return;
+      }
+      open();
+      const s = find();
+      if (!failed || !s || !mcpPage.sheet) return;
+      mcpPage.sheet.error = `Showing the last list read. ${failText(failed.status, failed.data)}`;
+      mcpOpenSheet(s);
+    });
+    return true;
+  },
+  /* The gateway's read landed: the control pane follows. */
+  gateRead() {
+    if (mcpOnPage() && (mcpPage.data || mcpPage.failure)) paintMcp();
+    if (globalThis.mcpHarness) mcpHarness.refresh();
+  },
 };
 
 /* ----------------------------------------------------------- add server */
@@ -1118,7 +988,7 @@ const mcpNewVar = () => ({ id: ++mcpVarSeq, key: "", value: "", secret: false, t
 function mcpStartAdd() {
   const d = mcpPage.data;
   if (!d) return;
-  const active = mcpActive(d).filter((h) => !mcpPage.hidden.has(h));
+  const active = mcpActive(d);
   mcpPage.add = { name: "", kind: "command", line: "", url: "", sse: false, vars: [mcpNewVar()],
     signIn: "none", token: "", showToken: false,
     targets: new Set(active), force: false, working: false, error: null, picking: false };
@@ -1357,7 +1227,7 @@ function mcpBindAdd(sheet, a) {
   for (const btn of sheet.querySelectorAll("[data-mcp-add-all]")) {
     btn.onclick = () => {
       const d = mcpPage.data;
-      a.targets = new Set(btn.dataset.mcpAddAll === "active" ? mcpActive(d).filter((h) => !mcpPage.hidden.has(h)) : []);
+      a.targets = new Set(btn.dataset.mcpAddAll === "active" ? mcpActive(d) : []);
       mcpOpenAdd();
     };
   }

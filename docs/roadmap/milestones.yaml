@@ -709,7 +709,7 @@
 
 - id: G43
   title: "Web app: both panes"
-  status: todo
+  status: done
   depends_on: [G41, G42]
   owns:
     - "src/swe/webapp/static/pages/mcp.js"

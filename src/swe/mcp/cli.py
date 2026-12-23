@@ -4706,12 +4706,16 @@ def cmd_enable(args):
             return None
         if name not in hub:
             return "no copy to restore it from"
+        if "," in name:
+            return "its name has a comma, which sync reads as a list"
+        # Sync reads --only as globs: the name must match only itself.
+        only = "".join({"[": "[[]", "*": "[*]", "?": "[?]"}.get(ch, ch) for ch in name)
         # Sync skips disabled names, so the mark lifts first and goes back
         # on any failure.
         _mark_enabled(target, name)
         # --json's stdout is one document: the inner sync reports to stderr.
         with redirect_stdout(sys.stderr if json_view else sys.stdout):
-            code = _sync([HUB_LABEL, target, f"--only={name}",
+            code = _sync([HUB_LABEL, target, f"--only={only}",
                           "--no-interactive", "--force"], None)
         if code != 0 or name not in get_tool_servers(target):
             _mark_disabled(target, name, None)

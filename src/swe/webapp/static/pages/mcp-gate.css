@@ -1,11 +1,11 @@
 /* MCP servers, the Warp-Gate view (pages/mcp-gate.js). Every rule is
- * scoped under .mcp-views, .mcp-gate-page, .mcp-gate-sheet or the Per
- * harness additions at the end, since page stylesheets share one bundle.
+ * scoped under .mcp-views, .mcp-gate-page, .mcp-gate-sheet or the
+ * server sheet's addition at the end, since page stylesheets share one bundle.
  * Colours come from tokens.css; motion honours prefers-reduced-motion. */
 
 /* ----------------------------------------------------------- the switch */
 
-/* Per harness | Warp-Gate: two equal tabs, the selected one a pill that
+/* Harnesses | Warp-Gate: two equal tabs, the selected one a pill that
  * slides to its new place when the view changes. */
 .mcp-views {
   position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; flex: none;
@@ -41,7 +41,6 @@
   overflow-wrap: anywhere; background: transparent; padding: 0;
 }
 .mcp-gate-spacer, .mcp-sheet .mcp-gate-spacer { flex: 1; }
-.mcp-gate-count { font-size: 11px; padding: 0 6px; }
 .mcp-gate-answer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--warning-text); }
 .state-arrow { width: 9px; height: 9px; flex: none; }
 .mcp-gate-retry { height: 26px; padding: 0 10px; }
@@ -57,34 +56,72 @@
 
 .mcp-gate-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .mcp-gate-tools .field.search { flex: 1 1 260px; max-width: 420px; }
-.mcp-gate-tabs { flex: none; }
+.mcp-gate-beta { font-size: 10px; padding: 0 5px; margin-left: 4px; }
+.mcp-gate-tabs { flex: none; max-width: 100%; }
 
-/* ------------------------------------------------------ sections, cards */
+/* --------------------------------------------------- the strip's rows */
+
+.mcp-gate-summary { white-space: nowrap; }
+.mcp-gate-strip-top .btn svg { width: 14px; height: 14px; }
+.mcp-gate-harnesses { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mcp-gate-harnesses > .caption { margin-right: 4px; }
+.mcp-gate-harness {
+  position: relative; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; flex: none;
+  border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--subtle);
+  transition: background .15s, border-color .15s, opacity .15s;
+}
+button.mcp-gate-harness { cursor: pointer; }
+button.mcp-gate-harness:hover:not(:disabled) { background: var(--hover); }
+button.mcp-gate-harness:disabled { cursor: default; opacity: .5; }
+.mcp-gate-harness .logo { width: 16px; height: 16px; opacity: .7; }
+.mcp-gate-harness.through { border-color: var(--text-secondary); }
+.mcp-gate-harness.through .logo { opacity: 1; }
+.mcp-gate-harness.cannot { opacity: .35; }
+.mcp-gate-harness.inFlight .logo { opacity: .35; }
+.mcp-gate-harness .spinner { position: absolute; }
+.mcp-gate-harness .mcp-gate-hmark { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; }
+.mcp-gate-hnotice { margin: 0; color: var(--warning-text); }
+.mcp-gate-off { margin: 0; }
+.mcp-gate-read-error { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.mcp-gate-read-error p { margin: 0; }
+
+/* -------------------------------------------- sections and ruled rows */
 
 #gate-results { display: flex; flex-direction: column; gap: 22px; }
-.mcp-gate-section { display: flex; flex-direction: column; gap: 10px; transition: opacity .2s; }
-.mcp-gate-section.greyed { opacity: .5; }
-.mcp-gate-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--text-secondary); }
-.mcp-gate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-
-.mcp-gate-card {
-  display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; text-align: left;
-  border: 1px solid var(--border); border-radius: var(--card-radius); background: var(--card); color: var(--text-primary);
-  font: inherit; cursor: pointer; transition: background .15s, border-color .15s, transform .15s;
+.mcp-gate-sides { display: flex; flex-direction: column; gap: 22px; transition: opacity .2s; }
+.mcp-gate-sides.greyed { opacity: .5; }
+.mcp-gate-section { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.mcp-gate-title { display: flex; align-items: baseline; gap: 6px; width: 100%; margin: 0; font-size: 14px; font-weight: 500; color: var(--text-primary); }
+.mcp-gate-note { margin-left: auto; font-weight: 400; color: var(--text-muted); }
+.mcp-gate-rows-list { display: flex; flex-direction: column; width: 100%; border-top: 1px solid var(--row-divider); }
+.mcp-gate-rows-list > * { border-bottom: 1px solid var(--row-divider); }
+.mcp-gate-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; min-height: 52px; padding: 4px; }
+.mcp-gate-open {
+  display: flex; flex: 1 1 0; align-items: center; gap: 12px; min-width: 0; padding: 4px 0; border: 0; border-radius: var(--control-radius);
+  background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .15s;
 }
-.mcp-gate-card:hover:not(.catalogue):not(.skeleton) { background: linear-gradient(var(--hover), var(--hover)), var(--card); border-color: var(--border-strong); }
-.mcp-gate-card:active:not(.catalogue):not(.skeleton) { transform: scale(.995); }
-.mcp-gate-card.bad { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
-.mcp-gate-card.catalogue, .mcp-gate-card.skeleton { cursor: default; }
+.mcp-gate-open:hover { background: var(--row-hover); }
+.mcp-gate-item.bad .mcp-gate-name { color: var(--danger-text); }
 .mcp-gate-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.mcp-gate-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-gate-name-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.mcp-gate-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .mcp-gate-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
 .mcp-gate-line .mono, .mcp-gate-name .mono { font-size: 12px; }
-.mcp-gate-state { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.mcp-gate-state { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 72px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.mcp-gate-on { display: inline-flex; flex: none; }
 .mcp-gate-reason { flex: none; text-align: right; }
 .mcp-gate-adding { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--text-secondary); }
-.mcp-gate-add { flex: none; height: 28px; }
-.mcp-gate-card-error { font-size: 12px; white-space: normal; }
+.mcp-gate-add { flex: none; }
+.mcp-gate-add:disabled { opacity: .45; cursor: default; }
+.mcp-gate-row-error { flex-basis: 100%; margin: 0; padding-left: 40px; font-size: 12px; overflow-wrap: anywhere; }
+.mcp-gate-fold { font-size: 12px; }
+.mcp-gate-own {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 4px; border: 0; border-bottom: 1px solid var(--row-divider);
+  background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; transition: background .15s;
+}
+.mcp-gate-own:hover { background: var(--row-hover); }
+.mcp-gate-own code { font-size: 12px; overflow-wrap: anywhere; }
+.mcp-gate-own svg { width: 12px; height: 12px; flex: none; color: var(--text-muted); transform: rotate(-90deg); }
 
 .mcp-gate-logo {
   display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 9px;
@@ -92,9 +129,12 @@
 }
 .mcp-gate-logo .logo { width: 20px; height: 20px; }
 .mcp-gate-logo.glyph { color: var(--text-secondary); font-size: 14px; font-weight: 600; }
+.mcp-gate-item > .mcp-gate-logo, .mcp-gate-open > .mcp-gate-logo { width: 28px; height: 28px; border-radius: 7px; }
+.mcp-gate-item .mcp-gate-logo .logo { width: 16px; height: 16px; }
+.mcp-gate-item .mcp-gate-logo.glyph { font-size: 12px; }
 
 @keyframes mcp-gate-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.mcp-gate-grid.fresh .mcp-gate-card { animation: mcp-gate-in .26s ease-out both; animation-delay: calc(var(--i, 0) * 22ms); }
+.mcp-gate-rows-list.fresh > * { animation: mcp-gate-in .26s ease-out both; animation-delay: calc(var(--i, 0) * 22ms); }
 
 .mcp-gate-invite { margin: 0; padding: 12px 16px; border: 1px dashed var(--border-strong); border-radius: var(--card-radius); color: var(--text-secondary); font-size: 13px; }
 .mcp-gate-empty { align-items: center; text-align: center; padding: 28px 20px; }
@@ -104,18 +144,12 @@
 .mcp-gate-notice.bad svg { color: var(--warning-text); }
 .mcp-gate-notice .mcp-gate-dismiss { margin-left: auto; width: 24px; height: 24px; font-size: 16px; line-height: 1; }
 
-.mcp-gate-rows { padding: 4px 16px; gap: 0; }
-.mcp-gate-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
-.mcp-gate-row:first-child { border-top: 0; }
-.mcp-gate-row .mcp-gate-logo { width: 28px; height: 28px; border-radius: 7px; }
-.mcp-gate-per { flex: none; font-size: 12px; }
-
 @media (max-width: 720px) {
-  .mcp-gate-grid { grid-template-columns: minmax(0, 1fr); }
   .mcp-gate-tools .field.search { max-width: none; }
-  .mcp-gate-card { padding: 12px; gap: 10px; }
   .mcp-views { order: -1; }
   .mcp-gate-page .page-actions { width: 100%; }
+  .mcp-gate-state { min-width: 0; }
+  .mcp-gate-note { display: none; }
 }
 
 /* -------------------------------------------------------------- sheets */
@@ -173,27 +207,17 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
 .mcp-gate-chip.read { color: var(--accent); }
 .mcp-gate-chip.write { color: var(--warning-text); }
 
-/* The plan rows hold longer labels than the Per harness Sync's. */
+/* The plan rows hold longer labels than the server sheet's Sync. */
 .mcp-gate-sheet.mcp-sheet .mcp-plan-line { grid-template-columns: 150px minmax(0, 1fr); }
 @media (max-width: 720px) {
   .mcp-gate-sheet.mcp-sheet .mcp-plan-line { grid-template-columns: minmax(0, 1fr); gap: 1px; }
   .mcp-gate-sheet.mcp-sheet .mcp-plan-line > :nth-child(n+3) { grid-column: auto; }
 }
 
-/* Connect harnesses */
-.mcp-gate-conn { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; }
-.mcp-gate-conn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 12px; border-top: 1px solid var(--border); }
-.mcp-gate-conn-row:first-child { border-top: 0; }
-.mcp-gate-conn-row.dim .mcp-gate-conn-name { opacity: .6; }
-.mcp-gate-conn-name { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; font-size: 13px; font-weight: 500; }
-.mcp-gate-conn-name .mcp-mark span { display: none; }
-.mcp-gate-conn-name .logo { width: 16px; height: 16px; }
-.mcp-gate-conn-side { display: inline-flex; align-items: center; gap: 10px; flex: none; }
-.mcp-gate-connected { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--accent); }
-.mcp-gate-connected svg { width: 13px; height: 13px; }
-.mcp-gate-connect-btn { height: 28px; }
-.mcp-gate-conn-error { flex-basis: 100%; margin: 0; font-size: 12px; }
-.mcp-gate-mode { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); }
+/* How harnesses connect */
+.mcp-gate-mode { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle); }
+.mcp-gate-mode > div { flex: 1 1 260px; }
+.mcp-gate-mode-title { font-size: 14px; font-weight: 500; }
 .mcp-gate-mode p { margin: 0; }
 
 /* Add custom service */
@@ -208,17 +232,15 @@ dialog.mcp-gate-sheet[open]::backdrop { animation: mcp-gate-backdrop-in .2s ease
 .mcp-gate-check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .mcp-gate-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--interactive); }
 
-/* ------------------------------------------- Per harness additions */
+/* ------------------------------------------- the server sheet's note */
 
-.mcp .mcp-via { display: inline-grid; place-items: center; color: var(--text-muted); }
-.mcp .mcp-via svg { width: 13px; height: 13px; }
 .mcp-sheet .mcp-via-note { display: flex; align-items: flex-start; gap: 6px; }
 .mcp-sheet .mcp-via-note svg { width: 13px; height: 13px; flex: none; margin-top: 2px; color: var(--text-muted); }
 
 /* Reduced motion: every change happens at once. */
 @media (prefers-reduced-motion: reduce) {
-  .mcp-views-pill, .mcp-view, .mcp-gate-section, .mcp-gate-card, .mcp-gate-chevron, .mcp-gate-sheet .mcp-add-kind-card { transition: none; }
-  .mcp.entering .stack, .mcp-gate-page.entering .stack, .mcp-gate-grid.fresh .mcp-gate-card,
+  .mcp-views-pill, .mcp-view, .mcp-gate-sides, .mcp-gate-harness, .mcp-gate-open, .mcp-gate-own, .mcp-gate-chevron, .mcp-gate-sheet .mcp-add-kind-card { transition: none; }
+  .mcp.entering .stack, .mcp-gate-page.entering .stack, .mcp-gate-rows-list.fresh > *,
   dialog.mcp-gate-sheet[open], dialog.mcp-gate-sheet[open]::backdrop, .mcp-gate-tool-desc { animation: none; }
 }
 

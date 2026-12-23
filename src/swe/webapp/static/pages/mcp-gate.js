@@ -1,21 +1,24 @@
-/* MCP servers, the Warp-Gate view (G30): the second view of the page in
+/* MCP servers, the Warp-Gate pane (G30, G43): the second pane of the page in
  * mcp.js, switched from the header. warp-gate fronts every shared service
- * behind one endpoint, so this view is a catalogue of service cards (the
- * Service status page's catalogue, as cards), a service sheet, a Connect
- * harnesses sheet and an Add custom service sheet; docs/specs/G25-warp-gate-page.md
- * has every region and state. Data: GET /v1/app/mcp?view=gateway. Writes:
+ * behind one endpoint, so this pane is a strip (the switch, the endpoint, the
+ * Mode button and one button per harness), the services in Local, Remote and
+ * Own copies sections, a service sheet, a "How harnesses connect" sheet and an
+ * Add custom service sheet; docs/specs/G38-mcp-two-panes.md and
+ * docs/specs/G25-warp-gate-page.md have every region and state. It is a port
+ * of the Mac's WarpGate rules (docs/ported-logic.md). Data: GET /v1/app/mcp?view=gateway. Writes:
  * POST /v1/app/mcp/gateway_* (docs/web-app/mcp.md); a change that rewrites
  * harness files is previewed first (gateway_preview) and applied with the
  * preview's fingerprint (gateway_apply). Secret values never reach this
  * file: a key is a name and whether it is saved.
  *
- * This file loads before mcp.js and the two share only globalThis:
- * `mcpGate` (this view's entry points) and `mcpShared` (what mcp.js lends).
+ * This file loads before mcp-harness.js and mcp.js, and the three share only
+ * globalThis: `mcpGate` (this pane's entry points), `mcpHarness` and
+ * `mcpShared` (what mcp.js lends).
  */
 "use strict";
 
 const GATE_VIEW_KEY = "swe.mcpView";
-// A reading younger than this is shown as it is, as the Per harness view's.
+// A reading younger than this is shown as it is, as the Harnesses pane's.
 const GATE_MAX_AGE_MS = 60 * 1000;
 const GATE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*$/;
 const GATE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -29,6 +32,9 @@ const GATE_SVG = {
   plug: '<path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4"/>',
   retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   arrow: '<path d="M7 17 17 7M8 7h9v9"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 const gateSvg = (name, cls = "") =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${GATE_SVG[name]}</svg>`;
@@ -54,7 +60,11 @@ const gate = {
   from: null, animate: true,
   notice: null,
   svc: null,        // the open service sheet's state (gateOpenService)
-  connect: null,    // the Connect harnesses sheet's
+  connect: null,    // the "How harnesses connect" sheet, open
+  connecting: null, // the harness whose connect or disconnect runs
+  harnessFailure: null, harnessNotice: null,
+  unfolded: new Set(), // sections opened past ten rows: local, remote, own
+  stale: new Map(), // the services of the last list read, by id
   plan: null,       // a change being previewed and applied
   add: null,        // the Add custom service sheet's draft
   adding: new Map(), // catalogue id -> {working, error}
@@ -64,8 +74,8 @@ const gate = {
 
 /* ------------------------------------------------------------- the switch */
 
-/* Which view the page opens on: the last one used on this device, and Per
- * harness the first time. Read when the page renders, never before first
+/* Which pane the page opens on: the last one used on this device, and
+ * Harnesses the first time. Read when the page renders, never before first
  * paint, so it lives in localStorage (swe.mcpView). */
 function gateView() {
   // The choice made on this page load is kept in memory, so storage that
@@ -79,7 +89,7 @@ const gateOnPage = () => currentRoute() === "mcp" && gateView() === "gateway";
 function gateSwitchHtml(view) {
   const was = gate.from;
   const pillAt = (v) => (v === "gateway" ? "right" : "left");
-  const views = [["harness", "Per harness"], ["gateway", "Warp-Gate"]];
+  const views = [["harness", "Harnesses"], ["gateway", "Warp-Gate"]];
   return `<div class="mcp-views" role="tablist" aria-label="View"${was ? ` data-from="${pillAt(was)}"` : ""} data-at="${pillAt(view)}">
     <span class="mcp-views-pill" aria-hidden="true"></span>
     ${views.map(([id, title]) => `<button type="button" class="mcp-view${id === view ? " selected" : ""}" role="tab"
@@ -140,6 +150,7 @@ async function gateLoad() {
   }
   if (status === 200 && data) {
     const first = !gate.data;
+    if (!data.error) gate.stale = new Map([...(data.services || []), ...(data.not_through || [])].map((s) => [s.id, s]));
     gate.data = data;
     gate.at = Date.now();
     gate.failure = null;
@@ -148,6 +159,8 @@ async function gateLoad() {
     gate.failure = { status, data };
   }
   gateRepaint();
+  // The control pane names what runs behind the gateway.
+  if (globalThis.mcpShared && currentRoute() === "mcp" && !gateOnPage()) globalThis.mcpShared.gateRead();
 }
 
 /* Takes a fresh reading handed back by a write. */
@@ -155,6 +168,8 @@ function gateAdopt(data) {
   if (!data) return;
   gate.seq++;
   gate.loading = false;
+  // What a failed reread falls back to is the newest list, a write's too.
+  if (!data.error) gate.stale = new Map([...(data.services || []), ...(data.not_through || [])].map((s) => [s.id, s]));
   gate.data = data;
   gate.at = Date.now();
   gate.failure = null;
@@ -172,7 +187,7 @@ function gatePaintBusy() {
 
 const gatePost = async (action, body) => {
   const reply = await apiPost(`/v1/app/mcp/${action}`, body);
-  // A write changes what the Per harness view last read.
+  // A write changes what the Harnesses pane last read.
   if (reply.status === 200 && action !== "gateway_preview" && action !== "gateway_tools" && globalThis.mcpShared) {
     globalThis.mcpShared.invalidate();
   }
@@ -183,18 +198,16 @@ const gatePost = async (action, body) => {
 
 function gateHeader() {
   return pageHeader("MCP servers",
-    "One endpoint for the services you share: every connected harness sees the same ones.",
+    "One endpoint for every harness: the services behind it, and which harnesses are connected.",
     `${gateSwitchHtml("gateway")}
      <button class="icon-button${gate.loading ? " spinning" : ""}" id="page-refresh" aria-label="Refresh" title="Read the gateway again">${icon("rescan")}</button>`);
 }
 
 function gateSkeleton() {
-  const card = (i) => `<div class="mcp-gate-card skeleton">
-    ${Sk.bar(32, 32, "", "border-radius:8px;flex:none")}
-    <div class="mcp-gate-main">${Sk.bar(96 - (i % 3) * 14, 13)}${Sk.bar(`${64 - (i % 2) * 14}%`, 10)}</div>
-    ${Sk.pill(54, 14)}</div>`;
+  const row = (i) => `<div class="mcp-gate-item skeleton">${Sk.bar(28, 28, "", "border-radius:7px;flex:none")}
+    <div class="mcp-gate-main">${Sk.bar(120 - (i % 3) * 14, 12)}${Sk.bar(180 - (i % 2) * 40, 10)}</div>${Sk.pill(56, 10)}</div>`;
   return `<div class="mcp-gate-strip card" role="status" aria-label="Loading">${Sk.bar(120, 20)}${Sk.bar(220, 14)}</div>
-    <div class="mcp-gate-grid" role="status" aria-label="Loading">${Array.from({ length: 6 }, (_, i) => card(i)).join("")}</div>`;
+    <div class="mcp-gate-rows-list" role="status" aria-label="Reading the services">${Array.from({ length: 6 }, (_, i) => row(i)).join("")}</div>`;
 }
 
 function gateShell(inner) {
@@ -225,27 +238,96 @@ function gatePaint() {
       <button type="button" class="icon-button mcp-gate-dismiss" id="gate-notice-close" aria-label="Dismiss" title="Dismiss">×</button></p></div>`);
   }
   parts.push(gateStripHtml(d));
-  if (d.state === "unreadable") {
-    parts.push(`<div class="card"><p class="error">${esc(d.error || "The hub file could not be read.")}</p></div>`);
-  } else if (d.state !== "not_installed") {
-    parts.push(gateToolsHtml(d), `<div id="gate-results">${gateResultsHtml(d)}</div>`);
+  if (d.state !== "not_installed" && d.state !== "unreadable") {
+    parts.push(gateToolsHtml(d));
+    if (d.error) {
+      parts.push(`<div class="card mcp-gate-read-error"><p class="error" role="alert">${esc(d.error)}</p>
+        <button type="button" class="btn secondary" id="gate-error-retry">${gateSvg("retry")}<span>Retry</span></button></div>`);
+    }
+    parts.push(`<div id="gate-results">${gateResultsHtml(d)}</div>`);
   }
   gateShell(parts.join(""));
   gate.animate = false;
   gateBindPage();
-  // The Per harness view's warp-gate row asked for the Connect sheet.
-  if (gate.pendingConnect) { gate.pendingConnect = false; gateOpenConnect(); }
 }
 
-/* The strip: the Warp-Gate switch, the endpoint, the state of the daemon,
- * and Connect harnesses with how many are connected. */
+/* --------------------------------------------------------- the strip */
+
+/* The gateway writes one entry per harness. */
+const gateIsSingle = (d) => !!(d.settings && d.settings.enabled && d.settings.mode === "single");
+
+/* "2 connected", or what stands in for it before single mode. */
+function gateSummary(d) {
+  const rows = d.connected || [];
+  if (!gateIsSingle(d)) {
+    const would = rows.filter((r) => r.supported && !r.off).length;
+    return would ? `${would} would connect` : "None would connect";
+  }
+  const n = rows.filter((r) => r.connected).length;
+  return n ? `${n} connected` : "None connected";
+}
+
+/* A write is running: a change being applied, a connect, or a catalogue add.
+ * The strip's buttons and the rows' switches wait for it. */
+function gateWriting() {
+  return !!(gate.plan && gate.plan.working === "apply") || !!gate.connecting
+    || [...gate.adding.values()].some((a) => a.working);
+}
+
+/* WarpGateHarnessButton: one harness's button in the strip. `state` is
+ * "through", "canConnect", "wouldConnect", "switchedOff" or "cannot";
+ * `write` is "idle", "waiting", "inFlight" or "unavailable" (the last read
+ * failed, so a click does nothing until it is read again). */
+function gateHarnessButton(row, single, write) {
+  const name = Fmt.mark(row.harness).name;
+  const state = !row.supported ? "cannot" : !single ? (row.off ? "switchedOff" : "wouldConnect")
+    : (row.connected ? "through" : "canConnect");
+  const reason = gateWhy(row.why_not || "local servers only");
+  const words = {
+    through: "through Warp-Gate", canConnect: "not through Warp-Gate",
+    wouldConnect: "would connect with one entry per harness", switchedOff: "switched off for Warp-Gate",
+    cannot: `cannot connect: ${reason[0].toLowerCase()}${reason.slice(1)}`,
+  }[state];
+  const click = state === "through" ? false : state === "canConnect" ? true : null;
+  const busy = write === "inFlight";
+  const doing = click === false ? "disconnecting" : "connecting";
+  let tip = `${name}: ${words}.`;
+  if (busy) tip = `${name}: ${doing} …`;
+  else if (click !== null && write === "waiting") tip += " Another change is running. Try again when it is done.";
+  else if (click !== null && write === "unavailable") tip = `${name}: ${words}, as last read. Retry reading Warp-Gate to change it.`;
+  else if (click !== null) tip += click ? " Click to connect." : " Click to disconnect.";
+  return { harness: row.harness, name, state, click, tip, label: busy ? `${name}, ${doing}` : `${name}, ${words}` };
+}
+
+function gateHarnessesHtml(d) {
+  const rows = d.connected || [];
+  if (!rows.length) return "";
+  const single = gateIsSingle(d), stale = !!(d.error || gate.failure), writing = gateWriting();
+  const buttons = rows.map((row) => {
+    const write = stale ? "unavailable" : gate.connecting === row.harness ? "inFlight" : writing ? "waiting" : "idle";
+    const b = gateHarnessButton(row, single, write);
+    const mark = b.state === "through" ? "green" : b.state === "wouldConnect" ? "grey" : null;
+    const face = `${Fmt.logo(row.harness, "logo")}${write === "inFlight" ? `<span class="spinner sm"></span>`
+      : mark ? `<img class="state-arrow mcp-gate-hmark" src="state-${mark}.svg" alt="">` : ""}`;
+    const cls = `mcp-gate-harness ${b.state} ${write}`;
+    return b.click !== null && !stale
+      ? `<button type="button" class="${cls}" data-gate-hconn="${b.click ? "connect" : "disconnect"}" data-harness="${esc(row.harness)}"
+          title="${esc(b.tip)}" aria-label="${esc(b.label)}"${write === "idle" ? "" : " disabled"}>${face}</button>`
+      : `<span class="${cls}" role="img" tabindex="0" title="${esc(b.tip)}" aria-label="${esc(b.label)}">${face}</span>`;
+  }).join("");
+  return `<div class="mcp-gate-harnesses" role="group" aria-label="Harnesses and whether they go through Warp-Gate">
+    <span class="caption">Harnesses</span>${buttons}</div>`;
+}
+
+/* The strip: the Warp-Gate switch, the endpoint and the Mode button, one
+ * button per harness, then the line a state needs saying. */
 function gateStripHtml(d) {
   const st = d.state;
   const s = d.settings || {};
   if (st === "not_installed" || st === "unreadable") {
     return `<div class="card mcp-gate-strip">
       <div class="mcp-gate-strip-top">${gateSwitchControl(d, false, true)}</div>
-      ${st === "unreadable" ? "" : `<div class="mcp-gate-missing" role="group" aria-label="Warp-Gate is not installed">
+      ${st === "unreadable" ? `<p class="error" role="alert">${esc(d.error || "The hub file could not be read.")}</p>` : `<div class="mcp-gate-missing" role="group" aria-label="Warp-Gate is not installed">
         <p class="mcp-gate-missing-title">Warp-Gate is not installed</p>
         <p class="caption">It is its own package. Install it, then read this page again.</p>
         <div class="command-wrap"><pre class="command">${esc(d.install.command)}</pre>
@@ -253,88 +335,137 @@ function gateStripHtml(d) {
         <div><button type="button" class="btn secondary" id="gate-reread">${gateSvg("retry")}<span>Check again</span></button></div></div>`}</div>`;
   }
   const answering = st === "not_answering"
-    ? `<span class="mcp-gate-answer" role="status"><img class="state-arrow" src="state-yellow.svg" alt="" aria-hidden="true">
+    ? `<span class="mcp-gate-answer" role="status"><img class="state-arrow" src="state-red.svg" alt="" aria-hidden="true">
         <span>Not answering on port ${esc(s.port)}</span>
         <button type="button" class="btn secondary mcp-gate-retry" id="gate-retry"${gate.retrying ? " disabled" : ""}>${
-          gate.retrying ? `<span class="spinner sm"></span>` : gateSvg("retry")}<span>Retry</span></button></span>` : "";
-  // "2 connected" while harnesses hold the entry; "2 would connect" while
-  // the mode or the gateway has none to hold.
-  const holds = d.offers.switch_on && s.mode === "single";
-  const count = holds ? `${d.connected_count} connected` : `${d.would_connect} would connect`;
+          gate.retrying ? `<span class="spinner sm"></span>` : gateSvg("retry")}<span>Retry</span></button></span>`
+    : st === "off" ? `<p class="caption mcp-gate-off">Off. Each shared server runs as its own entry in every harness.</p>` : "";
   return `<div class="card mcp-gate-strip">
     <div class="mcp-gate-strip-top">
       ${gateSwitchControl(d, d.offers.switch_on, false)}
-      <code class="mcp-gate-endpoint" title="The one URL every connected harness is given">${esc(s.endpoint)}</code>
+      <code class="mcp-gate-endpoint" aria-label="Endpoint ${esc(s.endpoint)}" title="The one URL every connected harness is given">${esc(s.endpoint)}</code>
       <span class="mcp-gate-spacer"></span>
-      <button type="button" class="btn secondary" id="gate-connect-open">${gateSvg("plug")}<span>Connect harnesses</span>
-        <span class="badge mcp-gate-count">${count}</span></button>
-    </div>${answering}
-    ${d.error ? `<p class="error mcp-gate-error" role="alert">${esc(d.error)}</p>` : ""}
-    ${gate.owed ? `<p class="mcp-gate-owed" role="status"><span>${esc(gateOwedWords(gate.owed))}</span>
+      <span class="caption num mcp-gate-summary">${esc(gateSummary(d))}</span>
+      <button type="button" class="btn secondary" id="gate-connect-open" title="Choose one entry per service or one entry per harness"${
+        d.offers.mode_control ? "" : " disabled"}>${gateSvg("sliders")}<span>Mode</span></button>
+    </div>${gateHarnessesHtml(d)}${answering}
+    ${gate.harnessNotice ? `<p class="caption mcp-gate-hnotice" role="status">${esc(gate.harnessNotice)}</p>` : ""}
+    ${gate.harnessFailure ? `<p class="error mcp-gate-error" role="alert">${esc(gate.harnessFailure)}</p>` : ""}
+    ${gate.owed ? `<p class="mcp-gate-owed" role="status"><img class="state-arrow" src="state-yellow.svg" alt="" aria-hidden="true"><span>${esc(gateOwedWords(gate.owed))}</span>
       <button type="button" class="btn secondary mcp-gate-retry" id="gate-finish"${gate.plan ? " disabled" : ""}>Finish the sync</button></p>` : ""}</div>`;
 }
 
 function gateSwitchControl(d, on, disabled) {
   return `<label class="mcp-gate-power"><input type="checkbox" class="switch" role="switch" id="gate-power" aria-label="Warp-Gate"
-    ${on ? "checked" : ""}${disabled || gate.plan ? " disabled" : ""}><span class="mcp-gate-power-name">Warp-Gate</span></label>`;
+    ${on ? "checked" : ""}${disabled || gate.plan || gateWriting() ? " disabled" : ""}><span class="mcp-gate-power-name">Warp-Gate</span></label>`;
 }
+
+/* -------------------------------------------------- tools and sections */
 
 function gateToolsHtml(d) {
   return `<div class="mcp-gate-tools">
     <input class="field search" id="gate-search" type="search" placeholder="Search services" aria-label="Search services"
       value="${esc(gate.query)}" autocomplete="off" spellcheck="false">
-    <button type="button" class="btn secondary" id="gate-add-custom">${gateSvg("plus")}<span>Add custom service</span></button>
+    <button type="button" class="btn secondary" id="gate-add-custom" aria-label="Add custom service, beta"
+      title="Add a server of your own to the hub">${gateSvg("plus")}<span>Add custom service</span><span class="badge mcp-gate-beta">Beta</span></button>
   </div>
   <div class="tabs table mcp-gate-tabs" role="tablist" aria-label="Category">${d.categories.map((c) =>
     `<button type="button" class="tab${gate.category === c.id ? " selected" : ""}" role="tab"
       aria-selected="${gate.category === c.id}" data-gate-cat="${esc(c.id)}">${esc(c.label)}</button>`).join("")}</div>`;
 }
 
-/* What the filter in effect leaves of each list. */
-function gateFiltered(d) {
-  const q = gate.query.trim().toLowerCase();
-  const keep = (x) => (gate.category === "all" || x.category === gate.category)
-    && (!q || `${x.title} ${x.id} ${x.description || ""}`.toLowerCase().includes(q));
+const gateCategoryLabel = (d, id) => ((d.categories || []).find((c) => c.id === id) || { label: id }).label;
+
+function gateByTitle(rows) {
+  return rows.slice().sort((a, b) => {
+    const [x, y] = [String(a.title).toLowerCase(), String(b.title).toLowerCase()];
+    if (x !== y) return x < y ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/* WarpGateBoard.make: the services that are on (whatever warp-gate says about
+ * gating them now), the hub ones that are off and could go behind the gate,
+ * the catalogue, and the ones that stay as each harness's own copy, under one
+ * search and category. */
+function gateBoard(d, category = gate.category, query = gate.query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (fields, cat) => {
+    if (category !== "all" && cat !== category) return false;
+    const text = [...fields, gateCategoryLabel(d, cat)].join(" ").toLowerCase();
+    return words.every((w) => text.includes(w));
+  };
+  const all = [...d.services, ...d.not_through];
+  const shown = all.filter((s) => matches([s.title, s.id, s.description || ""], s.category));
+  const off = shown.filter((s) => !s.on);
   return {
-    on: d.services.filter((s) => s.on).filter(keep),
-    off: d.services.filter((s) => !s.on).filter(keep),
-    catalogue: d.catalogue.filter(keep),
-    notThrough: d.not_through.filter(keep),
+    on: gateByTitle(shown.filter((s) => s.on)),
+    available: gateByTitle(off.filter((s) => s.gateable !== false)),
+    catalogue: gateByTitle(d.catalogue.filter((c) => matches([c.title, c.id, c.developer || ""], c.category))),
+    perHarness: gateByTitle(off.filter((s) => s.gateable === false)),
+    total: all.length + d.catalogue.length,
   };
 }
 
+/* The pane's Local, Remote and Own copies (WarpGateSections): in each of the
+ * first two the services that are on come first, then the hub's off ones,
+ * then catalogue entries not added yet. */
+function gateSections(board) {
+  const local = [], remote = [];
+  for (const s of [...board.on, ...board.available]) (s.remote ? remote : local).push({ service: s });
+  for (const c of board.catalogue) (c.kind === "hosted" ? remote : local).push({ entry: c });
+  return { local, remote, ownCopies: board.perHarness };
+}
+
+// WarpGateSections.foldAfter.
+const GATE_FOLD = 10;
+/* The rows a section shows and how many its fold hides. Nothing folds under
+ * a filter, so a search never hides its own matches. */
+function gateFold(rows, open, filtering) {
+  if (open || filtering || rows.length <= GATE_FOLD) return { shown: rows, hidden: 0 };
+  return { shown: rows.slice(0, GATE_FOLD), hidden: rows.length - GATE_FOLD };
+}
+
+const gateFiltering = () => gate.category !== "all" || !!gate.query.trim();
+
 function gateResultsHtml(d) {
-  const f = gateFiltered(d);
-  const total = d.services.length + d.catalogue.length + d.not_through.length;
-  const shown = f.on.length + f.off.length + f.catalogue.length + f.notThrough.length;
-  const fresh = gate.animate;
-  const anyOn = d.services.some((s) => s.on);
-  const greyed = !d.offers.catalogue_enabled;
-  const section = (key, title, count, body, cls = "") => (count ? `<section class="mcp-gate-section ${cls}" data-gate-section="${key}">
-    <h2 class="mcp-gate-title">${esc(title)} <span class="caption num">· ${count}</span></h2>${body}</section>` : "");
-  const grid = (cards) => `<div class="mcp-gate-grid${fresh ? " fresh" : ""}">${cards}</div>`;
-  const onSection = section("on", "On", f.on.length, grid(f.on.map((s, i) => gateCard(s, i)).join("")));
-  // Hub services that are off come first in the Catalogue, as the same
-  // kind of card a catalogue entry gets, with "Turn on" for its action.
-  const catCards = [...f.off.map((s, i) => gateHubOffCard(s, i, d)),
-    ...f.catalogue.map((c, i) => gateCatalogueCard(c, f.off.length + i, d))].join("");
-  const catSection = section("catalogue", "Catalogue", f.off.length + f.catalogue.length, grid(catCards), greyed ? "greyed" : "");
-  const notSection = section("not-through", "Not through the gate", f.notThrough.length,
-    `<div class="card mcp-gate-rows">${f.notThrough.map(gateNotThroughRow).join("")}</div>`);
-  const invite = !anyOn && shown && !gate.query.trim() && gate.category === "all"
-    ? `<p class="mcp-gate-invite">No services are on yet. Turn one on, or add one from the catalogue, and every connected harness can use it.</p>` : "";
-  let body;
+  const board = gateBoard(d);
+  const shown = board.on.length + board.available.length + board.catalogue.length + board.perHarness.length;
   if (!shown) {
-    body = total ? `<div class="card mcp-gate-empty"><p class="empty">No services match</p>
-      <button type="button" class="btn secondary" id="gate-clear">Clear</button></div>`
-      : `<div class="card mcp-gate-empty"><p class="empty">No services yet.</p></div>`;
-  } else if (!anyOn) {
-    // Nothing is on: what could be turned on comes first.
-    body = `${invite}${catSection}${onSection}${notSection}`;
-  } else {
-    body = `${onSection}${catSection}${notSection}`;
+    return gateFiltering() && board.total
+      ? `<div class="card mcp-gate-empty"><p class="empty">No services match</p><button type="button" class="btn secondary" id="gate-clear">Clear</button></div>`
+      : `<div class="card mcp-gate-empty"><p class="empty">No services in the hub or the catalogue yet.</p></div>`;
   }
-  return `${body}<p class="caption mcp-gate-footer num" role="status">${shown} of ${total}</p>`;
+  const sections = gateSections(board);
+  // With the switch off nothing runs through the gate: what would be there.
+  const dim = !d.offers.catalogue_enabled;
+  const invite = !board.on.length && !gateFiltering() && !dim
+    ? `<p class="mcp-gate-invite">No services are on yet. Turn one on from the lists below.</p>` : "";
+  const machine = d.machine || "the hub";
+  return `${invite}<div class="mcp-gate-sides${dim ? " greyed" : ""}"${dim ? " inert" : ""}>${
+    gateSectionHtml(d, "local", "Local", `Started on ${machine}`, sections.local)}${
+    gateSectionHtml(d, "remote", "Remote", "Reached at a URL", sections.remote)}</div>${
+    gateOwnHtml(sections.ownCopies)}<p class="caption mcp-gate-footer num" role="status">${shown} of ${board.total}</p>`;
+}
+
+function gateSectionHead(title, count, note) {
+  return `<h2 class="mcp-gate-title">${esc(title)} <span class="caption num">${count}</span><span class="caption mcp-gate-note">${esc(note)}</span></h2>`;
+}
+
+function gateFoldButton(key, open, hidden, total) {
+  if (hidden) return `<button type="button" class="link mcp-gate-fold" data-gate-fold="${key}">Show ${hidden} more</button>`;
+  return open && !gateFiltering() && total > GATE_FOLD ? `<button type="button" class="link mcp-gate-fold" data-gate-fold="${key}">Show fewer</button>` : "";
+}
+
+/* One section: its title, then ruled rows, folding after ten. */
+function gateSectionHtml(d, key, title, note, rows) {
+  if (!rows.length) return "";
+  const open = gate.unfolded.has(key);
+  const { shown, hidden } = gateFold(rows, open, gateFiltering());
+  return `<section class="mcp-gate-section" data-gate-section="${key}">${gateSectionHead(title, rows.length, note)}
+    <div class="mcp-gate-rows-list${gate.animate ? " fresh" : ""}">${shown.map((r, i) =>
+      (r.service ? gateServiceRow(r.service, i) : gateCatalogueRow(r.entry, key, i, d))).join("")}</div>
+    ${gateFoldButton(key, open, hidden, rows.length)}</section>`;
 }
 
 /* A service's second line: its tools and whether its keys are in. */
@@ -375,53 +506,64 @@ function gateStateHtml(state) {
   return `<span class="mcp-gate-state"><img class="state-arrow" src="state-${GATE_ARROW[state] || "grey"}.svg" alt="" aria-hidden="true"><span>${esc(word)}</span></span>`;
 }
 
-function gateCard(s, i) {
+/* A service in the hub as a ruled row: the button opens its sheet, the state
+ * and the On switch sit beside it. */
+function gateServiceRow(s, i) {
   const bad = s.state === "error";
-  return `<button type="button" class="mcp-gate-card${bad ? " bad" : ""}" data-gate-svc="${esc(s.id)}" style="--i:${Math.min(i, 12)}">
-    ${gateLogo(s)}
-    <span class="mcp-gate-main"><span class="mcp-gate-name">${esc(s.title)}</span>
-      <span class="caption mcp-gate-line">${gateCardLine(s)}</span></span>
-    ${gateStateHtml(s.state)}</button>`;
+  const session = s.runs === "per_session"
+    ? `<span class="badge" title="${esc(`warp-gate starts one copy of ${s.title} for each session that calls it`)}">One per session</span>` : "";
+  return `<div class="mcp-gate-item${bad ? " bad" : ""}" style="--i:${Math.min(i, 12)}">
+    <button type="button" class="mcp-gate-open" data-gate-svc="${esc(s.id)}" title="${esc(s.error || s.description || "Opens the service")}">${gateLogo(s)}
+      <span class="mcp-gate-main"><span class="mcp-gate-name-line"><span class="mcp-gate-name">${esc(s.title)}</span>${session}</span>
+        <span class="caption mcp-gate-line">${gateCardLine(s)}</span></span></button>
+    ${gateStateHtml(s.state)}
+    <span class="mcp-gate-on" title="${esc(s.on ? `On: ${s.title} runs behind Warp-Gate` : `Off: ${s.title} is not behind Warp-Gate`)}"><input type="checkbox"
+      class="switch" role="switch" data-gate-on="${esc(s.id)}" aria-label="${esc(`${s.title} through Warp-Gate`)}"${s.on ? " checked" : ""}${
+      gateWriting() || gate.plan ? " disabled" : ""}></span></div>`;
 }
 
-function gateCatalogueCard(c, i, d) {
+/* A catalogue entry not in the hub yet: an Install icon button under Local,
+ * a Connect one under Remote, or why it cannot be added. */
+function gateCatalogueRow(c, side, i, d) {
   const a = gate.adding.get(c.id) || {};
   const can = c.addable && d.can_add;
-  let side;
-  if (a.working) side = `<span class="mcp-gate-adding" role="status"><span class="spinner sm"></span><span>Adding</span></span>`;
-  else if (can) side = `<button type="button" class="btn secondary mcp-gate-add" data-gate-add="${esc(c.id)}"${
-    d.offers.catalogue_enabled ? "" : " disabled"} title="${d.offers.catalogue_enabled ? "Pull and build this service" : "Turn Warp-Gate on first"}">Add</button>`;
-  else side = `<span class="caption mcp-gate-reason">${esc(gateWhy(c.addable ? "manual" : c.why_not))}</span>`;
-  const label = gateCategoryLabel(d, c.category);
-  return `<div class="mcp-gate-card catalogue" style="--i:${Math.min(i, 12)}">${gateLogo(c)}
+  const word = side === "local" ? "Install" : "Connect";
+  const waits = !a.working && gateWriting();
+  const help = waits ? "Another change is running. Try again when it is done."
+    : side === "local" ? `Install ${c.title}: pull and build it, then put it behind Warp-Gate`
+      : `Connect ${c.title} and put it behind Warp-Gate`;
+  let action;
+  if (a.working) action = `<span class="mcp-gate-adding" role="status"><span class="spinner sm"></span><span>Adding</span></span>`;
+  else if (can) action = `<button type="button" class="icon-button mcp-gate-add" data-gate-add="${esc(c.id)}"${waits || !d.offers.catalogue_enabled ? " disabled" : ""}
+      title="${esc(help)}" aria-label="${esc(`${word} ${c.title}`)}">${gateSvg(side === "local" ? "download" : "plug")}</button>`;
+  else action = `<span class="caption mcp-gate-reason">${esc(gateWhy(c.addable ? "manual" : c.why_not || "manual"))}</span>`;
+  return `<div class="mcp-gate-item catalogue" style="--i:${Math.min(i, 12)}">${gateLogo(c)}
     <span class="mcp-gate-main"><span class="mcp-gate-name">${esc(c.title)}</span>
-      <span class="caption mcp-gate-line">${esc(label)}</span>
-      ${a.error ? `<span class="error mcp-gate-card-error" role="alert">${esc(a.error)}</span>` : ""}</span>${side}</div>`;
+      <span class="caption mcp-gate-line">${esc(gateCategoryLabel(d, c.category))}</span></span>${action}
+    ${a.error ? `<p class="error mcp-gate-row-error" role="alert">${esc(`${c.title} could not be added. ${gateCap(a.error)}`)}</p>` : ""}</div>`;
 }
 
-/* A service that is in the hub but off: the catalogue's card with the
- * hub as its detail, and Turn on, which opens the service sheet. */
-function gateHubOffCard(s, i, d) {
-  return `<div class="mcp-gate-card catalogue hub" style="--i:${Math.min(i, 12)}">${gateLogo(s)}
-    <span class="mcp-gate-main"><span class="mcp-gate-name">${esc(s.title)}</span>
-      <span class="caption mcp-gate-line">In the hub · ${esc(gateCategoryLabel(d, s.category))}</span></span>
-    <button type="button" class="btn secondary mcp-gate-add" data-gate-svc="${esc(s.id)}">Turn on</button></div>`;
-}
-
-const gateCategoryLabel = (d, id) => (d.categories.find((c) => c.id === id) || { label: id }).label;
-
-function gateNotThroughRow(s) {
-  return `<div class="mcp-gate-row">${gateLogo(s)}
-    <span class="mcp-gate-main"><span class="mcp-gate-name">${esc(s.title)}</span>
-      <span class="caption">${esc(gateWhy(s.why_not))}</span></span>
-    <button type="button" class="link mcp-gate-per" data-gate-per="${esc(s.id)}" title="Open ${esc(s.id)} in the Per harness view">Per harness</button></div>`;
+/* Servers that cannot go behind the gate, each with its reason; a row opens
+ * the server's sheet. */
+function gateOwnHtml(services) {
+  if (!services.length) return "";
+  const open = gate.unfolded.has("own");
+  const { shown, hidden } = gateFold(services, open, gateFiltering());
+  return `<section class="mcp-gate-section" data-gate-section="own">${gateSectionHead("Own copies", services.length, "Not behind the gate")}
+    <div class="mcp-gate-rows-list${gate.animate ? " fresh" : ""}">${shown.map((s) => {
+      const title = s.title === s.id ? `<code class="mono">${esc(s.id)}</code>` : `<span class="mcp-gate-name">${esc(s.title)}</span>`;
+      return `<button type="button" class="mcp-gate-own" data-gate-own="${esc(s.id)}" aria-label="${esc(`${s.title}, ${gateWhy(s.why_not)}`)}"
+        title="${esc(`Open ${s.title}`)}">${title}<span class="caption">${esc(gateWhy(s.why_not))}</span><span class="mcp-gate-spacer"></span>${
+        gateSvg("chevron")}</button>`;
+    }).join("")}</div>${gateFoldButton("own", open, hidden, services.length)}</section>`;
 }
 
 function gateBindPage() {
   const d = gate.data;
-  const close = document.getElementById("gate-notice-close");
+  const by = (id) => document.getElementById(id);
+  const close = by("gate-notice-close");
   if (close) close.onclick = () => { gate.notice = null; gatePaint(); };
-  const power = document.getElementById("gate-power");
+  const power = by("gate-power");
   if (power) {
     power.onchange = () => {
       // The switch shows what is true until the change is applied.
@@ -429,19 +571,24 @@ function gateBindPage() {
       gateStartChange({ kind: d.offers.switch_on ? "uninstall" : "install" });
     };
   }
-  const copy = document.getElementById("gate-copy-install");
+  const copy = by("gate-copy-install");
   if (copy) Fmt.copyTick(copy, d.install.command);
-  const reread = document.getElementById("gate-reread");
+  const reread = by("gate-reread");
   if (reread) reread.onclick = () => gateLoad();
-  const finish = document.getElementById("gate-finish");
+  const finish = by("gate-finish");
   if (finish) finish.onclick = () => gateStartChange(gate.owed || { kind: "sync" });
-  const retry = document.getElementById("gate-retry");
+  const retry = by("gate-retry");
   if (retry) retry.onclick = () => { gate.retrying = true; gatePaint(); gateLoad(); };
-  const open = document.getElementById("gate-connect-open");
+  const errorRetry = by("gate-error-retry");
+  if (errorRetry) errorRetry.onclick = () => gateLoad();
+  const open = by("gate-connect-open");
   if (open) open.onclick = () => gateOpenConnect();
-  const addCustom = document.getElementById("gate-add-custom");
+  for (const btn of document.querySelectorAll("[data-gate-hconn]")) {
+    btn.onclick = () => gateConnect(btn.dataset.harness, btn.dataset.gateHconn === "connect");
+  }
+  const addCustom = by("gate-add-custom");
   if (addCustom) addCustom.onclick = () => gateOpenAdd();
-  const search = document.getElementById("gate-search");
+  const search = by("gate-search");
   if (search) {
     search.oninput = () => {
       gate.query = search.value;
@@ -468,14 +615,23 @@ function gatePaintResults() {
 }
 
 function gateBindResults() {
-  for (const card of document.querySelectorAll("[data-gate-svc]")) {
-    card.onclick = () => gateOpenService(card.dataset.gateSvc);
+  for (const row of document.querySelectorAll("[data-gate-svc]")) row.onclick = () => gateOpenService(row.dataset.gateSvc);
+  for (const box of document.querySelectorAll("[data-gate-on]")) {
+    box.onchange = () => {
+      const s = gateService(box.dataset.gateOn);
+      if (!s) return;
+      box.checked = s.on; // it shows the hub's real state until the change lands
+      gateStartChange({ kind: "service", id: s.id, on: !s.on });
+    };
   }
-  for (const btn of document.querySelectorAll("[data-gate-add]")) {
-    btn.onclick = () => gateAddBuiltin(btn.dataset.gateAdd);
-  }
-  for (const btn of document.querySelectorAll("[data-gate-per]")) {
-    btn.onclick = () => gateOpenPerHarness(btn.dataset.gatePer);
+  for (const btn of document.querySelectorAll("[data-gate-add]")) btn.onclick = () => gateAddBuiltin(btn.dataset.gateAdd);
+  for (const row of document.querySelectorAll("[data-gate-own]")) row.onclick = () => gateOpenOwn(row.dataset.gateOwn);
+  for (const btn of document.querySelectorAll("[data-gate-fold]")) {
+    btn.onclick = () => {
+      const key = btn.dataset.gateFold;
+      if (gate.unfolded.has(key)) gate.unfolded.delete(key); else gate.unfolded.add(key);
+      gatePaintResults();
+    };
   }
   const clear = document.getElementById("gate-clear");
   if (clear) {
@@ -488,8 +644,10 @@ function gateBindResults() {
   }
 }
 
-/* A "Not through the gate" row's link: the Per harness view, on that server. */
-function gateOpenPerHarness(name) {
+/* An Own copies row: the server's sheet over this pane, or, when the page's
+ * list is not read yet, the Harnesses pane, which opens it once it is. */
+function gateOpenOwn(name) {
+  if (globalThis.mcpShared.openServer(name)) return;
   gateRememberView("harness");
   gate.from = "gateway";
   globalThis.mcpShared.render(true, name);
@@ -981,58 +1139,46 @@ function gatePaintPlan() {
   });
 }
 
-/* --------------------------------------------------- Connect harnesses */
+/* ------------------------------------------------ How harnesses connect */
 
 function gateOpenConnect() {
-  gate.connect = { busy: new Set(), errors: {}, notes: {} };
+  gate.connect = {};
   gatePaintConnect();
 }
 
-/* One harness's right-hand side, by what the hub says it can be offered
- * (offers.connect_rows, from _mcp_gate.offers). */
-function gateConnectRow(row, kind, st) {
-  const mark = Fmt.mark(row.harness);
-  const busy = st.busy.has(row.harness);
-  const button = (verb, label, cls = "") => `<button type="button" class="btn secondary mcp-gate-connect-btn${cls}" data-gate-conn="${verb}"
-    data-harness="${esc(row.harness)}"${busy ? " disabled" : ""}>${busy ? `<span class="spinner sm"></span>` : ""}<span>${label}</span></button>`;
-  let side;
-  switch (kind) {
-    case "unsupported": side = `<span class="caption mcp-gate-reason">${esc((row.why_not || "Not supported")[0].toUpperCase() + (row.why_not || "Not supported").slice(1))}</span>`; break;
-    case "blocked": side = `<span class="caption mcp-gate-reason">Needs warp-gate</span>`; break;
-    case "connected": side = `<span class="mcp-gate-connected">${gateSvg("check")}<span>Connected</span></span>${button("disconnect", "Disconnect")}`; break;
-    case "connect": side = button("connect", "Connect"); break;
-    case "off": side = `<span class="caption mcp-gate-reason">Disconnected</span>${button("connect", "Connect")}`; break;
-    default: side = `<span class="caption mcp-gate-reason">Would connect</span>${button("disconnect", "Disconnect")}`; break;
+/* The one control that switches between one entry per service and one entry
+ * per harness (WarpGateConnectBody.modeWords). The harnesses themselves are
+ * the buttons in the strip. */
+function gateModeWords(mode, enabled) {
+  if (mode === "single") {
+    return enabled ? ["One entry per harness today", "Switching back to an entry per shared service shows what changes first."]
+      : ["Warp-Gate is off", "Turn Warp-Gate on and these harnesses connect on the sync that follows."];
   }
-  if (kind === "would" && row.off) side = `<span class="caption mcp-gate-reason">Disconnected</span>${button("connect", "Connect")}`;
-  return `<li class="mcp-gate-conn-row${kind === "unsupported" ? " dim" : ""}"><span class="mcp-gate-conn-name">${mcpGateMark(row.harness)}<span>${esc(mark.name)}</span></span>
-    <span class="mcp-gate-conn-side">${side}</span>
-    ${st.errors[row.harness] ? `<p class="error mcp-gate-conn-error" role="alert">${esc(st.errors[row.harness])}</p>` : ""}
-    ${st.notes[row.harness] ? `<p class="caption mcp-gate-conn-error">${esc(st.notes[row.harness])}</p>` : ""}</li>`;
+  return enabled ? ["One entry per shared server today", "Each harness holds an entry for every shared server. Switching shows what changes first."]
+    : ["One entry per shared server is the setting", "Warp-Gate is off, so switching changes only the setting. Harness files change when you turn Warp-Gate on, after its preview."];
 }
 
 function gatePaintConnect() {
   const st = gate.connect, d = gate.data;
-  if (!st || !d) return;
+  if (!st || !d || !d.settings) return;
   const dlg = gateDialog("mcp-gate-connect", "mcp-gate-connect-sheet", "mcp-gate-connect-title");
   dlg.onclose = () => { gate.connect = null; dlg.replaceChildren(); };
   gateKeepFocus(dlg, () => {
-    const mode = d.settings.mode, single = mode === "single";
-    const on = d.offers.switch_on;
-    const can = d.offers.switch; // warp-gate is there to ask; with the gateway off the mode is saved alone
-    const control = single
-      ? `<p class="caption">Each connected harness holds one <code class="mono">warp-gate</code> entry.</p>
-         <button type="button" class="btn secondary" id="gate-mode-back"${can ? "" : " disabled"}>Use one entry per service</button>`
-      : `<p class="caption">${on ? "Each harness holds one entry per shared service today. With one entry per harness, a connected harness holds a single warp-gate entry."
-        : "Warp-Gate is off. The mode is saved now; harness files change when Warp-Gate is turned on, and that switch shows the sync first."}</p>
-         <button type="button" class="btn secondary primary" id="gate-mode-single"${can ? "" : " disabled"}>Use one entry per harness</button>`;
-    const rows = d.connected.map((r) => gateConnectRow(r, d.offers.connect_rows[r.harness], st)).join("");
-    dlg.innerHTML = `<div class="sheet-body"><div class="sheet-title" id="mcp-gate-connect-title">Connect harnesses</div>
+    const single = d.settings.mode === "single";
+    const enabled = !!d.settings.enabled;
+    const can = d.offers.mode_control && !gateWriting();
+    const [title, note] = gateModeWords(d.settings.mode, enabled);
+    const explain = single && enabled
+      ? "A connected harness holds one entry named warp-gate at this address and reaches every service through it. Connect or disconnect each harness with its button in the strip."
+      : "A connected harness would hold one entry named warp-gate at this address.";
+    dlg.innerHTML = `<div class="sheet-body"><div class="sheet-title" id="mcp-gate-connect-title">How harnesses connect</div>
       <div class="mcp-gate-scroll">
-        <div class="field-row"><span class="caption">Endpoint</span><code class="mono mcp-gate-endpoint">${esc(d.settings.endpoint)}</code></div>
+        <code class="mono mcp-gate-endpoint" aria-label="Endpoint ${esc(d.settings.endpoint)}">${esc(d.settings.endpoint)}</code>
+        <p class="caption">${explain}</p>
         ${d.hub_conflict ? `<p class="error">The hub has its own server named warp-gate, so no harness can be connected. Rename it first.</p>` : ""}
-        <div class="mcp-gate-mode">${control}</div>
-        <ul class="mcp-gate-conn">${rows || `<li class="caption">No harness reads MCP servers here.</li>`}</ul>
+        <div class="mcp-gate-mode"><div><div class="mcp-gate-mode-title">${title}</div><p class="caption">${note}</p></div>
+          ${single ? `<button type="button" class="btn secondary" id="gate-mode-back"${can ? "" : " disabled"}>Use one entry per service</button>`
+      : `<button type="button" class="btn secondary primary" id="gate-mode-single"${can ? "" : " disabled"}>Use one entry per harness</button>`}</div>
       </div>
       <div class="sheet-actions mcp-sync-actions"><span class="mcp-spacer"></span>
         <button type="button" class="btn secondary mcp-sheet-button primary" id="gate-conn-done">Done</button></div></div>`;
@@ -1041,35 +1187,35 @@ function gatePaintConnect() {
     if (single1) single1.onclick = () => gateStartChange({ kind: "mode", value: "single" });
     const back = dlg.querySelector("#gate-mode-back");
     if (back) back.onclick = () => gateStartChange({ kind: "mode", value: "per_server" });
-    for (const btn of dlg.querySelectorAll("[data-gate-conn]")) {
-      btn.onclick = () => gateConnect(btn.dataset.harness, btn.dataset.gateConn === "connect");
-    }
   });
 }
 
+/* A harness button's click: connect it to the one entry, or take the entry
+ * away. Only in `single` mode, which is the only time a button clicks. */
 async function gateConnect(harness, connect) {
-  const st = gate.connect;
-  if (!st || st.busy.has(harness)) return;
-  st.busy.add(harness);
-  delete st.errors[harness];
-  delete st.notes[harness];
-  gatePaintConnect();
+  if (gateWriting()) return;
+  gate.connecting = harness;
+  gate.harnessFailure = null;
+  gate.harnessNotice = null;
+  gatePaint();
   const { status, data } = await gatePost("gateway_connect", { harnesses: [harness], connect });
-  st.busy.delete(harness);
-  if (status === 401) { const dlg = document.getElementById("mcp-gate-connect"); if (dlg) dlg.close(); return renderGate(); }
+  gate.connecting = null;
+  if (status === 401) return renderGate();
+  const name = Fmt.mark(harness).name;
   if (status !== 200 || !data) {
-    st.errors[harness] = failText(status, data);
+    gate.harnessFailure = `${name}: ${failText(status, data)}`;
   } else {
     const bad = (data.failed || []).find((f) => f.harness === harness);
     if (bad) {
-      st.errors[harness] = `${connect ? "Not connected" : "Not disconnected"}: ${bad.error}`;
+      gate.harnessFailure = `${name}: ${connect ? "Not connected" : "Not disconnected"}: ${bad.error}`;
     } else {
       // A definition the harness changed itself is kept, as sync does.
       const kept = (data.targets || []).flatMap((t) => t.skipped || []);
-      if (kept.length) st.notes[harness] = `Left as it is, because the harness changed it: ${kept.join(", ")}.`;
-      else if (!data.synced.length) st.notes[harness] = "Saved. No file changes until the gateway is on and uses one entry per harness.";
+      if (kept.length) gate.harnessNotice = `Left as it is, because the harness changed it: ${kept.join(", ")}.`;
+      else if (!data.synced.length) gate.harnessNotice = "Saved. No file changes until the gateway is on and uses one entry per harness.";
     }
   }
+  if (gateOnPage()) gatePaint();
   await gateLoad();
 }
 
@@ -1342,7 +1488,8 @@ async function gateAddBuiltin(id) {
   if (a && a.working) return;
   gate.adding.set(id, { working: true, error: null });
   gate.animate = false;
-  gatePaintResults();
+  // The whole pane: the strip's buttons and the switches wait for the add.
+  if (gateOnPage()) gatePaint();
   const { status, data } = await gatePost("gateway_add", { id, verb: "add" });
   if (status === 401) { gate.adding.delete(id); return renderGate(); }
   if (status !== 200 || !data) {
@@ -1478,8 +1625,18 @@ async function gateAddCustom() {
 
 globalThis.mcpGate = {
   view: gateView, logo: gateLogo, letter: gateLetter, switchHtml: gateSwitchHtml, bindSwitch: gateBindSwitch, render: gateRender,
-  /* The Per harness view's warp-gate row: its switch is Connect. */
-  openConnect() { gate.pendingConnect = true; gateSetView("gateway"); },
-  /* The Per harness view wrote something: this view reads again next time. */
+  /* The Harnesses pane wrote something: this pane reads again next time. */
   invalidate() { gate.at = 0; },
+  /* For the control pane: the last read, a later read's failure, and the
+   * services of the last list read. */
+  read: () => ({ data: gate.data, failure: gate.failure, stale: gate.stale }),
+  /* A read unless one is out or a fresh one is in. */
+  ensure() {
+    if (gate.loading || (gate.data && Date.now() - gate.at < GATE_MAX_AGE_MS)) return;
+    gateLoad();
+  },
+  reload: () => gateLoad(),
+  show: () => gateSetView("gateway"),
+  /* Catalogue entries not in the hub yet: what this pane can install. */
+  catalogueCount: () => ((gate.data && gate.data.catalogue) || []).length,
 };
