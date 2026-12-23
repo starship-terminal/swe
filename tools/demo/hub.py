@@ -23,17 +23,27 @@ UPTIME = 6 * 86400  # how long the invented machine has been up
 
 
 class Client:
+    """One kept-open connection: a recording asks thousands of times."""
+
     def __init__(self, port: int, credential: str) -> None:
         self.port, self.credential = port, credential
+        self.conn: http.client.HTTPConnection | None = None
 
     def get(self, path: str) -> tuple[int, str, bytes]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        try:
-            conn.request("GET", path, headers={"Authorization": f"Bearer {self.credential}", "X-Swe-Pair": "1"})
-            resp = conn.getresponse()
-            return resp.status, resp.headers.get("Content-Type") or "", resp.read()
-        finally:
-            conn.close()
+        for last in (False, True):
+            if self.conn is None:
+                self.conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+            try:
+                self.conn.request("GET", path, headers={"Authorization": f"Bearer {self.credential}", "X-Swe-Pair": "1"})
+                resp = self.conn.getresponse()
+                return resp.status, resp.headers.get("Content-Type") or "", resp.read()
+            except (ConnectionError, http.client.RemoteDisconnected):
+                # The hub closes an idle connection; ask once more on a new one.
+                self.conn.close()
+                self.conn = None
+                if last:
+                    raise
+        raise AssertionError("unreachable")
 
 
 # pid, parent, threads, memory MB, share of one core, hours up, command
