@@ -188,6 +188,12 @@ not load, an older hub and a mirrored copy open the old chat. With the
 setting off nothing changes. `pages/session-frame.js` is the page logic and
 `docs/specs/G14-webapp-flag.md` has the rules, the fallbacks and the limits.
 
+## Without a hub
+
+[demo-bundle.md](demo-bundle.md) packs these pages with recorded answers as
+static files, for a site that wants to show the app. It rewrites `src="/..."`
+and replaces `fetch`, so a page that loads another way needs a look there.
+
 ## Going back
 
 Nothing in `app/mac/` changes. To drop the web app, delete `src/swe/webapp/`,

@@ -1,0 +1,22 @@
+/* The line that says the data is a sample, and the demo's messages. */
+:root { --demo-bar: 32px; }
+#demo-bar {
+  position: sticky; top: 0; z-index: 30; box-sizing: border-box; height: var(--demo-bar); padding: 0 16px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+  color: var(--text-secondary); font-size: 12px; white-space: nowrap; overflow: hidden;
+}
+#demo-bar span { overflow: hidden; text-overflow: ellipsis; }
+.window { min-height: calc(100vh - var(--demo-bar)); }
+body.chat-open .window { height: calc(100dvh - var(--demo-bar)); }
+.sidebar { top: var(--demo-bar); height: calc(100vh - var(--demo-bar)); }
+@media (max-width: 720px) { #demo-bar .more { display: none; } .sidebar { height: auto; } }
+
+#demo-message {
+  position: fixed; left: 50%; bottom: 20px; z-index: 1000; transform: translate(-50%, 12px);
+  width: max-content; max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 8px;
+  background: var(--text-primary); color: var(--panel); font-size: 13px; text-align: center;
+  opacity: 0; pointer-events: none; transition: opacity 160ms ease, transform 160ms ease;
+}
+#demo-message.shown { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: reduce) { #demo-message { transition: none; } }
