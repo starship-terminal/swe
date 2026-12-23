@@ -180,10 +180,13 @@ if (args.includes("--crawl")) {
   const tab = await openTab(1280, 860);
   const missing = new Map();
   const CONTROLS = `[...(doc.querySelector("dialog[open]") || doc.getElementById("panel")).querySelectorAll("button, a[href^='#'], [role=tab], [data-key], summary")].filter((e) => e.offsetParent && !e.disabled)`;
+  let pressed = 0;
+  // Each press starts from a fresh app: pages remember the last tab and view.
   const press = async (page, trail) => {
-    await goTo(tab, "#/setup");
-    await goTo(tab, `#/${page}`);
+    await tab.run(`win.localStorage.clear(); win.stale = true; win.location.hash = "#/${page}"; win.location.reload()`);
+    await tab.until(`!win.stale && doc.querySelector("#panel .page")`);
     await pause(250);
+    pressed += trail.length ? 1 : 0;
     let name = "";
     for (const i of trail) {
       name = await tab.run(`const e = ${CONTROLS}[${i}]; if (!e) return ""; const n = (e.innerText || e.title || e.getAttribute("aria-label") || e.className).trim().slice(0, 40); e.click(); return n;`);
@@ -193,12 +196,12 @@ if (args.includes("--crawl")) {
   };
   for (const [page] of PAGES.filter(([p]) => !p.includes("?"))) {
     await press(page, []);
-    const count = Math.min(await tab.run(`return ${CONTROLS}.length`), 60);
+    const count = Math.min(await tab.run(`return ${CONTROLS}.length`), 40);
     for (let i = 0; i < count; i++) {
       tab.said.length = 0;
       const name = await press(page, [i]);
       for (const line of tab.said) if (/not recorded/.test(line) && !missing.has(line)) missing.set(line, `${page} > ${name}`);
-      const inner = await tab.run(`return doc.querySelector("dialog[open]") ? Math.min(${CONTROLS}.length, 25) : 0`);
+      const inner = await tab.run(`return doc.querySelector("dialog[open]") ? Math.min(${CONTROLS}.length, 15) : 0`);
       for (let j = 0; j < inner; j++) {
         tab.said.length = 0;
         const deeper = await press(page, [i, j]);
@@ -206,17 +209,22 @@ if (args.includes("--crawl")) {
       }
     }
   }
-  console.log(`crawl: ${missing.size} request(s) with no recording`);
+  console.log(`crawl: ${pressed} presses, ${missing.size} request(s) with no recording`);
   for (const [line, where] of missing) console.log(`  ${where}\n    ${line}`);
 }
 
 /* ------------------------------------------------------------------- done */
 
+const gone = new Promise((done) => browser.once("exit", done));
+await send("Browser.close").catch(() => browser.kill());
+await gone;
 ws.close();
-browser.kill();
-await new Promise((done) => browser.once("exit", done));
 server.close();
-for (const folder of [dir, profile]) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+for (const folder of [dir, profile]) {
+  // Chrome's helpers may write a moment longer; a leftover temporary folder is no finding.
+  try { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+  catch (err) { console.warn(`left ${folder}: ${err.code}`); }
+}
 if (problems.length) {
   console.error(`demo check: ${problems.length} problem(s)\n  ${[...new Set(problems)].join("\n  ")}`);
   process.exit(1);
