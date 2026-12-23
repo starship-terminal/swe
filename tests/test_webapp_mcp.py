@@ -1155,6 +1155,19 @@ class TestToggle(_SyncHome, unittest.TestCase):
         self.assertIn("linear", self.servers(self.claude))
         self.assertNotIn(LINEAR_TOKEN.encode(), json.dumps(reply).encode())
 
+    def test_on_a_server_named_like_a_glob_writes_that_server_alone(self):
+        self.hub.write_text(json.dumps({"mcpServers": {"*": {"command": "star"}, "keep": {"command": "from-hub"}}}))
+        reply = self.post(server="*", harness="cursor", on=True)
+        self.assertFalse(reply["stayed"], reply["message"])
+        self.assertEqual(self.servers(self.cursor)["*"]["command"], "star")
+        self.assertEqual(self.servers(self.cursor)["keep"]["command"], "keep")
+
+    def test_on_refuses_a_name_sync_would_read_as_a_list(self):
+        self.hub.write_text(json.dumps({"mcpServers": {"keep,other": {"command": "x"}}}))
+        reply = self.post(server="keep,other", harness="cursor", on=True)
+        self.assertEqual((reply["stayed"], reply["failed_in"]), (True, ["cursor"]))
+        self.assertEqual(sorted(self.servers(self.cursor)), ["keep", "linear"])
+
     def test_on_hands_a_never_given_server_the_hubs_definition(self):
         self.set_secret("NOTION_TOKEN", "sk-test")
         reply = self.post(server="notion", harness="cursor", on=True)
@@ -1233,10 +1246,29 @@ const make = (servers, harness, facts = NONE) => hbMake(servers, harness, env(fa
         script = Path(tempfile.mkdtemp()) / "board.js"
         self.addCleanup(shutil.rmtree, script.parent, True)
         script.write_text("const out = (() => {\n" + source + "\n})();\n"
-                          "process.stdout.write(JSON.stringify(out));\n", encoding="utf-8")
+                          "Promise.resolve(out).then((o) => process.stdout.write(JSON.stringify(o)));\n",
+                          encoding="utf-8")
         done = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
+
+    def test_a_switch_reads_the_list_again_when_a_reply_is_lost_or_overlapped(self):
+        got = self.run_js("""
+          const log = [], waiting = [];
+          globalThis.mcpShared = { post: () => new Promise((r) => waiting.push(r)),
+            adopt: (p) => log.push(p), reload: () => log.push("reload") };
+          return (async () => {
+            const lost = hbToggle("a", "claude", true);
+            waiting.shift()({ status: 0 });
+            await lost;
+            const one = hbToggle("a", "claude", true), two = hbToggle("b", "claude", true);
+            waiting[1]({ status: 200, data: { page: "newer" } });
+            await two;
+            waiting[0]({ status: 200, data: { page: "older" } });
+            await one;
+            return log;
+          })();""")
+        self.assertEqual(got, ["reload", "newer", "older", "reload"])
 
     def test_the_three_states_without_given_to(self):
         got = self.run_js("""

@@ -697,11 +697,21 @@ function hbBind() {
  * server. The row waits on a spinner; the list the write answers with is
  * the page's, and the gateway is read once more after it. A write that
  * fails is read after too: it may have changed a file before it stopped. */
+const hbFlight = { out: 0, overlapped: false };
+
 async function hbToggle(server, harness, on) {
   const shared = hbShared();
+  if (++hbFlight.out > 1) hbFlight.overlapped = true;
   const { status, data } = await shared.post("toggle", { server, harness, on });
+  hbFlight.out--;
   if (status === 200 && data) shared.adopt(data.page);
-  else if (status && status !== 401) shared.reload();
+  else if (status !== 401) shared.reload(); // a lost reply too: the write may have landed
+  // Overlapping writes can answer in either order, so neither reply's list
+  // is known to be the newest: read it once the last one is back.
+  if (!hbFlight.out && hbFlight.overlapped) {
+    hbFlight.overlapped = false;
+    shared.reload();
+  }
   if (globalThis.mcpGate) mcpGate.reload();
   return { status, data };
 }

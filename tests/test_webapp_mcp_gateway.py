@@ -1510,6 +1510,13 @@ class TestGateScript(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def test_a_writes_list_is_what_a_failed_reread_falls_back_to(self):
+        got = self.run_js("""
+          gateAdopt({ services: [{ id: "a", on: true }] });
+          gateAdopt({ error: "unreadable", services: [] });
+          process.stdout.write(JSON.stringify(gate.stale.get("a")));""")
+        self.assertEqual(got, {"id": "a", "on": True})
+
     def test_a_service_line_says_tools_and_key_state(self):
         got = self.run_js("""
           const line = (s) => gateCardLine(s).replace(/<[^>]+>/g, "");

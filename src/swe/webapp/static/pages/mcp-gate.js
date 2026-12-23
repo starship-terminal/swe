@@ -168,6 +168,8 @@ function gateAdopt(data) {
   if (!data) return;
   gate.seq++;
   gate.loading = false;
+  // What a failed reread falls back to is the newest list, a write's too.
+  if (!data.error) gate.stale = new Map([...(data.services || []), ...(data.not_through || [])].map((s) => [s.id, s]));
   gate.data = data;
   gate.at = Date.now();
   gate.failure = null;
