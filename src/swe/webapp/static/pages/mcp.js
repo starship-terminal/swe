@@ -79,6 +79,7 @@ async function mcpLoad(health) {
   mcpPage.loading = false;
   mcpPage.checking = false;
   if (status === 401) {
+    mcpPage.failure = null; // an earlier read's error is not this one's
     if (mcpOnPage()) renderGate();
     return;
   }

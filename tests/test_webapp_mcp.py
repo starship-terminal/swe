@@ -724,6 +724,27 @@ return (async () => {
 })();""")
         self.assertEqual(got, [["repl", None], ["repl", "Showing the last list read. hub said 500"], "pair"])
 
+    def test_a_401_after_a_failed_read_asks_to_pair_and_opens_no_sheet(self):
+        got = self.run_js("""
+globalThis.currentRoute = () => "mcp";
+globalThis.failText = (status) => `hub said ${status}`;
+const seen = [];
+mcpHasHealth = () => false;
+globalThis.mcpGate = { view: () => "gateway" }; // the sheet is opened over Warp-Gate
+mcpOpenSheet = (s) => { mcpPage.sheet = mcpPage.sheet || { error: null }; seen.push(s.name); };
+renderGate = () => seen.push("pair");
+mcpPage.data = { servers: [{ name: "repl" }] };
+let status = 500;
+globalThis.api = async () => ({ status, data: null });
+return (async () => {
+  await mcpLoad(false);
+  status = 401;
+  globalThis.mcpShared.openServer("repl");
+  await new Promise((done) => setTimeout(done, 0));
+  return seen;
+})();""")
+        self.assertEqual(got, ["pair"])
+
     def test_the_page_names_the_hub_swe_and_still_reads_quiver(self):
         got = self.run_js("""
 mcpPage.data = { harnesses: ["claude", "codex"], caps: {}, servers: [] };
