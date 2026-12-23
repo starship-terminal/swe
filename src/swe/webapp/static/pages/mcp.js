@@ -906,7 +906,19 @@ globalThis.mcpShared = {
     };
     // A list that is old, or written over since, is read again first.
     if (Date.now() - mcpPage.at < MCP_MAX_AGE_MS) open();
-    else mcpLoad(mcpHasHealth()).then(open);
+    else mcpLoad(mcpHasHealth()).then(() => {
+      const failed = mcpPage.failure;
+      // Neither read nor failed: the hub asked this device to pair again.
+      if (!failed && Date.now() - mcpPage.at >= MCP_MAX_AGE_MS) {
+        if (currentRoute() === "mcp") renderGate();
+        return;
+      }
+      open();
+      const s = find();
+      if (!failed || !s || !mcpPage.sheet) return;
+      mcpPage.sheet.error = `Showing the last list read. ${failText(failed.status, failed.data)}`;
+      mcpOpenSheet(s);
+    });
     return true;
   },
   /* The gateway's read landed: the control pane follows. */

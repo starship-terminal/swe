@@ -702,6 +702,28 @@ const st = mcpSheetState(s);
                                         mcp.secret_name("a", "__b__")])
         self.assertEqual(got["secret"], [True, True, True, False, False])
 
+    def test_a_sheet_opened_on_a_failed_reread_says_the_list_is_the_last_one_read(self):
+        got = self.run_js("""
+globalThis.currentRoute = () => "mcp";
+globalThis.failText = (status) => `hub said ${status}`;
+const seen = [];
+mcpHasHealth = () => false;
+mcpOpenSheet = (s) => { mcpPage.sheet = mcpPage.sheet || { error: null }; seen.push([s.name, mcpPage.sheet.error]); };
+renderGate = () => seen.push("pair");
+mcpPage.data = { servers: [{ name: "repl" }] };
+let reply = () => { mcpPage.failure = { status: 500 }; };
+mcpLoad = async () => reply();
+return (async () => {
+  globalThis.mcpShared.openServer("repl");
+  await null; await null;
+  mcpPage.failure = null;
+  reply = () => {}; // a 401 leaves neither a list nor a failure
+  globalThis.mcpShared.openServer("repl");
+  await null; await null;
+  return seen;
+})();""")
+        self.assertEqual(got, [["repl", None], ["repl", "Showing the last list read. hub said 500"], "pair"])
+
     def test_the_page_names_the_hub_swe_and_still_reads_quiver(self):
         got = self.run_js("""
 mcpPage.data = { harnesses: ["claude", "codex"], caps: {}, servers: [] };
